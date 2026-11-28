@@ -119,7 +119,7 @@ class BrotherRaster(Driver):
         if device.startswith('bt://'):
             _without_bluetooth(device, model)
             # One switched off is not paged at every status query, it takes the radio
-            return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: usb.query_status(device, model), fresh))
+            return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: usb.query_status(device, model), fresh), fresh)
         return usb.query_status(device, model)
 
     def announced(self, service):

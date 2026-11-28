@@ -5,6 +5,7 @@ for the QL and P-touch printers. Its __init__.py has a Driver as DRIVER, and
 drivers/__init__.py lists it. The label designer, the API and the printer
 detection use printers only through this interface."""
 
+import contextlib
 import re
 import time
 
@@ -223,16 +224,22 @@ class Driver:
         answer."""
         raise NotImplementedError
 
-    def noted_status(self, device: str, query) -> dict:
+    def noted_status(self, device: str, query, fresh: bool = False) -> dict:
         """The status query() tells, noted whether the printer answered, see
         devices.note_answer(). One that did not answer is not looked for at
-        every status query."""
+        every status query. A fresh one, see bluetooth_status(), asks one on
+        Bluetooth again every devices.ASK_AGAIN seconds unless it saves
+        energy, giving way to any other use of Bluetooth."""
         error = devices.unanswered_before(device)
-        if error:
+        again = error is not None and fresh and device.startswith('bt://') and not devices.saves_energy(device)
+        if error and not (again and devices.ask_again_now(device)):
             # The traceback of the last time only, it grew at every query
             raise error.with_traceback(None)
         try:
-            state = query()
+            with devices.giving_way(device) if error else contextlib.nullcontext():
+                state = query()
+        except devices.GaveWay:
+            raise error.with_traceback(None) from None
         except self.errors as e:
             devices.note_answer(device, e)
             raise

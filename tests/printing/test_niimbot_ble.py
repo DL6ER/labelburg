@@ -2,6 +2,7 @@
 Niimbot's packets written to one characteristic and answered as its
 notifications, against a fake B1 in place of the kernel's socket."""
 import errno
+import os
 import socket
 import struct
 import time
@@ -24,6 +25,10 @@ NIIMBOT = bytes.fromhex('bef8d6c99c214c9eb632bd58c1009f9f')[::-1]
 
 def uuid16(value):
     return struct.pack('<H', value)
+
+
+# Always ready to be written
+TOLD = open(os.devnull, 'wb')
 
 
 class LePrinter:
@@ -60,7 +65,29 @@ class LePrinter:
         self.incoming = [bytes([0x02]) + struct.pack('<H', self.mtu)]
         self.notifying, self.stream = False, b''
 
+    def connect_ex(self, address):
+        # As a printer asked again is connected, see transports.connect()
+        try:
+            self.connect(address)
+            self.told = 0
+        except OSError as e:
+            self.told = e.errno or errno.ETIMEDOUT
+        return errno.EINPROGRESS
+
+    def getsockopt(self, level, option):
+        return self.told
+
+    def fileno(self):
+        # Told at once
+        return TOLD.fileno()
+
     def settimeout(self, timeout):
+        pass
+
+    def gettimeout(self):
+        return transports.CONNECT_WAIT
+
+    def setblocking(self, flag):
         pass
 
     def close(self):
@@ -344,6 +371,21 @@ def test_b1_out_of_reach_on_bluetooth_le_is_left_alone_until_looked_for(b1, le):
     assert le.tries == 1 and errors == [devices.unanswered_reason(OSError(errno.EHOSTDOWN, 'Host is down'))]
     b1.get(STATUS + '?look=1')
     assert le.tries == 2
+
+
+def test_b1_on_bluetooth_le_switched_on_again_is_found_by_the_label_designer_following_it(b1, le, monkeypatch):
+    le.fail = errno.EHOSTDOWN
+    followed = STATUS + '?printer=' + DEVICE
+    unreached = [devices.unanswered_reason(OSError(errno.EHOSTDOWN, 'Host is down'))]
+    assert b1.get(followed).get_json()['printers'][0]['errors'] == unreached
+    le.fail = None
+    for _ in range(2):
+        assert b1.get(followed).get_json()['printers'][0]['errors'] == unreached
+    assert le.tries == 1
+    # Asked again a while later
+    monkeypatch.setattr(devices, 'ASK_AGAIN', 0)
+    assert b1.get(followed).get_json()['printers'][0]['errors'] == [] and le.tries == 2
+    assert b1.get(STATUS).get_json()['printers'][0]['errors'] == []
 
 
 @pytest.mark.parametrize('model, device, offered', [
