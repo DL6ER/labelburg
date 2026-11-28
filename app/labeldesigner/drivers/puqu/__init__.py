@@ -87,7 +87,7 @@ class Puqu(Driver):
         return self.status(device, model, fresh=True)
 
     def status(self, device, model, unconfirmed=False, fresh=False):
-        return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh))
+        return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh), fresh)
 
     def _status(self, device, model):
         state = network_status(device, model)

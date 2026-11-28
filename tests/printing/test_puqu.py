@@ -1,6 +1,7 @@
 """The PUQU Q00 (also the Reekon P1 Tagger): its protocol against a fake printer in
 place of the Bluetooth LE connection, and printing and status through the label
 designer."""
+import errno
 import json
 import socket
 import struct
@@ -372,6 +373,25 @@ def test_a_printer_that_saves_energy_is_asked_only_when_looking_and_after_printi
     asked = printer.queries()
     client.get(f'{status}?printer={DEVICE}')
     assert printer.queries() == asked + 1
+
+
+def test_a_followed_printer_switched_on_again_is_found_without_looking(client, fake, monkeypatch):
+    printer = fake()
+    off = [True]
+
+    def switched(device):
+        if off[0]:
+            raise OSError(errno.EHOSTDOWN, 'Host is down')
+        return printer(device)
+    monkeypatch.setattr(protocol, 'connect', switched)
+    followed = f'/labeldesigner/api/printer_status?printer={DEVICE}'
+    unreached = client.get(followed).get_json()['printers'][0]['errors']
+    off[0] = False
+    assert unreached and client.get(followed).get_json()['printers'][0]['errors'] == unreached
+    assert printer.connected == []
+    # Asked again a while later
+    monkeypatch.setattr(devices, 'ASK_AGAIN', 0)
+    assert client.get(followed).get_json()['printers'][0]['errors'] == [] and len(printer.connected) == 1
 
 
 def test_a_report_told_meanwhile_is_not_taken_as_the_answer(monkeypatch):
