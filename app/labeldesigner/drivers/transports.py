@@ -6,6 +6,7 @@ it a stream of bytes. Connections over Bluetooth are kept between uses, see
 KEEP_UNUSED."""
 
 import errno
+import logging
 import os
 import select
 import socket
@@ -16,6 +17,8 @@ import time
 from .. import bluetooth
 from . import backends, devices
 
+logger = logging.getLogger(__name__)
+
 # Connecting took about 4 s for a PUQU Q00, also with the printer close by
 CONNECT_WAIT = 10
 # Reads of what a kept connection received unread at most, a bound for a
@@ -23,6 +26,8 @@ CONNECT_WAIT = 10
 DISCARD_READS = 100
 # The channel of an RfcommPrinter whose address names none
 RFCOMM_CHANNEL = 1
+# Seconds a connection set up giving way takes to stop, see connect()
+GIVE_WAY_WITHIN = 0.05
 
 
 def bt_address(device: str, channel: int) -> tuple[str, int]:
@@ -32,14 +37,100 @@ def bt_address(device: str, channel: int) -> tuple[str, int]:
     return mac.upper(), int(named or channel)
 
 
+def connect(s: socket.socket, address: tuple, classic: bool = False):
+    """Connect s over Bluetooth in its turn, see devices.bluetooth_turn. One
+    that gives way, see devices.giving_way(), is not set up while another
+    is, and stops as soon as devices.wanted() says so. On Bluetooth LE
+    closing s ends it, on classic Bluetooth cancel_paging()."""
+    if not devices.gives_way():
+        with devices.bluetooth_turn:
+            s.connect(address)
+        return
+    timeout = s.gettimeout()
+    with devices.bluetooth_turn.if_free():
+        s.setblocking(False)
+        try:
+            error = s.connect_ex(address)
+            deadline = time.monotonic() + (timeout or CONNECT_WAIT)
+            while error in (errno.EINPROGRESS, errno.EAGAIN):
+                if devices.wanted():
+                    raise devices.GaveWay(errno.ECANCELED, 'gave way to another use of Bluetooth')
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('timed out')
+                if select.select([], [s], [], GIVE_WAY_WITHIN)[1]:
+                    error = s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        except (devices.GaveWay, TimeoutError):
+            if classic:
+                cancel_paging(address[0])
+            raise
+        finally:
+            s.settimeout(timeout)
+    if error:
+        raise OSError(error, os.strerror(error))
+
+
+# The adapters and their connections as the kernel lists them, see
+# cancel_paging()
+HCIGETDEVLIST, HCIGETCONNLIST = 0x800448d2, 0x800448d4
+ADAPTERS_LISTED, CONNECTIONS_LISTED = 16, 32
+ACL_LINK, BT_CONNECT = 0x01, 5
+CREATE_CONNECTION_CANCEL = 0x0408
+# Seconds cancel_paging() waits for the adapter to stop
+PAGING_ENDS = 1.0
+
+
+def _bdaddr(mac: str) -> bytes:
+    return bytes(int(b, 16) for b in mac.split(':'))[::-1]
+
+
+def _paging(hci: socket.socket, mac: str) -> list[int]:
+    """The adapters, by index, that page the device at mac on classic
+    Bluetooth."""
+    import fcntl
+    listed = bytearray(struct.pack('<H', ADAPTERS_LISTED) + bytes(8 * ADAPTERS_LISTED))
+    fcntl.ioctl(hci.fileno(), HCIGETDEVLIST, listed)
+    paging = []
+    for i in range(struct.unpack_from('<H', listed)[0]):
+        index = struct.unpack_from('<H', listed, 2 + 8 * i)[0]
+        connections = bytearray(struct.pack('<HH', index, CONNECTIONS_LISTED) + bytes(16 * CONNECTIONS_LISTED))
+        try:
+            fcntl.ioctl(hci.fileno(), HCIGETCONNLIST, connections)
+        except OSError:
+            # e.g. an adapter that is off
+            continue
+        for j in range(struct.unpack_from('<H', connections, 2)[0]):
+            _, address, kind, _, state = struct.unpack_from('<H6sBBH', connections, 4 + 16 * j)
+            if (address, kind, state) == (_bdaddr(mac), ACL_LINK, BT_CONNECT):
+                paging.append(index)
+    return paging
+
+
+def cancel_paging(mac: str):
+    """Stop paging the device at mac on classic Bluetooth, which closing the
+    socket connecting to it does not: the adapter pages it until it gives
+    up after about 5 s, and pages no other device and searches none
+    meanwhile. Needs the right to control the adapter, as a search does."""
+    try:
+        with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as hci:
+            paging = _paging(hci, mac)
+            for index in paging:
+                with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as adapter:
+                    adapter.bind((index,))
+                    adapter.send(struct.pack('<BHB', 0x01, CREATE_CONNECTION_CANCEL, 6) + _bdaddr(mac))
+            deadline = time.monotonic() + PAGING_ENDS
+            while paging and _paging(hci, mac) and time.monotonic() < deadline:
+                time.sleep(0.01)
+    except OSError as e:
+        logger.debug('Paging %s goes on: %s', mac, e)
+
+
 def rfcomm(device: str, channel: int) -> socket.socket:
     """A connection over classic Bluetooth to bt://<MAC>[/<channel>], on
     channel where it names none."""
     s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
     s.settimeout(CONNECT_WAIT)
     try:
-        with devices.bluetooth_turn:
-            s.connect(bt_address(device, channel))
+        connect(s, bt_address(device, channel), classic=True)
     except OSError:
         s.close()
         raise
@@ -241,13 +332,12 @@ class LeLink:
         self.broken, self.busy, self.used, self.timer = False, False, 0.0, None
         try:
             self.s.bind((bluetooth.adapter_for(mac), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
-            with devices.bluetooth_turn:
-                try:
-                    self.s.connect((mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
-                except TimeoutError as e:
-                    # Not advertising, e.g. switched off: as classic
-                    # Bluetooth tells of a printer it cannot page
-                    raise OSError(errno.EHOSTDOWN, 'Host is down') from e
+            try:
+                connect(self.s, (mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+            except TimeoutError as e:
+                # Not advertising, e.g. switched off: as classic Bluetooth
+                # tells of a printer it cannot page
+                raise OSError(errno.EHOSTDOWN, 'Host is down') from e
             told = self._ask(0x02, struct.pack('<H', ATT_MTU))
             self.mtu = min(ATT_MTU, struct.unpack('<H', told[:2])[0])
             self.value, end = self._characteristic(characteristic)

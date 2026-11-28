@@ -233,7 +233,7 @@ class Niimbot(Driver):
         # only the label designer that follows it asks it, see
         # bluetooth_status(). On USB it is asked every time, it tells another
         # roll or a lost connection so.
-        return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh))
+        return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh), fresh)
 
     def _status(self, device, model):
         with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:

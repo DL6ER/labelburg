@@ -2,6 +2,7 @@
 terminal, the serial interface of a USB printer against a fake PyUSB, a
 printer on classic Bluetooth over a socket pair, Bluetooth LE against a fake
 printer, and the search on classic Bluetooth."""
+import contextlib
 import errno
 import os
 import socket
@@ -21,7 +22,7 @@ from app.labeldesigner.drivers.base import Driver
 from app.labeldesigner.drivers.brother import models as brother_models, usb as brother_usb
 from tests.helpers import EXAMPLE_FORMDATA, make_client, outcome
 from tests.printing.test_bluetooth import Management, event, found
-from tests.printing.test_niimbot import FakePrinter, Rfcomm
+from tests.printing.test_niimbot import FakePrinter, Rfcomm, RfcommSocket
 from tests.printing.test_niimbot_ble import NIIMBOT, LePrinter
 from tests.printing.test_printer import _status_packet
 from tests.printing.test_usb_backends import Endpoint, USBError, USBTimeoutError
@@ -630,6 +631,339 @@ def test_printer_on_bluetooth_is_followed_unless_it_saves_energy(model, brother_
     assert driver.followed(DEVICE, model) is True
     monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)}))
     assert driver.followed(DEVICE, model) is False and driver.keeps_connection(DEVICE, model) is True
+
+
+class Paging:
+    """A printer on Bluetooth being paged, in place of socket.socket: it
+    answers once answer() is called, told says how."""
+
+    def __init__(self, told=0):
+        self.end, self.other = socket.socketpair()
+        # Not ready to be written while paging
+        self.end.setblocking(False)
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                self.end.send(bytes(65536))
+        self.told, self.timeout, self.paged, self.closed = told, None, 0, False
+
+    def __call__(self, *args):
+        return self
+
+    def answer(self):
+        self.other.setblocking(False)
+        with contextlib.suppress(BlockingIOError):
+            while self.other.recv(65536):
+                pass
+
+    def fileno(self):
+        return self.end.fileno()
+
+    def settimeout(self, timeout):
+        self.timeout = timeout
+
+    def gettimeout(self):
+        return self.timeout
+
+    def setblocking(self, flag):
+        self.timeout = None if flag else 0.0
+
+    def connect_ex(self, address):
+        self.paged += 1
+        return errno.EINPROGRESS
+
+    def getsockopt(self, level, option):
+        return self.told
+
+    def close(self):
+        self.closed = True
+        self.end.close()
+        self.other.close()
+
+
+@pytest.fixture
+def paging(monkeypatch, adapter):
+    """A printer on Bluetooth being paged by its adapter, see Paging and
+    Adapter."""
+    paged = Paging()
+    monkeypatch.setattr(transports.socket, 'socket', lambda family, kind, proto: adapter if proto == socket.BTPROTO_HCI else paged)
+    yield paged
+    if not paged.closed:
+        paged.close()
+
+
+def asked_again(query):
+    """query() on a thread of its own as the label designer asks a printer
+    again, see devices.giving_way(): the thread and what query() returned or
+    raised, once it is paged."""
+    told = {}
+
+    def ask():
+        try:
+            with devices.giving_way(DEVICE):
+                told['returned'] = query()
+        except Exception as e:
+            told['raised'] = e
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    return thread, told
+
+
+def paged(paging):
+    deadline = time.monotonic() + 2
+    while not paging.paged and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return paging.paged
+
+
+def test_printer_asked_again_gives_way_to_another_connection(paging):
+    thread, told = asked_again(lambda: transports.rfcomm(DEVICE, 1))
+    assert paged(paging)
+    started = time.monotonic()
+    with devices.bluetooth_turn:
+        waited = time.monotonic() - started
+    thread.join(2)
+    # Closed, which ends the paging
+    assert isinstance(told['raised'], devices.GaveWay) and paging.closed and waited < 1
+
+
+def test_printer_asked_again_gives_way_to_a_job(paging):
+    def query():
+        with devices.device_lock(DEVICE, timeout=0) as acquired:
+            assert acquired
+            return transports.rfcomm(DEVICE, 1)
+    thread, told = asked_again(query)
+    assert paged(paging)
+    started = time.monotonic()
+    with devices.device_lock(DEVICE) as acquired:
+        waited = time.monotonic() - started
+    thread.join(2)
+    assert acquired and isinstance(told['raised'], devices.GaveWay) and waited < 1
+
+
+def test_printer_asked_again_gives_way_to_a_look_for_printers(paging, monkeypatch):
+    monkeypatch.setattr(devices, 'looked', 0.0)
+    thread, told = asked_again(lambda: transports.rfcomm(DEVICE, 1))
+    assert paged(paging)
+    started = time.monotonic()
+    devices.look_again()
+    # The search starts once its paging ended
+    assert paging.closed and time.monotonic() - started < devices.GIVING_WAY
+    thread.join(2)
+    assert isinstance(told['raised'], devices.GaveWay)
+
+
+def test_printer_asked_again_is_not_paged_while_another_connection_is_set_up(paging):
+    with devices.bluetooth_turn:
+        with devices.giving_way(DEVICE), pytest.raises(devices.GaveWay):
+            transports.rfcomm(DEVICE, 1)
+    assert (paging.paged, paging.closed) == (0, True)
+
+
+def test_printer_asked_again_is_connected_once_it_answers(paging):
+    thread, told = asked_again(lambda: transports.rfcomm(DEVICE, 1))
+    assert paged(paging)
+    paging.answer()
+    thread.join(2)
+    assert told == {'returned': paging} and paging.timeout == transports.CONNECT_WAIT and not paging.closed
+
+
+def test_printer_asked_again_that_is_off_tells_so(paging):
+    paging.told = errno.EHOSTDOWN
+    paging.answer()
+    with devices.giving_way(DEVICE), pytest.raises(OSError) as raised:
+        transports.rfcomm(DEVICE, 1)
+    assert raised.value.errno == errno.EHOSTDOWN and not isinstance(raised.value, devices.GaveWay) and paging.closed
+
+
+def test_printer_asked_again_is_paged_for_as_long_as_any_other(paging, monkeypatch):
+    monkeypatch.setattr(transports, 'CONNECT_WAIT', 0.1)
+    with devices.giving_way(DEVICE), pytest.raises(TimeoutError):
+        transports.rfcomm(DEVICE, 1)
+    assert paging.closed
+
+
+def test_printer_that_did_not_answer_is_asked_again_by_one_at_a_time(monkeypatch):
+    gone = OSError(errno.EHOSTDOWN, 'Host is down')
+    devices.note_answer(DEVICE, gone)
+    assert devices.ask_again_now(DEVICE) is False
+    monkeypatch.setitem(devices._unanswered, devices.lock_key(DEVICE), (gone, time.monotonic() - devices.ASK_AGAIN))
+    assert [devices.ask_again_now(DEVICE) for _ in range(2)] == [True, False]
+    assert devices.unanswered_before(DEVICE) is gone
+
+
+def test_printer_asked_again_that_gave_way_is_told_as_before(monkeypatch):
+    monkeypatch.setattr(devices, 'ASK_AGAIN', 0)
+    gone = OSError(errno.EHOSTDOWN, 'Host is down')
+    devices.note_answer(DEVICE, gone)
+    asked = []
+
+    def query():
+        asked.append(devices.gives_way())
+        raise devices.GaveWay(errno.ECANCELED, 'gave way to another use of Bluetooth')
+    for fresh in (False, True):
+        with pytest.raises(OSError) as raised:
+            Driver().noted_status(DEVICE, query, fresh)
+        assert raised.value is gone
+    # Only the label designer that follows it asks it again
+    assert asked == [True] and devices.unanswered_before(DEVICE) is gone
+
+
+class Adapter:
+    """An adapter paging devices on classic Bluetooth, in place of its raw
+    HCI socket and of fcntl.ioctl()."""
+
+    def __init__(self, *paged, refuses=False):
+        self.paged, self.refuses, self.sent = list(paged), refuses, []
+
+    def __call__(self, *args):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def fileno(self):
+        return -1
+
+    def bind(self, address):
+        pass
+
+    def send(self, data):
+        if self.refuses:
+            raise PermissionError(errno.EPERM, 'Operation not permitted')
+        self.sent.append(data)
+        if data[:4] == b'\x01\x08\x04\x06':
+            self.paged = [mac for mac in self.paged if transports._bdaddr(mac) != data[4:10]]
+
+    def ioctl(self, fd, request, listed):
+        if request == transports.HCIGETDEVLIST:
+            struct.pack_into('<HH', listed, 0, 1, 0)
+            return
+        struct.pack_into('<H', listed, 2, len(self.paged))
+        for i, mac in enumerate(self.paged):
+            struct.pack_into('<H6sBBHI', listed, 4 + 16 * i, 0, transports._bdaddr(mac), 1, 1, 5, 0)
+
+
+@pytest.fixture
+def adapter(monkeypatch):
+    import fcntl
+    adapter_ = Adapter(MAC)
+    monkeypatch.setattr(fcntl, 'ioctl', adapter_.ioctl)
+    return adapter_
+
+
+CANCEL = b'\x01\x08\x04\x06' + bytes.fromhex(MAC.replace(':', ''))[::-1]
+
+
+def test_paging_a_printer_is_cancelled_at_its_adapter(adapter, monkeypatch):
+    monkeypatch.setattr(transports.socket, 'socket', adapter)
+    transports.cancel_paging(MAC)
+    assert (adapter.sent, adapter.paged) == ([CANCEL], [])
+
+
+def test_paging_another_device_goes_on(adapter, monkeypatch):
+    adapter.paged = ['00:00:5E:00:53:02']
+    monkeypatch.setattr(transports.socket, 'socket', adapter)
+    transports.cancel_paging(MAC)
+    assert (adapter.sent, adapter.paged) == ([], ['00:00:5E:00:53:02'])
+
+
+def test_paging_goes_on_without_the_right_to_control_the_adapter(adapter, monkeypatch):
+    adapter.refuses = True
+    monkeypatch.setattr(transports.socket, 'socket', adapter)
+    transports.cancel_paging(MAC)
+    assert adapter.paged == [MAC]
+
+
+def test_printer_asked_again_on_classic_bluetooth_stops_its_paging_as_it_gives_way(paging, adapter):
+    thread, told = asked_again(lambda: transports.rfcomm(DEVICE, 1))
+    assert paged(paging)
+    with devices.bluetooth_turn:
+        # Before its turn ends
+        stopped = list(adapter.sent)
+    thread.join(2)
+    assert stopped == [CANCEL] and isinstance(told['raised'], devices.GaveWay)
+
+
+class Switched(Rfcomm):
+    """A QL-820NWB on classic Bluetooth switched off until on is set, in
+    place of the socket module of transports.py."""
+
+    def __init__(self):
+        self.asked, self.on, self.paged = [], False, 0
+        super().__init__(brother_answering(self.asked))
+
+    def socket(self, family, kind, proto):
+        return SwitchedSocket(self)
+
+
+class SwitchedSocket(RfcommSocket):
+    def connect(self, address):
+        self.rfcomm.paged += 1
+        if not self.rfcomm.on:
+            raise OSError(errno.EHOSTDOWN, 'Host is down')
+        super().connect(address)
+
+    def connect_ex(self, address):
+        self.rfcomm.paged += 1
+        self.address = address
+        return errno.EINPROGRESS
+
+    def getsockopt(self, level, option):
+        if not self.rfcomm.on:
+            return errno.EHOSTDOWN
+        super().connect(self.address)
+        return 0
+
+
+@pytest.fixture
+def switched(monkeypatch, brother_bluetooth):
+    printer_ = Switched()
+    monkeypatch.setattr(transports, 'socket', printer_)
+    yield printer_
+    for link in list(transports._kept.values()):
+        link.close()
+
+
+def errors(response):
+    return response.get_json()['printers'][0]['errors']
+
+
+def test_brother_printer_on_bluetooth_switched_on_again_is_found_by_the_label_designer_following_it(tmp_path, switched, monkeypatch):
+    client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
+    followed = STATUS + '?printer=' + DEVICE
+    assert errors(client.get(followed)) == ['The printer cannot be reached']
+    switched.on = True
+    # Not paged at every query
+    for url in (followed, STATUS, followed):
+        assert errors(client.get(url)) == ['The printer cannot be reached']
+    assert switched.paged == 1
+    # A while later the label designer that follows it asks it again, the others do not
+    monkeypatch.setattr(devices, 'ASK_AGAIN', 0)
+    assert errors(client.get(STATUS)) == ['The printer cannot be reached'] and switched.paged == 1
+    assert errors(client.get(followed)) == [] and switched.paged == 2
+    assert errors(client.get(STATUS)) == [] and len(switched.asked) == 1
+
+
+def test_brother_printer_on_bluetooth_still_off_is_told_so_when_asked_again(tmp_path, switched, monkeypatch):
+    monkeypatch.setattr(devices, 'ASK_AGAIN', 0)
+    client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
+    for _ in range(3):
+        assert errors(client.get(STATUS + '?printer=' + DEVICE)) == ['The printer cannot be reached']
+    assert switched.paged == 3 and switched.closed == 3
+
+
+def test_brother_printer_on_bluetooth_that_saves_energy_is_not_asked_again(tmp_path, switched, monkeypatch):
+    monkeypatch.setattr(devices, 'ASK_AGAIN', 0)
+    client = make_client(tmp_path, empty_repo=True, model='QL-820NWB', printer=DEVICE)
+    assert client.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'}).status_code == 200
+    assert errors(client.get(STATUS)) == ['The printer cannot be reached']
+    switched.on = True
+    assert errors(client.get(STATUS + '?printer=' + DEVICE)) == ['The printer cannot be reached'] and switched.paged == 1
+    # Asked again once the label designer looks for printers
+    assert errors(client.get(STATUS + '?look=1')) == [] and switched.paged == 2
 
 
 class Refused(Exception):
