@@ -5,6 +5,7 @@ printer on classic Bluetooth as backends.Printer for the drivers that send
 it a stream of bytes. Connections over Bluetooth are kept between uses, see
 KEEP_UNUSED."""
 
+import contextlib
 import errno
 import logging
 import os
@@ -190,15 +191,23 @@ class RfcommLink:
     itself off."""
 
     def __init__(self, device: str, channel: int):
-        self.s = rfcomm(device, channel)
-        # Dropped; in use; last given back, 0 before; when it is closed unused
-        self.broken, self.busy, self.used, self.timer = False, False, 0.0, None
+        self.device, self.channel, self.timeout = device, channel, None
+        self._open()
+        # Dropped; in use; last given back, 0 before; when it is closed
+        # unused; whether the next send is the first of a job, see sending()
+        self.broken, self.busy, self.used, self.timer, self.again = False, False, 0.0, None, False
+
+    def _open(self):
+        self.s = rfcomm(self.device, self.channel)
 
     def settimeout(self, timeout: float):
+        self.timeout = timeout
         self.s.settimeout(timeout)
 
     def sendall(self, data: bytes):
         try:
+            if self.again and data:
+                data = data[_first_send(self, lambda: self.s.send(data)):]
             self.s.sendall(data)
         except TimeoutError:
             raise
@@ -339,32 +348,37 @@ class LeLink:
     the connection."""
 
     def __init__(self, device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer):
-        mac, _ = bt_address(device, 0)
-        self.error, self.no_answer = error, no_answer
+        self.mac, _ = bt_address(device, 0)
+        self.device, self.characteristic, self.notify = device, characteristic, notify
+        self.error, self.no_answer, self.timeout = error, no_answer, None
         if not hasattr(socket, 'BDADDR_LE_PUBLIC'):
             raise devices.NoBluetoothLe('Python before 3.14 opens no L2CAP connection of Bluetooth LE')
+        # Dropped, e.g. by a printer switched off; in use; last used; when
+        # it is closed unused; whether the next send is the first of a job,
+        # see sending()
+        self.broken, self.busy, self.used, self.timer, self.again = False, False, 0.0, None, False
+        self._open()
+
+    def _open(self):
         self.s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
         self.s.settimeout(CONNECT_WAIT)
         self.mtu, self.unread = 23, b''
-        # Dropped, e.g. by a printer switched off; in use; last used; when
-        # it is closed unused
-        self.broken, self.busy, self.used, self.timer = False, False, 0.0, None
         try:
-            self.s.bind((bluetooth.adapter_for(mac), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+            self.s.bind((bluetooth.adapter_for(self.mac), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
             try:
-                connect(self.s, (mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                connect(self.s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
             except TimeoutError as e:
                 # Not advertising, e.g. switched off: as classic Bluetooth
                 # tells of a printer it cannot page
                 raise OSError(errno.EHOSTDOWN, 'Host is down') from e
             told = self._ask(0x02, struct.pack('<H', ATT_MTU))
             self.mtu = min(ATT_MTU, struct.unpack('<H', told[:2])[0])
-            self.value, end = self._characteristic(characteristic)
+            self.value, end = self._characteristic(self.characteristic)
             self.notified = self.value
-            if notify is not None and notify != characteristic:
-                self.notified, end = self._characteristic(notify)
+            if self.notify is not None and self.notify != self.characteristic:
+                self.notified, end = self._characteristic(self.notify)
             self._ask(0x12, struct.pack('<HH', self._configuration(self.notified, end), 1))
-        except (OSError, error, no_answer):
+        except (OSError, self.error, self.no_answer):
             self.s.close()
             raise
 
@@ -448,13 +462,20 @@ class LeLink:
         raise self.error('no notifications of the characteristic')
 
     def settimeout(self, timeout: float):
+        self.timeout = timeout
         self.s.settimeout(timeout)
 
     def sendall(self, data: bytes):
         # Written without an answer, in pieces the MTU takes
+        if self.again and data:
+            _first_send(self, lambda: self._write(data[:self.mtu - 3]))
+            data = data[self.mtu - 3:]
         piece = self.mtu - 3
         for i in range(0, len(data), piece):
-            self._send(bytes([0x52]) + struct.pack('<H', self.value) + data[i:i + piece])
+            self._write(data[i:i + piece])
+
+    def _write(self, piece: bytes):
+        self._send(bytes([0x52]) + struct.pack('<H', self.value) + piece)
 
     def recv(self, size: int) -> bytes:
         while not self.unread:
@@ -479,6 +500,47 @@ KEEP_UNUSED = 60
 # The connections kept, by device
 _kept: dict[str, LeLink | RfcommLink] = {}
 _kept_lock = threading.Lock()
+# Whether this thread sends a job, see sending()
+_job = threading.local()
+
+
+@contextlib.contextmanager
+def sending():
+    """While a job is sent: a kept connection handed out again that its
+    first send finds dropped is opened once more, nothing went out yet, e.g.
+    as the printer was switched off and on meanwhile."""
+    _job.sending = True
+    try:
+        yield
+    finally:
+        _job.sending = False
+
+
+def _first_send(link: LeLink | RfcommLink, send):
+    """send() as the first send of a job on link, again on the link opened
+    once more where it dropped."""
+    link.again = False
+    try:
+        return send()
+    except OSError as e:
+        if e.errno not in devices.DROPPED:
+            raise
+        logger.info('Connecting to %s again, the connection dropped: %s', link.device, e)
+    link.broken = True
+    link.s.close()
+    link._open()
+    link.broken = False
+    if link.timeout is not None:
+        link.s.settimeout(link.timeout)
+    return send()
+
+
+def _hung_up(s) -> bool:
+    """Whether the kernel tells the connection s dropped, without reading
+    what came on it meanwhile, e.g. a late answer."""
+    poll = select.poll()
+    poll.register(s, select.POLLIN)
+    return any(events & select.POLLHUP for _, events in poll.poll(0))
 
 
 def _kept_link(device: str, opened, reused=None):
@@ -488,10 +550,12 @@ def _kept_link(device: str, opened, reused=None):
     key = devices.lock_key(device)
     with _kept_lock:
         s = _kept.pop(key, None)
+        if s is not None and not s.broken:
+            s.broken = _hung_up(s.s)
         if s is not None and not s.broken and reused is not None:
             reused(s)
         if s is not None and not s.broken:
-            _kept[key], s.busy = s, True
+            _kept[key], s.busy, s.again = s, True, getattr(_job, 'sending', False)
             return s
     dropped = s is not None
     if dropped:

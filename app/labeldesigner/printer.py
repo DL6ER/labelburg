@@ -18,7 +18,7 @@ from flask import Config
 from PIL import Image
 
 from . import bluetooth, drivers, mdns, sheets
-from .drivers import devices, progress, reach, usbip
+from .drivers import devices, progress, reach, transports, usbip
 from .drivers.backends import NoLibusb
 from .drivers.base import network_status
 from .label_names import check_label_size, label_of
@@ -257,7 +257,8 @@ class PrinterQueue:
         progress.start(self.device_specifier, lengths, self.driver.print_speed(self.model, fast, red), mode, unit)
         printed = False
         try:
-            message = self.driver.send(self, job)
+            with transports.sending():
+                message = self.driver.send(self, job)
             printed = not message
             return message
         finally:

@@ -406,6 +406,39 @@ def test_what_a_kept_rfcomm_link_received_unread_is_dropped(links):
     assert link.recv(64) == b'answer'
 
 
+def dropped_unnoticed(link, code=errno.ENOTCONN):
+    """A kept link whose sends find it dropped, as the kernel tells only then."""
+    def send(data):
+        raise OSError(code, os.strerror(code))
+    link.s.send = link.s.sendall = send
+
+
+def test_job_on_a_kept_rfcomm_link_that_dropped_unnoticed_is_sent_once_it_is_opened_again(links):
+    transports.release(DEVICE, transports.kept_rfcomm(DEVICE, 1))
+    link = transports._kept[devices.lock_key(DEVICE)]
+    dropped_unnoticed(link)
+    link.settimeout(1)
+    with transports.sending():
+        assert transports.kept_rfcomm(DEVICE, 1) is link
+        link.sendall(b'\x1b@job')
+    assert links.ends[-1].recv(64) == b'\x1b@job' and len(links.addresses) == 2
+    assert link.s.gettimeout() == 1 and not link.broken
+
+
+@pytest.mark.parametrize('job, first, code', [(False, True, errno.ENOTCONN), (True, False, errno.ENOTCONN), (True, True, errno.EIO)])
+def test_kept_rfcomm_link_is_opened_again_only_where_the_first_send_of_a_job_finds_it_dropped(links, job, first, code):
+    # A status query tells so, see devices.DROPPED; after the first send a job may have gone out in part
+    transports.release(DEVICE, transports.kept_rfcomm(DEVICE, 1))
+    with transports.sending() if job else contextlib.nullcontext():
+        link = transports.kept_rfcomm(DEVICE, 1)
+        if not first:
+            link.sendall(b'\x1b@')
+        dropped_unnoticed(link, code)
+        with pytest.raises(OSError) as raised:
+            link.sendall(b'job')
+    assert raised.value.errno == code and link.broken and len(links.addresses) == 1
+
+
 def test_printer_on_classic_bluetooth_on_the_channel_it_names(rfcomm):
     peer, _ = rfcomm
     backends.open_printer(f'bt://{MAC.lower()}/3').dispose()
