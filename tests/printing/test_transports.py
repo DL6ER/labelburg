@@ -947,7 +947,8 @@ class Switched(Rfcomm):
     place of the socket module of transports.py."""
 
     def __init__(self):
-        self.asked, self.on, self.paged = [], False, 0
+        # paging set: paged until it is set
+        self.asked, self.on, self.paged, self.paging = [], False, 0, None
         super().__init__(brother_answering(self.asked))
 
     def socket(self, family, kind, proto):
@@ -967,6 +968,8 @@ class SwitchedSocket(RfcommSocket):
         return errno.EINPROGRESS
 
     def getsockopt(self, level, option):
+        if self.rfcomm.paging:
+            self.rfcomm.paging.wait(2)
         if not self.rfcomm.on:
             return errno.EHOSTDOWN
         super().connect(self.address)
@@ -1014,6 +1017,30 @@ def test_brother_printer_on_bluetooth_whose_connection_dropped_is_connected_agai
     with connecting_meanwhile():
         told = [errors(client.get(followed)) for _ in range(2)]
     assert told == [['The printer cannot be reached']] * 2 and switched.paged == 1
+
+
+def test_brother_printer_on_bluetooth_paged_again_is_told_as_it_was_last(tmp_path, switched, monkeypatch):
+    client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
+    followed = STATUS + '?printer=' + DEVICE
+    assert errors(client.get(followed)) == ['The printer cannot be reached']
+    monkeypatch.setattr(devices, 'ASK_AGAIN', 0)
+    monkeypatch.setattr(printer, 'FOLLOW_WAIT', 0.1)
+    monkeypatch.setattr(printer, 'STATUS_QUERY_WAIT', 0.1)
+    switched.on, switched.paging = True, threading.Event()
+    try:
+        # Not waited for, nor paged twice
+        for url in (followed, STATUS, followed):
+            started = time.monotonic()
+            assert errors(client.get(url)) == ['The printer cannot be reached']
+            assert time.monotonic() - started < 1
+        assert switched.paged == 2
+    finally:
+        switched.paging.set()
+    # Its answer is told once it came
+    deadline = time.monotonic() + 2
+    while errors(client.get(followed)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert errors(client.get(followed)) == [] and switched.paged == 2
 
 
 def asked(response):
