@@ -56,6 +56,12 @@ def _unprinted(device_id: str) -> bool:
     return any(told is not None and told.model is None for told in (driver.told(device_id) for driver in DRIVERS))
 
 
+def classic_bluetooth() -> bool:
+    """Whether a driver names printers on classic Bluetooth, see
+    Driver.bluetooth_kind: only then is it searched."""
+    return any(driver.bluetooth_kind == 'classic' and driver.bluetooth_names for driver in DRIVERS)
+
+
 def told_model(device_id: str) -> str | None:
     """The model an IEEE 1284 device ID names, None if it is no printer of
     a driver."""
