@@ -20,7 +20,7 @@ from app.labeldesigner import bluetooth, drivers, printer, refusals
 from app.labeldesigner.drivers import backends, devices, niimbot, transports
 from app.labeldesigner.drivers.base import Driver
 from app.labeldesigner.drivers.brother import models as brother_models, usb as brother_usb
-from tests.helpers import EXAMPLE_FORMDATA, make_client, outcome
+from tests.helpers import EXAMPLE_FORMDATA, connecting_meanwhile, make_client, outcome
 from tests.printing.test_bluetooth import Management, event, found
 from tests.printing.test_niimbot import FakePrinter, Rfcomm, RfcommSocket
 from tests.printing.test_niimbot_ble import NIIMBOT, LePrinter
@@ -808,6 +808,18 @@ def test_printer_asked_again_that_gave_way_is_told_as_before(monkeypatch):
     assert asked == [True] and devices.unanswered_before(DEVICE) is gone
 
 
+def test_followed_printer_asked_first_gives_way():
+    # E.g. right after the server started or a look for printers
+    asked = []
+
+    def query():
+        asked.append(devices.gives_way())
+        raise devices.GaveWay(errno.EBUSY, 'another connection is set up')
+    with pytest.raises(devices.GaveWay):
+        Driver().noted_status(DEVICE, query, fresh=True)
+    assert asked == [True] and devices.unanswered_before(DEVICE) is None
+
+
 DROPPED = OSError(errno.ENOTCONN, 'Transport endpoint is not connected')
 
 
@@ -828,7 +840,7 @@ def test_followed_printer_whose_connection_dropped_is_asked_again_giving_way():
     for _ in range(2):
         with pytest.raises(OSError):
             Driver().noted_status(DEVICE, query, fresh=True)
-    assert asked == [False, True]
+    assert asked == [True, True]
 
 
 @pytest.mark.parametrize('fresh, device, saves', [(False, DEVICE, False), (True, DEVICE, True), (True, 'tcp://192.0.2.9', False)])
@@ -990,26 +1002,6 @@ def test_brother_printer_on_bluetooth_switched_on_again_is_found_by_the_label_de
     assert errors(client.get(STATUS)) == [] and len(switched.asked) == 1
 
 
-@contextlib.contextmanager
-def connecting_meanwhile(seconds=2):
-    """Another connection set up meanwhile, e.g. of a print, for at most
-    seconds."""
-    taken, done = threading.Event(), threading.Event()
-
-    def connecting():
-        with devices.bluetooth_turn:
-            taken.set()
-            done.wait(seconds)
-    thread = threading.Thread(target=connecting, daemon=True)
-    thread.start()
-    taken.wait(2)
-    try:
-        yield
-    finally:
-        done.set()
-        thread.join(2)
-
-
 def test_brother_printer_on_bluetooth_whose_connection_dropped_is_connected_again_giving_way(tmp_path, switched):
     client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
     followed = STATUS + '?printer=' + DEVICE
@@ -1022,6 +1014,32 @@ def test_brother_printer_on_bluetooth_whose_connection_dropped_is_connected_agai
     with connecting_meanwhile():
         told = [errors(client.get(followed)) for _ in range(2)]
     assert told == [['The printer cannot be reached']] * 2 and switched.paged == 1
+
+
+def asked(response):
+    told = response.get_json()['printers'][0]
+    return told['status_type'], told['errors']
+
+
+def test_brother_printer_on_bluetooth_asked_first_gives_way(tmp_path, switched):
+    # E.g. right after the server started
+    client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
+    followed = STATUS + '?printer=' + DEVICE
+    switched.on = True
+    with connecting_meanwhile():
+        assert asked(client.get(followed)) == (printer.ASKING, []) and switched.paged == 0
+    assert errors(client.get(followed)) == [] and switched.paged == 1
+
+
+def test_brother_printer_on_bluetooth_asked_first_after_a_look_for_printers_gives_way(tmp_path, switched):
+    client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
+    followed = STATUS + '?printer=' + DEVICE
+    assert errors(client.get(followed)) == ['The printer cannot be reached'] and switched.paged == 1
+    switched.on = True
+    devices.look_again()
+    with connecting_meanwhile():
+        assert asked(client.get(followed)) == (printer.ASKING, []) and switched.paged == 1
+    assert errors(client.get(followed)) == [] and switched.paged == 2
 
 
 def test_brother_printer_on_bluetooth_whose_connection_dropped_is_connected_again_by_a_look_for_printers(tmp_path, switched):

@@ -458,9 +458,13 @@ def _configured_states(printers) -> list[dict]:
         elif device in _last_states:
             states.append(dict(_last_states[device]))
         else:
-            asking = devices.failed_printer_state(device, TimeoutError(), model)
-            states.append(dict(asking, errors=[], status_type=ASKING))
+            states.append(_asking(device, model))
     return states
+
+
+def _asking(device: str, model: str) -> dict:
+    """A printer told as being asked, from its last answer."""
+    return dict(devices.failed_printer_state(device, TimeoutError(), model), errors=[], status_type=ASKING)
 
 
 def _added_states(added) -> list[dict]:
@@ -490,6 +494,9 @@ def status_of_printer(config: Config, path: str, added=()) -> dict | None:
     try:
         driver, known = drivers.resolve(path, model)
         state = driver.followed_status(path, known)
+    except devices.GaveWay:
+        # Asked again at the next status query
+        state = _asking(path, model)
     except Exception as e:
         logger.info('Status query of %s failed: %s', path, e)
         state = devices.failed_printer_state(path, e, model)

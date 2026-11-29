@@ -5,15 +5,14 @@ import errno
 import os
 import socket
 import struct
-import threading
 import time
 
 import pytest
 
-from app.labeldesigner import bluetooth
+from app.labeldesigner import bluetooth, printer
 from app.labeldesigner.drivers import devices, niimbot, transports
 from app.labeldesigner.drivers.niimbot import protocol
-from tests.helpers import make_client, outcome
+from tests.helpers import connecting_meanwhile, make_client, outcome
 from tests.printing.test_niimbot import B1_CLOSED, B1_REPLIES, REPLIES, TEXT, FakePrinter
 
 MAC = '00:00:5E:00:53:01'
@@ -395,21 +394,20 @@ def test_b1_on_bluetooth_le_whose_connection_dropped_is_connected_again_giving_w
     le.dropped = True
     dropped = b1.get(followed).get_json()['printers'][0]['errors']
     assert dropped == ['The printer cannot be reached']
-    taken, done = threading.Event(), threading.Event()
-
-    def connecting():
-        # Another connection, e.g. of a print
-        with devices.bluetooth_turn:
-            taken.set()
-            done.wait(2)
-    thread = threading.Thread(target=connecting, daemon=True)
-    thread.start()
-    taken.wait(2)
-    try:
+    with connecting_meanwhile():
         assert b1.get(followed).get_json()['printers'][0]['errors'] == dropped and le.tries == 1
-    finally:
-        done.set()
-        thread.join(2)
+
+
+def test_b1_on_bluetooth_le_asked_first_after_a_look_for_printers_gives_way(b1, le):
+    le.fail = errno.EHOSTDOWN
+    followed = STATUS + '?printer=' + DEVICE
+    b1.get(followed)
+    le.fail = None
+    devices.look_again()
+    with connecting_meanwhile():
+        told = b1.get(followed).get_json()['printers'][0]
+    assert (told['status_type'], told['errors'], le.tries) == (printer.ASKING, [], 1)
+    assert b1.get(followed).get_json()['printers'][0]['errors'] == [] and le.tries == 2
 
 
 @pytest.mark.parametrize('model, device, offered', [
