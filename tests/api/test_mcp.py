@@ -258,6 +258,18 @@ def test_label_sizes_without_the_prefix_of_their_driver(monkeypatch):
         mcp_tools.label_size_for('Zebra/ZPL', '30')
 
 
+@pytest.mark.parametrize('model, label_size, size', [
+    ('Zebra/ZPL', '100 x 30 mm', 'zpl100x30'),
+    ('Zebra/ZPL-300', '100 x 30 mm', 'zpl300-100x30'),
+    ('Zebra/ZPL-300', '100x30', 'zpl300-100x30'),
+    ('Epson/ESC-POS', '80', 'escpos80'),
+    ('Epson/ESC-POS-180', '80', 'escpos80-180'),
+    ('Epson/ESC-POS-180', '58 mm', 'escpos58-180'),
+])
+def test_label_sizes_without_the_prefix_on_each_resolution(model, label_size, size):
+    assert mcp_tools.label_size_for(model, label_size) == size
+
+
 def _address(result):
     return re.search(r'!\[Label\]\((\S+)\)', result['content'][0]['text']).group(1)
 
@@ -609,7 +621,9 @@ def test_more_fillings_than_the_cap_are_refused_before_any_preview(client, monke
 def test_the_mcp_package_is_loaded_with_the_first_call_only():
     import subprocess
     import sys
-    code = 'import sys; from app import create_app; create_app(); print("mcp" in sys.modules, "asyncio" in sys.modules)'
+    # Without the print queue of the labels of the working tree
+    code = ('import sys; from app.labeldesigner import print_store; print_store.ENABLED = False; from app import create_app; '
+            'create_app(); print("mcp" in sys.modules, "asyncio" in sys.modules)')
     output = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True).stdout
     assert output.split()[-2:] == ['False', 'False']
 
@@ -734,3 +748,22 @@ def test_label_for_the_paper_of_the_other_model(client, tmp_path):
     assert printed(tmp_path) == 4
     # Other paper stays refused
     assert tool(client, 'print_label', name='Receipt.json', printer='Till', count=1, label_size='62')['isError']
+
+
+def test_with_a_token_only_requests_that_send_it_use_the_tools(client):
+    assert call(client, 'tools/list')[0] == 200
+    client.application.config['MCP_TOKEN'] = 'secret-token'
+    for headers in ({}, {'Authorization': 'Bearer wrong'}, {'Authorization': 'secret-token'}, {'Authorization': 'Bearer secret-token2'}):
+        response = client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}, headers={**HEADERS, **headers})
+        assert response.status_code == 401 and response.headers['WWW-Authenticate'] == 'Bearer'
+    status, answer = call(client, 'tools/list', Authorization='Bearer secret-token')
+    assert status == 200 and answer['result']['tools']
+    # The host is still checked first
+    response = client.post('/mcp', json={}, headers={**HEADERS, 'Authorization': 'Bearer secret-token', 'Host': 'evil.example.com'})
+    assert response.status_code == 403
+
+
+def test_the_previews_need_no_token(client):
+    # Their address holds what they show, a chat loads them as images
+    client.application.config['MCP_TOKEN'] = 'secret-token'
+    assert client.get('/mcp/preview.png?r=nonsense').status_code == 400

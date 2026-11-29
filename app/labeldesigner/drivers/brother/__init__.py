@@ -3,6 +3,7 @@
 (network.py). Based on brother_ql by Philipp Klaus and its fork
 brother_ql-inventree by Matthias Mair, both GPLv3."""
 
+import errno
 import logging
 import re
 
@@ -14,6 +15,13 @@ from .models import (HALF_CUTTERS, MIN_PRINT_LENGTH, MIN_PTOUCH_PRINT_LENGTH, MO
                      RED_SPEED, length_problem, longest_label, resolution_problem)
 
 logger = logging.getLogger(__name__)
+
+
+def _without_bluetooth(device: str, model: str):
+    """Refuse a printer on bt:// of a model without Bluetooth, without
+    contacting it, as a device file that is not there."""
+    if device.startswith('bt://') and not getattr(MODELS.get(model), 'bluetooth', False):
+        raise FileNotFoundError(errno.ENOENT, 'No such file or directory', device)
 
 
 class BrotherRaster(Driver):
@@ -88,6 +96,10 @@ class BrotherRaster(Driver):
     def resolution_problem(self, model, high_res):
         return resolution_problem(model, high_res)
 
+    def keeps_connection(self, device, model):
+        # On Bluetooth over transports.kept_rfcomm(), see RfcommPrinter
+        return device.startswith('bt://') and getattr(MODELS.get(model), 'bluetooth', False)
+
     def feed_kind(self, model, label_size):
         # The QL-500 takes no cut commands
         if not MODELS[model].cutting:
@@ -98,9 +110,16 @@ class BrotherRaster(Driver):
     def feed_job(self, queue):
         return raster.feed(queue) if self.feed_kind(queue.model, queue.label_size) else None
 
-    def status(self, device, model, unconfirmed=False):
+    def followed_status(self, device, model):
+        return self.status(device, model, fresh=True)
+
+    def status(self, device, model, unconfirmed=False, fresh=False):
         if device.startswith('tcp://'):
             return network.query_network_status(device, model, label_printers_only=unconfirmed)
+        if device.startswith('bt://'):
+            _without_bluetooth(device, model)
+            # One switched off is not paged at every status query, it takes the radio
+            return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: usb.query_status(device, model), fresh), fresh)
         return usb.query_status(device, model)
 
     def announced(self, service):
@@ -126,6 +145,9 @@ class BrotherRaster(Driver):
         IPP status of a network printer tell whether it was printed."""
         device = queue.device_specifier
         try:
+            _without_bluetooth(device, queue.model)
+            # On Bluetooth asked at the next status query
+            self.ask_again(device)
             network_printer = device.startswith('tcp://')
             if network_printer:
                 # Not sent to a printer that cannot take it, e.g. with an
@@ -145,6 +167,8 @@ class BrotherRaster(Driver):
                     return message
                 return ""
             info = usb.send_job(job.data, device, job.page_lengths)
+            # Asked again at the next status query, see noted_status()
+            devices.note_answer(device)
             logger.info('Sent %d bytes to printer %s', len(job.data), device)
             logger.info('Printer response: %s', str(info))
             if info.get('did_print') and info.get('ready_for_next_job'):
