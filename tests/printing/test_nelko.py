@@ -8,7 +8,7 @@ import time
 import pytest
 
 from app.labeldesigner import tape
-from app.labeldesigner.drivers import base, devices, nelko, progress, transports
+from app.labeldesigner.drivers import devices, nelko, progress, transports
 from app.labeldesigner.drivers.nelko import protocol
 from app.labeldesigner.drivers.tspl import protocol as tspl
 from tests.helpers import make_client, outcome
@@ -26,16 +26,16 @@ class FakeP21:
 
     def __init__(self, status=0, tag=TAG, battery=b'\x75'):
         self.status, self.tag, self.battery = status, tag, battery
+        self.asked = 0
 
     def heard(self, data: bytes) -> bytes:
+        self.asked += data == protocol.STATUS
         return {protocol.STATUS: bytes([self.status]), protocol.ROLL: self.tag,
                 protocol.BATTERY: b'BATTERY ' + self.battery + b'\x00\r\n'}.get(data, b'')
 
 
 @pytest.fixture(autouse=True)
 def afresh(monkeypatch):
-    monkeypatch.setattr(transports, '_kept', {})
-    monkeypatch.setattr(base, '_bluetooth_asked', {})
     monkeypatch.setattr(devices, 'status_cache', {})
     monkeypatch.setattr(devices, '_unanswered', {})
     monkeypatch.setattr(protocol, 'ANSWER_WAIT', 0.3)
@@ -92,7 +92,7 @@ def test_p21_keeps_one_connection_for_status_and_jobs(tmp_path, p21):
     # It beeps when a connection opens and when it closes
     client = make_client(tmp_path, model=MODEL, printer=DEVICE)
     assert client.get(STATUS).get_json()['printers'][0]['errors'] == []
-    base._bluetooth_asked.clear()
+    nelko.DRIVER.ask_again(DEVICE)
     assert client.get(STATUS).get_json()['printers'][0]['media_width'] == 14
     response = client.post('/labeldesigner/api/print', data=LABEL)
     assert outcome(client, response) == ('printed', '')
@@ -126,7 +126,7 @@ def test_p21_is_connected_again_once_it_dropped_the_connection(p21):
     nelko.DRIVER.status(DEVICE, MODEL)
     # Switched itself off and on again
     next(iter(transports._kept.values())).s.theirs.shutdown(socket.SHUT_RDWR)
-    base._bluetooth_asked.clear()
+    nelko.DRIVER.ask_again(DEVICE)
     assert nelko.DRIVER.status(DEVICE, MODEL)['errors'] == []
     assert p21.addresses == [(MAC, 1), (MAC, 1)]
 
@@ -145,13 +145,40 @@ def test_p21_that_does_not_answer(p21):
         nelko.DRIVER.status(DEVICE, MODEL)
 
 
-def test_kept_rfcomm_link_stays_open_until_it_drops(p21):
-    link = transports.kept_rfcomm(DEVICE, 1)
-    transports.release(DEVICE, link, None)
-    assert transports.kept_rfcomm(DEVICE, 1) is link and link.timer is None
-    link.broken = True
-    transports.release(DEVICE, link, None)
-    assert transports._kept == {} and p21.closed == 1
+def test_p21_keeps_its_connection_and_is_followed_unless_it_saves_energy(monkeypatch):
+    assert nelko.DRIVER.keeps_connection(DEVICE, MODEL) and nelko.DRIVER.followed(DEVICE, MODEL)
+    monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)}))
+    assert not nelko.DRIVER.followed(DEVICE, MODEL)
+
+
+def test_only_the_label_designer_following_the_p21_asks_it(tmp_path, p21):
+    client = make_client(tmp_path, model=MODEL, printer=DEVICE)
+    client.get(STATUS)
+    # The refresh of a label designer tells its last answer
+    for _ in range(3):
+        assert client.get(STATUS).get_json()['printers'][0]['errors'] == []
+    assert p21.printer.asked == 1
+    client.get(f'{STATUS}?printer={DEVICE}')
+    assert p21.printer.asked == 2
+
+
+def test_p21_connection_closes_once_unused(p21, monkeypatch):
+    # So that the app of its maker can connect
+    monkeypatch.setattr(transports, 'KEEP_UNUSED', 0.1)
+    nelko.DRIVER.status(DEVICE, MODEL)
+    assert p21.closed == 0
+    deadline = time.monotonic() + 5
+    while p21.closed == 0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert p21.closed == 1 and transports._kept == {}
+
+
+def test_p21_that_saves_energy_is_connected_for_each_use(p21, monkeypatch):
+    monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)}))
+    nelko.DRIVER.status(DEVICE, MODEL)
+    nelko.DRIVER.ask_again(DEVICE)
+    nelko.DRIVER.status(DEVICE, MODEL)
+    assert p21.addresses == [(MAC, 1), (MAC, 1)] and p21.closed == 2
 
 
 @pytest.mark.parametrize('name, found', [('P21', True), ('P21_1234', True), ('P210', False), ('B1-123', False)])

@@ -1,7 +1,7 @@
 """The Nelko P21, a small label printer on classic Bluetooth (protocol.py):
 die-cut labels 14 mm wide, a printhead of 12 mm, the label sent as an image
 in TSPL. Its roll has a tag that tells the label size. The connection to it
-is kept, it beeps when one opens and when it closes."""
+is kept, see transports.KEEP_UNUSED, it beeps when one opens and closes."""
 
 import logging
 import re
@@ -67,10 +67,14 @@ class Nelko(Driver):
         # The labels are torn off, their top leaves it first
         return dict(super().capabilities(model), qualities=['quality'], cutter=False, leaves_turned=True)
 
-    def status(self, device, model, unconfirmed=False):
-        # Its kept connection is asked at most every 30 s, connecting to one
-        # switched off takes the radio
-        return self.bluetooth_status(device, lambda: self.noted_status(device, lambda: self._status(device, model)))
+    def keeps_connection(self, device, model):
+        return True
+
+    def followed_status(self, device, model):
+        return self.status(device, model, fresh=True)
+
+    def status(self, device, model, unconfirmed=False, fresh=False):
+        return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh), fresh)
 
     def _status(self, device, model):
         with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:
@@ -109,7 +113,8 @@ class Nelko(Driver):
 
     def send(self, queue, job) -> str:
         device = queue.device_specifier
-        self.ask_bluetooth_again(device)
+        # Asked at the next status query
+        self.ask_again(device)
 
         def printed(link):
             # It prints nothing while it tells an error, e.g. its lid open
