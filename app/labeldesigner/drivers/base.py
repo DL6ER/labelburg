@@ -237,7 +237,8 @@ class Driver:
             # The traceback of the last time only, it grew at every query
             raise error.with_traceback(None)
         try:
-            with devices.giving_way(device) if error else contextlib.nullcontext():
+            with devices.following(device) if follows else contextlib.nullcontext(), \
+                    devices.giving_way(device) if error else contextlib.nullcontext():
                 state = query()
         except devices.GaveWay:
             raise error.with_traceback(None) from None

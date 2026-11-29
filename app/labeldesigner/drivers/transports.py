@@ -476,7 +476,16 @@ def _kept_link(device: str, opened, reused=None):
             return s
     if s is not None:
         s.close()
-    s = opened()
+    if s is not None and devices.follows(device) and not devices.gives_way():
+        # Dropped, e.g. as the printer was switched off: the label designer
+        # that follows it connects again giving way, see devices.giving_way()
+        try:
+            with devices.giving_way(device):
+                s = opened()
+        except devices.GaveWay as e:
+            raise OSError(errno.ENOTCONN, 'the printer closed the connection') from e
+    else:
+        s = opened()
     with _kept_lock:
         _kept[key], s.busy = s, True
     return s

@@ -180,6 +180,24 @@ def gives_way() -> bool:
     return getattr(_asking, 'key', None) is not None
 
 
+_following = threading.local()
+
+
+@contextlib.contextmanager
+def following(device_specifier: str):
+    """A status query of the label designer that follows the printer, see
+    follows()."""
+    _following.key = lock_key(device_specifier)
+    try:
+        yield
+    finally:
+        _following.key = None
+
+
+def follows(device_specifier: str) -> bool:
+    return getattr(_following, 'key', None) == lock_key(device_specifier)
+
+
 def wanted() -> bool:
     """Whether the connection set up giving way stops: another connection
     waits for its turn, a job or query for the printer, or the label

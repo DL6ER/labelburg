@@ -982,6 +982,50 @@ def test_brother_printer_on_bluetooth_switched_on_again_is_found_by_the_label_de
     assert errors(client.get(STATUS)) == [] and len(switched.asked) == 1
 
 
+@contextlib.contextmanager
+def connecting_meanwhile(seconds=2):
+    """Another connection set up meanwhile, e.g. of a print, for at most
+    seconds."""
+    taken, done = threading.Event(), threading.Event()
+
+    def connecting():
+        with devices.bluetooth_turn:
+            taken.set()
+            done.wait(seconds)
+    thread = threading.Thread(target=connecting, daemon=True)
+    thread.start()
+    taken.wait(2)
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(2)
+
+
+def test_brother_printer_on_bluetooth_whose_connection_dropped_is_connected_again_giving_way(tmp_path, switched):
+    client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
+    followed = STATUS + '?printer=' + DEVICE
+    switched.on = True
+    assert errors(client.get(followed)) == [] and switched.paged == 1
+    # Switched off: its end of the kept connection closes, which is found
+    # as it is handed out
+    switched.on = False
+    switched.ends[-1].shutdown(socket.SHUT_RDWR)
+    with connecting_meanwhile():
+        told = [errors(client.get(followed)) for _ in range(2)]
+    assert told[0] == told[1] != [] and switched.paged == 1
+
+
+def test_brother_printer_on_bluetooth_whose_connection_dropped_is_connected_again_by_a_look_for_printers(tmp_path, switched):
+    client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
+    switched.on = True
+    client.get(STATUS + '?printer=' + DEVICE)
+    switched.ends[-1].shutdown(socket.SHUT_RDWR)
+    # Not giving way
+    with connecting_meanwhile(0.2):
+        assert errors(client.get(STATUS + '?look=1')) == [] and switched.paged == 2
+
+
 def test_brother_printer_on_bluetooth_still_off_is_told_so_when_asked_again(tmp_path, switched, monkeypatch):
     monkeypatch.setattr(devices, 'ASK_AGAIN', 0)
     client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
