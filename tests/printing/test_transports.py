@@ -808,6 +808,41 @@ def test_printer_asked_again_that_gave_way_is_told_as_before(monkeypatch):
     assert asked == [True] and devices.unanswered_before(DEVICE) is gone
 
 
+DROPPED = OSError(errno.ENOTCONN, 'Transport endpoint is not connected')
+
+
+def test_followed_printer_whose_connection_dropped_is_asked_again_at_once():
+    devices.note_answer(DEVICE, DROPPED, followed=True)
+    assert [devices.ask_again_now(DEVICE) for _ in range(2)] == [True, False]
+    # Then every ASK_AGAIN seconds
+    devices.note_answer(DEVICE, DROPPED, followed=True)
+    assert devices.ask_again_now(DEVICE) is False and devices.unanswered_before(DEVICE) is DROPPED
+
+
+def test_followed_printer_whose_connection_dropped_is_asked_again_giving_way():
+    asked = []
+
+    def query():
+        asked.append(devices.gives_way())
+        raise DROPPED
+    for _ in range(2):
+        with pytest.raises(OSError):
+            Driver().noted_status(DEVICE, query, fresh=True)
+    assert asked == [False, True]
+
+
+@pytest.mark.parametrize('fresh, device, saves', [(False, DEVICE, False), (True, DEVICE, True), (True, 'tcp://192.0.2.9', False)])
+def test_printer_whose_connection_dropped_is_asked_as_before_unless_followed_on_bluetooth(fresh, device, saves, monkeypatch):
+    if saves:
+        monkeypatch.setattr(devices, 'saving_energy', frozenset([devices.lock_key(device)]))
+
+    def query():
+        raise DROPPED
+    with pytest.raises(OSError):
+        Driver().noted_status(device, query, fresh)
+    assert devices.unanswered_before(device) is None
+
+
 class Adapter:
     """An adapter paging devices on classic Bluetooth, in place of its raw
     HCI socket and of fcntl.ioctl()."""

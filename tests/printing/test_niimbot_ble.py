@@ -5,6 +5,7 @@ import errno
 import os
 import socket
 import struct
+import threading
 import time
 
 import pytest
@@ -386,6 +387,28 @@ def test_b1_on_bluetooth_le_switched_on_again_is_found_by_the_label_designer_fol
     monkeypatch.setattr(devices, 'ASK_AGAIN', 0)
     assert b1.get(followed).get_json()['printers'][0]['errors'] == [] and le.tries == 2
     assert b1.get(STATUS).get_json()['printers'][0]['errors'] == []
+
+
+def test_b1_on_bluetooth_le_whose_connection_dropped_is_connected_again_giving_way(b1, le):
+    followed = STATUS + '?printer=' + DEVICE
+    b1.get(followed)
+    le.dropped = True
+    dropped = b1.get(followed).get_json()['printers'][0]['errors']
+    taken, done = threading.Event(), threading.Event()
+
+    def connecting():
+        # Another connection, e.g. of a print
+        with devices.bluetooth_turn:
+            taken.set()
+            done.wait(2)
+    thread = threading.Thread(target=connecting, daemon=True)
+    thread.start()
+    taken.wait(2)
+    try:
+        assert b1.get(followed).get_json()['printers'][0]['errors'] == dropped and le.tries == 1
+    finally:
+        done.set()
+        thread.join(2)
 
 
 @pytest.mark.parametrize('model, device, offered', [
