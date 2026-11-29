@@ -5,6 +5,7 @@ driver (drivers/)."""
 import concurrent.futures
 import contextlib
 import datetime
+import functools
 import ipaddress
 import logging
 import os
@@ -19,7 +20,7 @@ from PIL import Image
 from config import Default
 
 from . import bluetooth, drivers, mdns, sheets
-from .drivers import devices, progress, reach, usbip
+from .drivers import devices, progress, reach, transports, usbip
 from .drivers.backends import NoLibusb
 from .drivers.base import network_status
 from .label_names import check_label_size, label_of
@@ -261,7 +262,8 @@ class PrinterQueue:
         progress.start(self.device_specifier, lengths, self.driver.print_speed(self.model, fast, red), mode, unit)
         printed = False
         try:
-            message = self.driver.send(self, job)
+            with transports.sending():
+                message = self.driver.send(self, job)
             printed = not message
             return message
         finally:
@@ -403,6 +405,10 @@ _cached_hints = []
 # last, or as being asked. Its answer is told next time: a PUQU Q00 took 4 s
 # and more to connect over Bluetooth, it was never told as ready otherwise.
 STATUS_QUERY_WAIT = 4.0
+# Seconds the label designer that follows a printer waits for its answer, as
+# long as a status query may take: one paged meanwhile, e.g. switched off and
+# asked again, is told as it was last until it answered
+FOLLOW_WAIT = devices.STATUS_LOCK_TIMEOUT
 ASKING = 'Asking the printer'
 _status_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix='printer-status')
 _status_queries = {}
@@ -426,46 +432,56 @@ def _query_configured(model: str, device: str) -> dict:
     return driver.status(device, known)
 
 
-def _answer(future, model: str, device: str) -> dict:
-    """The state a finished status query got, also when the printer did not answer."""
+def _answered(query, model: str, device: str) -> dict:
+    """The state query() gets, also when the printer does not answer. Run
+    once per query, its future may be told several times."""
     try:
-        return future.result()
+        return query()
+    except devices.GaveWay:
+        # Asked again at the next status query
+        return _asking(device, model)
     except Exception as e:
-        logger.info('Status query of %s failed: %s', device, e)
+        devices.log_unanswered(device, e)
         return devices.failed_printer_state(device, e, model)
+
+
+def _asked(device: str, model: str, query) -> concurrent.futures.Future:
+    """The status query of a device still running, else query() started
+    anew. Called holding _status_queries_lock."""
+    future = _status_queries.get(device)
+    if future is not None and future.done():
+        # It answered after the last status was told
+        _last_states[device] = future.result()
+        future = None
+    if future is None:
+        future = _status_pool.submit(_answered, query, model, device)
+        _status_queries[device] = future
+    return future
+
+
+def _state_of(future, model: str, device: str) -> dict:
+    """The answer of a status query that ended, else the last state of its
+    printer or that it is being asked."""
+    if future.done():
+        _last_states[device] = future.result()
+        return _last_states[device]
+    if device in _last_states:
+        return dict(_last_states[device])
+    return _asking(device, model)
 
 
 def _configured_states(printers) -> list[dict]:
     """The status of each configured (model, device), in their order."""
     with _status_queries_lock:
-        futures = []
-        for model, device in printers:
-            if device == 'simulation':
-                futures.append(None)
-                continue
-            future = _status_queries.get(device)
-            if future is not None and future.done():
-                # It answered after the last status was told
-                _last_states[device] = _answer(future, model, device)
-                future = None
-            if future is None:
-                future = _status_pool.submit(_query_configured, model, device)
-                _status_queries[device] = future
-            futures.append(future)
+        futures = [None if device == 'simulation' else _asked(device, model, functools.partial(_query_configured, model, device))
+                   for model, device in printers]
     concurrent.futures.wait([f for f in futures if f], timeout=STATUS_QUERY_WAIT)
-    states = []
-    for (model, device), future in zip(printers, futures):
-        if future is None:
-            states.append(None)
-        elif future.done():
-            _last_states[device] = _answer(future, model, device)
-            states.append(_last_states[device])
-        elif device in _last_states:
-            states.append(dict(_last_states[device]))
-        else:
-            asking = devices.failed_printer_state(device, TimeoutError(), model)
-            states.append(dict(asking, errors=[], status_type=ASKING))
-    return states
+    return [None if future is None else _state_of(future, model, device) for (model, device), future in zip(printers, futures)]
+
+
+def _asking(device: str, model: str) -> dict:
+    """A printer told as being asked, from its last answer."""
+    return dict(devices.failed_printer_state(device, TimeoutError(), model), errors=[], status_type=ASKING)
 
 
 def _added_states(added) -> list[dict]:
@@ -494,10 +510,15 @@ def status_of_printer(config: Config, path: str, added=()) -> dict | None:
     model, name = listed[path]
     try:
         driver, known = drivers.resolve(path, model, assumed=isinstance(model, Default))
-        state = driver.followed_status(path, known)
     except Exception as e:
-        logger.info('Status query of %s failed: %s', path, e)
+        devices.log_unanswered(path, e)
         state = devices.failed_printer_state(path, e, model)
+    else:
+        # Asked once at a time, as by the list of printers
+        with _status_queries_lock:
+            future = _asked(path, model, lambda: driver.followed_status(path, known))
+        concurrent.futures.wait([future], timeout=FOLLOW_WAIT)
+        state = dict(_state_of(future, model, path))
     state.setdefault('path', path)
     if name:
         state['name'] = name
@@ -517,7 +538,7 @@ def device_state(device: str, model: str) -> dict:
             driver, model = _told(device, model)
         state = driver.status(device, model)
     except driver.errors as e:
-        logger.info('Status query of %s failed: %s', device, e)
+        devices.log_unanswered(device, e)
         state = devices.failed_printer_state(device, e, model)
     state.setdefault('path', device)
     state.setdefault('red_support', _red_support(state.get('model', model)))
@@ -610,7 +631,7 @@ def get_ptr_status(config: Config, added=()):
                         # Keep the printer in the list with the error, otherwise
                         # the label designer switches to another printer (often
                         # the simulator) without telling why
-                        logger.info('Status query of %s failed: %s', spec, e)
+                        devices.log_unanswered(spec, e)
                         logger.debug('Status query of %s failed', spec, exc_info=True)
                         found_list.append(devices.failed_printer_state(spec, e))
 
@@ -637,7 +658,7 @@ def get_ptr_status(config: Config, added=()):
                     try:
                         printer = driver.status(spec, model, unconfirmed)
                     except driver.errors as e:
-                        logger.info('Status query of %s failed: %s', spec, e)
+                        devices.log_unanswered(spec, e)
                         printer = devices.failed_printer_state(spec, e, model)
                     if printer is not None:
                         found_list.append(printer)
