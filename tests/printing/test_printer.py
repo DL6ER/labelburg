@@ -1,5 +1,6 @@
 import errno
 import functools
+import logging
 import os
 import threading
 import time
@@ -290,6 +291,9 @@ def test_printer_without_status_answer_stays_listed(client, monkeypatch):
     (TimeoutError('timed out'), 'The printer does not answer'),
     (ConnectionRefusedError(errno.ECONNREFUSED, 'Connection refused'), 'The printer refuses the connection'),
     (OSError(errno.EHOSTUNREACH, 'No route to host'), 'The printer cannot be reached'),
+    (OSError(errno.ENOTCONN, 'Transport endpoint is not connected'), 'The printer cannot be reached'),
+    (ConnectionResetError(errno.ECONNRESET, 'Connection reset by peer'), 'The printer cannot be reached'),
+    (BrokenPipeError(errno.EPIPE, 'Broken pipe'), 'The printer cannot be reached'),
     (backends.NoLibusb('No backend available'), 'Printers on usb:// need libusb, please install it'),
     (devices.NoBluetoothLe('no L2CAP addresses of Bluetooth LE'), 'Printers on Bluetooth LE need Python 3.14 or newer'),
     # Other errors only in the log, they may show paths of the server
@@ -297,6 +301,15 @@ def test_printer_without_status_answer_stays_listed(client, monkeypatch):
 ])
 def test_why_a_printer_does_not_answer_is_told_in_plain_words(error, reason):
     assert devices.unanswered(error) == reason
+
+
+def test_only_status_errors_without_plain_words_are_logged_as_warnings(caplog):
+    with caplog.at_level(logging.INFO, logger=devices.logger.name):
+        devices.log_unanswered('tcp://192.0.2.9', ValueError('Unexpected status'))
+        devices.log_unanswered('tcp://192.0.2.9', TimeoutError('timed out'))
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.WARNING, 'Status query of tcp://192.0.2.9 failed: Unexpected status'),
+        (logging.INFO, 'Status query of tcp://192.0.2.9 failed: timed out')]
 
 
 def test_print_error_of_the_printer_is_reported(client, monkeypatch):
