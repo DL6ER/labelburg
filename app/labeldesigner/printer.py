@@ -426,10 +426,11 @@ def _query_configured(model: str, device: str) -> dict:
     return driver.status(device, known)
 
 
-def _answer(future, model: str, device: str) -> dict:
-    """The state a finished status query got, also when the printer did not answer."""
+def _answered(query, model: str, device: str) -> dict:
+    """The state query() gets, also when the printer does not answer. Run
+    once per query, its future may be told several times."""
     try:
-        return future.result()
+        return query()
     except devices.GaveWay:
         # Asked again at the next status query
         return _asking(device, model)
@@ -444,10 +445,10 @@ def _asked(device: str, model: str, query) -> concurrent.futures.Future:
     future = _status_queries.get(device)
     if future is not None and future.done():
         # It answered after the last status was told
-        _last_states[device] = _answer(future, model, device)
+        _last_states[device] = future.result()
         future = None
     if future is None:
-        future = _status_pool.submit(query)
+        future = _status_pool.submit(_answered, query, model, device)
         _status_queries[device] = future
     return future
 
@@ -456,7 +457,7 @@ def _state_of(future, model: str, device: str) -> dict:
     """The answer of a status query that ended, else the last state of its
     printer or that it is being asked."""
     if future.done():
-        _last_states[device] = _answer(future, model, device)
+        _last_states[device] = future.result()
         return _last_states[device]
     if device in _last_states:
         return dict(_last_states[device])
