@@ -464,6 +464,7 @@ _UNANSWERED = (
     ((errno.ETIMEDOUT,), 'The printer does not answer'),
     ((errno.ECONNREFUSED,), 'The printer refuses the connection'),
     ((errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN), 'The printer cannot be reached'),
+    (DROPPED, 'The printer cannot be reached'),
 )
 NO_LIBUSB = 'Printers on usb:// need libusb, please install it'
 NO_LE = 'Printers on Bluetooth LE need Python 3.14 or newer'

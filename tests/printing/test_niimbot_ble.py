@@ -394,6 +394,7 @@ def test_b1_on_bluetooth_le_whose_connection_dropped_is_connected_again_giving_w
     b1.get(followed)
     le.dropped = True
     dropped = b1.get(followed).get_json()['printers'][0]['errors']
+    assert dropped == ['The printer cannot be reached']
     taken, done = threading.Event(), threading.Event()
 
     def connecting():

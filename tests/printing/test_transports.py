@@ -843,6 +843,14 @@ def test_printer_whose_connection_dropped_is_asked_as_before_unless_followed_on_
     assert devices.unanswered_before(device) is None
 
 
+@pytest.mark.parametrize('code', devices.DROPPED)
+def test_dropped_connection_is_told_as_a_printer_that_cannot_be_reached(code):
+    error = OSError(code, os.strerror(code))
+    told = 'Could not send the label to the printer: The printer cannot be reached'
+    assert devices.unanswered(error) == 'The printer cannot be reached'
+    assert devices.not_sent(error) == told and told in refusals.MESSAGES
+
+
 class Adapter:
     """An adapter paging devices on classic Bluetooth, in place of its raw
     HCI socket and of fcntl.ioctl()."""
@@ -1013,7 +1021,7 @@ def test_brother_printer_on_bluetooth_whose_connection_dropped_is_connected_agai
     switched.ends[-1].shutdown(socket.SHUT_RDWR)
     with connecting_meanwhile():
         told = [errors(client.get(followed)) for _ in range(2)]
-    assert told[0] == told[1] != [] and switched.paged == 1
+    assert told == [['The printer cannot be reached']] * 2 and switched.paged == 1
 
 
 def test_brother_printer_on_bluetooth_whose_connection_dropped_is_connected_again_by_a_look_for_printers(tmp_path, switched):
