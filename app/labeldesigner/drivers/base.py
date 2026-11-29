@@ -279,7 +279,9 @@ class Driver:
         did not answer before the label designer looked for printers. A fresh
         one, see bluetooth_status(), asks one on Bluetooth again every
         devices.ASK_AGAIN seconds unless it saves energy, at once where its
-        connection dropped, giving way to any other use of Bluetooth."""
+        connection dropped. A connection it sets up gives way to any other use
+        of Bluetooth, see devices.giving_way(), also the first one after a look
+        for printers."""
         error = devices.unanswered_before(device)
         if error is None and device.startswith('bt://') and devices.classic_search.is_set() \
                 and (before := devices.unanswered_when_looked(device)):
@@ -290,10 +292,11 @@ class Driver:
             raise error.with_traceback(None)
         started = time.monotonic()
         try:
-            with devices.following(device) if follows else contextlib.nullcontext(), \
-                    devices.giving_way(device) if error else contextlib.nullcontext():
+            with devices.giving_way(device) if follows else contextlib.nullcontext():
                 state = query()
         except devices.GaveWay:
+            if error is None:
+                raise
             raise error.with_traceback(None) from None
         except self.errors as e:
             # Looked for meanwhile, it is looked for again
