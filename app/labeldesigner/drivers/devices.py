@@ -180,6 +180,24 @@ def gives_way() -> bool:
     return getattr(_asking, 'key', None) is not None
 
 
+_following = threading.local()
+
+
+@contextlib.contextmanager
+def following(device_specifier: str):
+    """A status query of the label designer that follows the printer, see
+    follows()."""
+    _following.key = lock_key(device_specifier)
+    try:
+        yield
+    finally:
+        _following.key = None
+
+
+def follows(device_specifier: str) -> bool:
+    return getattr(_following, 'key', None) == lock_key(device_specifier)
+
+
 def wanted() -> bool:
     """Whether the connection set up giving way stops: another connection
     waits for its turn, a job or query for the printer, or the label
@@ -188,17 +206,26 @@ def wanted() -> bool:
 
 
 # Errors of a printer that was not found, e.g. switched off. Only those are
-# noted: a status query that took too long once made a Q00 that was on look
-# off until "Look for printers".
+# noted, and DROPPED of a followed one: a status query that took too long
+# once made a Q00 that was on look off until "Look for printers".
 NOT_FOUND = (errno.EHOSTDOWN, errno.EHOSTUNREACH)
+# Errors of a connection that dropped, e.g. as the printer was switched off
+DROPPED = (errno.ENOTCONN, errno.ECONNRESET, errno.ECONNABORTED, errno.EPIPE)
 
 
-def note_answer(device_specifier: str, error: Exception | None = None):
-    """Note that the printer answered, or that it was not found."""
-    if error is not None and getattr(error, 'errno', None) in NOT_FOUND:
-        _unanswered[lock_key(device_specifier)] = (error, time.monotonic())
+def note_answer(device_specifier: str, error: Exception | None = None, followed: bool = False):
+    """Note that the printer answered, or that it was not found. A followed
+    one whose connection dropped is noted as well, to be asked again at once
+    the first time, see ask_again_now()."""
+    key = lock_key(device_specifier)
+    code = getattr(error, 'errno', None)
+    if code in NOT_FOUND or (followed and code in DROPPED):
+        asked = time.monotonic()
+        if code in DROPPED and key not in _unanswered:
+            asked -= ASK_AGAIN
+        _unanswered[key] = (error, asked)
     else:
-        _unanswered.pop(lock_key(device_specifier), None)
+        _unanswered.pop(key, None)
 
 
 def look_again():
@@ -437,6 +464,7 @@ _UNANSWERED = (
     ((errno.ETIMEDOUT,), 'The printer does not answer'),
     ((errno.ECONNREFUSED,), 'The printer refuses the connection'),
     ((errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN), 'The printer cannot be reached'),
+    (DROPPED, 'The printer cannot be reached'),
 )
 NO_LIBUSB = 'Printers on usb:// need libusb, please install it'
 NO_LE = 'Printers on Bluetooth LE need Python 3.14 or newer'

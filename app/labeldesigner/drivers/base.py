@@ -229,19 +229,21 @@ class Driver:
         devices.note_answer(). One that did not answer is not looked for at
         every status query. A fresh one, see bluetooth_status(), asks one on
         Bluetooth again every devices.ASK_AGAIN seconds unless it saves
-        energy, giving way to any other use of Bluetooth."""
+        energy, at once where its connection dropped, giving way to any other
+        use of Bluetooth."""
         error = devices.unanswered_before(device)
-        again = error is not None and fresh and device.startswith('bt://') and not devices.saves_energy(device)
-        if error and not (again and devices.ask_again_now(device)):
+        follows = fresh and device.startswith('bt://') and not devices.saves_energy(device)
+        if error and not (follows and devices.ask_again_now(device)):
             # The traceback of the last time only, it grew at every query
             raise error.with_traceback(None)
         try:
-            with devices.giving_way(device) if error else contextlib.nullcontext():
+            with devices.following(device) if follows else contextlib.nullcontext(), \
+                    devices.giving_way(device) if error else contextlib.nullcontext():
                 state = query()
         except devices.GaveWay:
             raise error.with_traceback(None) from None
         except self.errors as e:
-            devices.note_answer(device, e)
+            devices.note_answer(device, e, follows)
             raise
         devices.note_answer(device)
         return state

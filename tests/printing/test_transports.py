@@ -808,6 +808,49 @@ def test_printer_asked_again_that_gave_way_is_told_as_before(monkeypatch):
     assert asked == [True] and devices.unanswered_before(DEVICE) is gone
 
 
+DROPPED = OSError(errno.ENOTCONN, 'Transport endpoint is not connected')
+
+
+def test_followed_printer_whose_connection_dropped_is_asked_again_at_once():
+    devices.note_answer(DEVICE, DROPPED, followed=True)
+    assert [devices.ask_again_now(DEVICE) for _ in range(2)] == [True, False]
+    # Then every ASK_AGAIN seconds
+    devices.note_answer(DEVICE, DROPPED, followed=True)
+    assert devices.ask_again_now(DEVICE) is False and devices.unanswered_before(DEVICE) is DROPPED
+
+
+def test_followed_printer_whose_connection_dropped_is_asked_again_giving_way():
+    asked = []
+
+    def query():
+        asked.append(devices.gives_way())
+        raise DROPPED
+    for _ in range(2):
+        with pytest.raises(OSError):
+            Driver().noted_status(DEVICE, query, fresh=True)
+    assert asked == [False, True]
+
+
+@pytest.mark.parametrize('fresh, device, saves', [(False, DEVICE, False), (True, DEVICE, True), (True, 'tcp://192.0.2.9', False)])
+def test_printer_whose_connection_dropped_is_asked_as_before_unless_followed_on_bluetooth(fresh, device, saves, monkeypatch):
+    if saves:
+        monkeypatch.setattr(devices, 'saving_energy', frozenset([devices.lock_key(device)]))
+
+    def query():
+        raise DROPPED
+    with pytest.raises(OSError):
+        Driver().noted_status(device, query, fresh)
+    assert devices.unanswered_before(device) is None
+
+
+@pytest.mark.parametrize('code', devices.DROPPED)
+def test_dropped_connection_is_told_as_a_printer_that_cannot_be_reached(code):
+    error = OSError(code, os.strerror(code))
+    told = 'Could not send the label to the printer: The printer cannot be reached'
+    assert devices.unanswered(error) == 'The printer cannot be reached'
+    assert devices.not_sent(error) == told and told in refusals.MESSAGES
+
+
 class Adapter:
     """An adapter paging devices on classic Bluetooth, in place of its raw
     HCI socket and of fcntl.ioctl()."""
@@ -945,6 +988,50 @@ def test_brother_printer_on_bluetooth_switched_on_again_is_found_by_the_label_de
     assert errors(client.get(STATUS)) == ['The printer cannot be reached'] and switched.paged == 1
     assert errors(client.get(followed)) == [] and switched.paged == 2
     assert errors(client.get(STATUS)) == [] and len(switched.asked) == 1
+
+
+@contextlib.contextmanager
+def connecting_meanwhile(seconds=2):
+    """Another connection set up meanwhile, e.g. of a print, for at most
+    seconds."""
+    taken, done = threading.Event(), threading.Event()
+
+    def connecting():
+        with devices.bluetooth_turn:
+            taken.set()
+            done.wait(seconds)
+    thread = threading.Thread(target=connecting, daemon=True)
+    thread.start()
+    taken.wait(2)
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(2)
+
+
+def test_brother_printer_on_bluetooth_whose_connection_dropped_is_connected_again_giving_way(tmp_path, switched):
+    client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
+    followed = STATUS + '?printer=' + DEVICE
+    switched.on = True
+    assert errors(client.get(followed)) == [] and switched.paged == 1
+    # Switched off: its end of the kept connection closes, which is found
+    # as it is handed out
+    switched.on = False
+    switched.ends[-1].shutdown(socket.SHUT_RDWR)
+    with connecting_meanwhile():
+        told = [errors(client.get(followed)) for _ in range(2)]
+    assert told == [['The printer cannot be reached']] * 2 and switched.paged == 1
+
+
+def test_brother_printer_on_bluetooth_whose_connection_dropped_is_connected_again_by_a_look_for_printers(tmp_path, switched):
+    client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
+    switched.on = True
+    client.get(STATUS + '?printer=' + DEVICE)
+    switched.ends[-1].shutdown(socket.SHUT_RDWR)
+    # Not giving way
+    with connecting_meanwhile(0.2):
+        assert errors(client.get(STATUS + '?look=1')) == [] and switched.paged == 2
 
 
 def test_brother_printer_on_bluetooth_still_off_is_told_so_when_asked_again(tmp_path, switched, monkeypatch):

@@ -96,6 +96,11 @@ class RfcommSocket:
         if self.rfcomm.serve:
             threading.Thread(target=self.rfcomm.serve, args=(self.theirs,), daemon=True).start()
 
+    def connect_ex(self, address):
+        # Connected at once as one giving way, see transports.connect()
+        self.connect(address)
+        return 0
+
     def close(self):
         self.rfcomm.closed += 1
         self.ours.close()
