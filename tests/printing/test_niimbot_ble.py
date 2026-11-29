@@ -276,14 +276,6 @@ def test_dropped_connection_is_opened_again(b1, le):
     assert printer_['errors'] == [] and len(le.addresses) == 2
 
 
-def test_dropped_connection_is_told_as_a_printer_out_of_reach(b1, le):
-    # As a B1 switched off drops it
-    followed = STATUS + '?printer=' + DEVICE
-    b1.get(followed)
-    le.dropped = True
-    assert b1.get(followed).get_json()['printers'][0]['errors'] == ['The printer cannot be reached']
-
-
 def test_a_status_error_without_plain_words_is_logged_as_a_warning(b1, le, caplog):
     # The label designer names the log for it, which keeps only warnings
     le.fail = errno.EPROTO

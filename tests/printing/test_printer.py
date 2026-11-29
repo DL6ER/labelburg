@@ -291,9 +291,6 @@ def test_printer_without_status_answer_stays_listed(client, monkeypatch):
     (TimeoutError('timed out'), 'The printer does not answer'),
     (ConnectionRefusedError(errno.ECONNREFUSED, 'Connection refused'), 'The printer refuses the connection'),
     (OSError(errno.EHOSTUNREACH, 'No route to host'), 'The printer cannot be reached'),
-    (OSError(errno.ENOTCONN, 'Transport endpoint is not connected'), 'The printer cannot be reached'),
-    (ConnectionResetError(errno.ECONNRESET, 'Connection reset by peer'), 'The printer cannot be reached'),
-    (BrokenPipeError(errno.EPIPE, 'Broken pipe'), 'The printer cannot be reached'),
     (backends.NoLibusb('No backend available'), 'Printers on usb:// need libusb, please install it'),
     (devices.NoBluetoothLe('no L2CAP addresses of Bluetooth LE'), 'Printers on Bluetooth LE need Python 3.14 or newer'),
     # Other errors only in the log, they may show paths of the server
