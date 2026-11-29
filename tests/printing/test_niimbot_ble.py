@@ -2,8 +2,10 @@
 Niimbot's packets written to one characteristic and answered as its
 notifications, against a fake B1 in place of the kernel's socket."""
 import errno
+import os
 import socket
 import struct
+import threading
 import time
 
 import pytest
@@ -24,6 +26,10 @@ NIIMBOT = bytes.fromhex('bef8d6c99c214c9eb632bd58c1009f9f')[::-1]
 
 def uuid16(value):
     return struct.pack('<H', value)
+
+
+# Always ready to be written
+TOLD = open(os.devnull, 'wb')
 
 
 class LePrinter:
@@ -60,7 +66,29 @@ class LePrinter:
         self.incoming = [bytes([0x02]) + struct.pack('<H', self.mtu)]
         self.notifying, self.stream = False, b''
 
+    def connect_ex(self, address):
+        # As a printer asked again is connected, see transports.connect()
+        try:
+            self.connect(address)
+            self.told = 0
+        except OSError as e:
+            self.told = e.errno or errno.ETIMEDOUT
+        return errno.EINPROGRESS
+
+    def getsockopt(self, level, option):
+        return self.told
+
+    def fileno(self):
+        # Told at once
+        return TOLD.fileno()
+
     def settimeout(self, timeout):
+        pass
+
+    def gettimeout(self):
+        return transports.CONNECT_WAIT
+
+    def setblocking(self, flag):
         pass
 
     def close(self):
@@ -123,7 +151,6 @@ def answered(monkeypatch):
     monkeypatch.setattr(transports, '_kept', {})
     monkeypatch.setattr(devices, '_unanswered', {})
     monkeypatch.setattr(devices, 'status_cache', {})
-    monkeypatch.setattr(niimbot, '_asked', {})
     monkeypatch.setattr(niimbot, '_no_serial', set())
     monkeypatch.setattr(niimbot, '_owed', {})
     monkeypatch.setattr(devices, 'looked', 0.0)
@@ -217,7 +244,7 @@ def test_b1_on_bluetooth_keeps_its_connection_for_the_designer_following_it(b1, 
 def test_status_of_all_printers_tells_the_last_state_of_a_b1_on_bluetooth(b1, le, monkeypatch):
     # A label designer left open in the background asks every 20 s; that
     # keeps the B1 neither connected nor beeping
-    monkeypatch.setattr(transports, 'KEEP_LE', 0.05)
+    monkeypatch.setattr(transports, 'KEEP_UNUSED', 0.05)
     b1.get(STATUS)
     deadline = time.monotonic() + 2
     while not le.closed and time.monotonic() < deadline:
@@ -228,7 +255,7 @@ def test_status_of_all_printers_tells_the_last_state_of_a_b1_on_bluetooth(b1, le
 
 def test_kept_connection_is_closed_unused(b1, le, monkeypatch):
     # Then the phone app can connect to the printer
-    monkeypatch.setattr(transports, 'KEEP_LE', 0.05)
+    monkeypatch.setattr(transports, 'KEEP_UNUSED', 0.05)
     b1.get(STATUS)
     deadline = time.monotonic() + 2
     while not le.closed and time.monotonic() < deadline:
@@ -305,12 +332,13 @@ def test_a_b1_that_saves_energy_tells_its_last_state_between_prints(b1, le):
 
 
 @pytest.mark.parametrize('model, device, follow', [
-    ('Niimbot/B1', DEVICE, True), ('Niimbot/D110_M', DEVICE, False), ('Niimbot/B1', 'usbip://192.0.2.7/1-4.1.3', True),
+    ('Niimbot/B1', DEVICE, True), ('Niimbot/D110_M', DEVICE, True), ('Niimbot/B1', 'usbip://192.0.2.7/1-4.1.3', True),
     ('QL-800', 'file:///dev/usb/lp0', True), ('QL-800', 'usb://0x04f9:0x209b', True), ('QL-800', '/dev/usb/lp1', True),
-    ('QL-800', 'tcp://192.0.2.9', False), ('PUQU/Q00', 'bt://00:00:5E:00:53:02/2', False), ('QL-800', 'simulation', False)])
+    ('QL-800', 'tcp://192.0.2.9', False), ('QL-800', DEVICE, False), ('PUQU/Q00', 'bt://00:00:5E:00:53:02/2', True),
+    ('QL-800', 'simulation', False)])
 def test_printers_that_are_asked_without_cost_are_followed(model, device, follow):
     # A status query of one on Bluetooth that beeps or on the network costs,
-    # one on USB or kept on Bluetooth LE does not
+    # one on USB or kept on Bluetooth does not
     from app.labeldesigner import drivers
     assert drivers.for_model(model).followed(device, model) is follow
 
@@ -346,9 +374,47 @@ def test_b1_out_of_reach_on_bluetooth_le_is_left_alone_until_looked_for(b1, le):
     assert le.tries == 2
 
 
+def test_b1_on_bluetooth_le_switched_on_again_is_found_by_the_label_designer_following_it(b1, le, monkeypatch):
+    le.fail = errno.EHOSTDOWN
+    followed = STATUS + '?printer=' + DEVICE
+    unreached = [devices.unanswered_reason(OSError(errno.EHOSTDOWN, 'Host is down'))]
+    assert b1.get(followed).get_json()['printers'][0]['errors'] == unreached
+    le.fail = None
+    for _ in range(2):
+        assert b1.get(followed).get_json()['printers'][0]['errors'] == unreached
+    assert le.tries == 1
+    # Asked again a while later
+    monkeypatch.setattr(devices, 'ASK_AGAIN', 0)
+    assert b1.get(followed).get_json()['printers'][0]['errors'] == [] and le.tries == 2
+    assert b1.get(STATUS).get_json()['printers'][0]['errors'] == []
+
+
+def test_b1_on_bluetooth_le_whose_connection_dropped_is_connected_again_giving_way(b1, le):
+    followed = STATUS + '?printer=' + DEVICE
+    b1.get(followed)
+    le.dropped = True
+    dropped = b1.get(followed).get_json()['printers'][0]['errors']
+    assert dropped == ['The printer cannot be reached']
+    taken, done = threading.Event(), threading.Event()
+
+    def connecting():
+        # Another connection, e.g. of a print
+        with devices.bluetooth_turn:
+            taken.set()
+            done.wait(2)
+    thread = threading.Thread(target=connecting, daemon=True)
+    thread.start()
+    taken.wait(2)
+    try:
+        assert b1.get(followed).get_json()['printers'][0]['errors'] == dropped and le.tries == 1
+    finally:
+        done.set()
+        thread.join(2)
+
+
 @pytest.mark.parametrize('model, device, offered', [
-    ('Niimbot/B1', DEVICE, True), ('Niimbot/B1', '/dev/usb/lp0', False), ('Niimbot/D110_M', DEVICE, False),
-    ('QL-800', 'tcp://192.0.2.9', False), ('PUQU/Q00', 'bt://00:00:5E:00:53:02/2', False)])
+    ('Niimbot/B1', DEVICE, True), ('Niimbot/B1', '/dev/usb/lp0', False), ('Niimbot/D110_M', DEVICE, True),
+    ('QL-800', 'tcp://192.0.2.9', False), ('QL-800', DEVICE, False), ('PUQU/Q00', 'bt://00:00:5E:00:53:02/2', True)])
 def test_only_printers_whose_connection_is_kept_save_energy(model, device, offered):
     from app.labeldesigner import drivers
     assert drivers.for_model(model).keeps_connection(device, model) is offered
