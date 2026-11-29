@@ -947,8 +947,9 @@ class Switched(Rfcomm):
     place of the socket module of transports.py."""
 
     def __init__(self):
-        # paging set: paged until it is set
-        self.asked, self.on, self.paged, self.paging = [], False, 0, None
+        # paging set: paged until it is set; already: how often the adapter
+        # tells that it is setting up a link to it already
+        self.asked, self.on, self.paged, self.paging, self.already = [], False, 0, None, 0
         super().__init__(brother_answering(self.asked))
 
     def socket(self, family, kind, proto):
@@ -958,6 +959,9 @@ class Switched(Rfcomm):
 class SwitchedSocket(RfcommSocket):
     def connect(self, address):
         self.rfcomm.paged += 1
+        if self.rfcomm.already:
+            self.rfcomm.already -= 1
+            raise OSError(errno.EALREADY, 'Operation already in progress')
         if not self.rfcomm.on:
             raise OSError(errno.EHOSTDOWN, 'Host is down')
         super().connect(address)
@@ -970,6 +974,9 @@ class SwitchedSocket(RfcommSocket):
     def getsockopt(self, level, option):
         if self.rfcomm.paging:
             self.rfcomm.paging.wait(2)
+        if self.rfcomm.already:
+            self.rfcomm.already -= 1
+            return errno.EALREADY
         if not self.rfcomm.on:
             return errno.EHOSTDOWN
         super().connect(self.address)
@@ -1041,6 +1048,47 @@ def test_brother_printer_on_bluetooth_paged_again_is_told_as_it_was_last(tmp_pat
     while errors(client.get(followed)) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert errors(client.get(followed)) == [] and switched.paged == 2
+
+
+@pytest.mark.parametrize('url', ['?printer=' + DEVICE, '?look=1'])
+def test_brother_printer_on_bluetooth_whose_link_is_set_up_already_is_connected_again(tmp_path, switched, monkeypatch, url):
+    # E.g. as the printer asked for one itself as it was switched on; giving
+    # way for the label designer that follows it, else not
+    monkeypatch.setattr(transports, 'ALREADY_WAIT', 0.01)
+    client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
+    switched.on, switched.already = True, 2
+    assert errors(client.get(STATUS + url)) == [] and switched.paged == 3
+
+
+def test_printer_whose_link_is_set_up_already_is_asked_for_up_to_the_connect_wait(switched, monkeypatch):
+    monkeypatch.setattr(transports, 'ALREADY_WAIT', 0.01)
+    monkeypatch.setattr(transports, 'CONNECT_WAIT', 0.1)
+    switched.on, switched.already = True, 1000
+    with pytest.raises(OSError) as raised:
+        transports.rfcomm(DEVICE, 1)
+    assert raised.value.errno == errno.EALREADY and 3 < switched.paged < 20
+
+
+def test_printer_whose_link_is_set_up_already_gives_way_meanwhile(switched, monkeypatch):
+    monkeypatch.setattr(transports, 'ALREADY_WAIT', 5)
+    switched.on, switched.already = True, 1
+    done = threading.Event()
+
+    def waiting():
+        # For its turn, e.g. a print
+        time.sleep(0.1)
+        with devices._waiting_for(devices.TURN):
+            done.wait(2)
+    thread = threading.Thread(target=waiting, daemon=True)
+    thread.start()
+    started = time.monotonic()
+    try:
+        with devices.giving_way(DEVICE), pytest.raises(devices.GaveWay):
+            transports.rfcomm(DEVICE, 1)
+    finally:
+        done.set()
+        thread.join(2)
+    assert time.monotonic() - started < 1 and switched.paged == 1
 
 
 def asked(response):

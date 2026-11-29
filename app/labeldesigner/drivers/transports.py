@@ -28,6 +28,9 @@ DISCARD_READS = 100
 RFCOMM_CHANNEL = 1
 # Seconds a connection set up giving way takes to stop, see connect()
 GIVE_WAY_WITHIN = 0.05
+# Seconds before a connection over classic Bluetooth is set up again where
+# the adapter is setting up a link to the printer already, see rfcomm()
+ALREADY_WAIT = 0.5
 
 
 def bt_address(device: str, channel: int) -> tuple[str, int]:
@@ -126,15 +129,31 @@ def cancel_paging(mac: str):
 
 def rfcomm(device: str, channel: int) -> socket.socket:
     """A connection over classic Bluetooth to bt://<MAC>[/<channel>], on
-    channel where it names none."""
-    s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
-    s.settimeout(CONNECT_WAIT)
-    try:
-        connect(s, bt_address(device, channel), classic=True)
-    except OSError:
-        s.close()
-        raise
-    return s
+    channel where it names none. Set up again for up to CONNECT_WAIT seconds
+    where the adapter is setting up a link to the printer already, e.g. one
+    the printer asked for itself as it was switched on: the adapter tells
+    EALREADY."""
+    deadline = time.monotonic() + CONNECT_WAIT
+    while True:
+        s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+        s.settimeout(CONNECT_WAIT)
+        try:
+            connect(s, bt_address(device, channel), classic=True)
+            return s
+        except OSError as e:
+            s.close()
+            if e.errno != errno.EALREADY or time.monotonic() + ALREADY_WAIT >= deadline:
+                raise
+        _pause(ALREADY_WAIT)
+
+
+def _pause(seconds: float):
+    """Wait, giving way as connect() does."""
+    deadline = time.monotonic() + seconds
+    while (left := deadline - time.monotonic()) > 0:
+        if devices.gives_way() and devices.wanted():
+            raise devices.GaveWay(errno.ECANCELED, 'gave way to another use of Bluetooth')
+        time.sleep(min(left, GIVE_WAY_WITHIN))
 
 
 class RfcommPrinter(backends.Printer):
