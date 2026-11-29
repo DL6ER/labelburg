@@ -2,6 +2,7 @@
 Niimbot's packets written to one characteristic and answered as its
 notifications, against a fake B1 in place of the kernel's socket."""
 import errno
+import logging
 import os
 import socket
 import struct
@@ -309,6 +310,16 @@ def test_job_on_a_connection_that_dropped_unnoticed_is_written_once_whole(monkey
         kept().sendall(job)
     written = [pdu[3:] for pdu in peer.sent[sent:] if pdu[0] == 0x52]
     assert b''.join(written) == job and len(written) > 1 and len(peer.addresses) == 2
+
+
+def test_a_status_error_without_plain_words_is_logged_as_a_warning(b1, le, caplog):
+    # The label designer names the log for it, which keeps only warnings
+    le.fail = errno.EPROTO
+    with caplog.at_level(logging.WARNING, logger=devices.logger.name):
+        errors = b1.get(STATUS + '?printer=' + DEVICE).get_json()['printers'][0]['errors']
+    assert errors == ['The printer does not answer the status query, the log of the server names the reason']
+    logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith('Status query')]
+    assert len(logged) == 1 and logged[0].startswith(f'Status query of {DEVICE} failed: [Errno {errno.EPROTO}]')
 
 
 def test_d110_m_stays_on_classic_bluetooth(tmp_path, le):

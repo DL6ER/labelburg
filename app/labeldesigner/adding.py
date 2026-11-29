@@ -191,6 +191,7 @@ def _state(address: str, model: str) -> dict:
     try:
         return driver.status(address, model) or {}
     except driver.errors as e:
+        devices.log_unanswered(address, e)
         return devices.failed_printer_state(address, e, model)
 
 

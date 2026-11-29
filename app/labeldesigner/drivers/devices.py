@@ -502,6 +502,13 @@ def unanswered(error: Exception) -> str:
     return unanswered_reason(error) or 'The printer does not answer the status query, the log of the server names the reason'
 
 
+def log_unanswered(device_specifier: str, error: Exception):
+    """Log why the printer did not answer, as a warning where unanswered()
+    and not_sent() have no plain words for it and name the log."""
+    log = logger.info if unanswered_reason(error) else logger.warning
+    log('Status query of %s failed: %s', device_specifier, error)
+
+
 def failed_printer_state(device_specifier: str, error: Exception, model: str = 'Unknown') -> dict:
     """Status of a printer that did not answer the status query: model and
     media from its last answer, if there was one, and the error."""

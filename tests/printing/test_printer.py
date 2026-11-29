@@ -301,6 +301,15 @@ def test_why_a_printer_does_not_answer_is_told_in_plain_words(error, reason):
     assert devices.unanswered(error) == reason
 
 
+def test_only_status_errors_without_plain_words_are_logged_as_warnings(caplog):
+    with caplog.at_level(logging.INFO, logger=devices.logger.name):
+        devices.log_unanswered('tcp://192.0.2.9', ValueError('Unexpected status'))
+        devices.log_unanswered('tcp://192.0.2.9', TimeoutError('timed out'))
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.WARNING, 'Status query of tcp://192.0.2.9 failed: Unexpected status'),
+        (logging.INFO, 'Status query of tcp://192.0.2.9 failed: timed out')]
+
+
 def test_print_error_of_the_printer_is_reported(client, monkeypatch):
     def replace_media(self, data):
         # Error information 2, bit 0: "Replace media error"
