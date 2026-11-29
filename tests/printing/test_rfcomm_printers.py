@@ -14,7 +14,7 @@ import types
 import pytest
 
 from app.labeldesigner import bluetooth, drivers, printer, refusals
-from app.labeldesigner.drivers import base, devices, escpos, niimbot, progress, transports, tspl
+from app.labeldesigner.drivers import devices, escpos, niimbot, progress, transports, tspl
 from app.labeldesigner.drivers.escpos import protocol as escpos_protocol
 from app.labeldesigner.drivers.tspl import protocol as tspl_protocol
 from tests.helpers import make_client, outcome
@@ -103,7 +103,11 @@ class OnBluetooth:
         return Connection(self)
 
     def all_received(self) -> list[bytes]:
-        """What each connection received, once it was closed."""
+        """What each connection received, once it was closed, the one kept
+        too."""
+        for link in list(transports._kept.values()):
+            link.close()
+        transports._kept.clear()
         for thread in self.threads:
             thread.join(5)
         return [bytes(received) for received in self.received]
@@ -142,16 +146,6 @@ def on_bluetooth(monkeypatch):
     return install
 
 
-@pytest.fixture
-def clock(monkeypatch):
-    """The clock of the status queries on Bluetooth, moved on by hand from
-    now, before the label designer looks for printers."""
-    now = [time.monotonic()]
-    monkeypatch.setattr(base, 'time', types.SimpleNamespace(monotonic=lambda: now[0]))
-    monkeypatch.setattr(devices, 'looked', 0.0)
-    return now
-
-
 def tspl_on_usb(tmp_path, label: dict) -> bytes:
     """The job of a label printed on a TSPL printer behind usblp."""
     usblp = FakeUsblp()
@@ -188,13 +182,11 @@ def test_tspl_label_on_bluetooth_is_the_label_on_usb(tmp_path, on_bluetooth):
     client = make_client(tmp_path, model='TSC/TSPL', printer=DEVICE)
     response = client.post('/labeldesigner/api/print', data=TSPL_LABEL)
     assert outcome(client, response) == ('printed', '')
-    # The status asked for the print, then the job on a connection of its own
-    *asked, job = fake.all_received()
-    assert all(received.startswith(tspl_protocol.STATUS) for received in asked)
+    # Classic Bluetooth on channel 1, the connection kept for the next use
+    assert fake.made == [(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)]
+    assert set(fake.addresses) == {(MAC, 1)} and fake.closed == 0 and len(transports._kept) == 1
+    (job,) = fake.all_received()
     assert job == tspl_on_usb(tmp_path, TSPL_LABEL) and job.count(PRINTED) == 2
-    # Classic Bluetooth on channel 1, each connection closed again
-    assert set(fake.made) == {(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)}
-    assert set(fake.addresses) == {(MAC, 1)} and fake.closed == len(fake.made)
 
 
 def test_escpos_label_on_bluetooth_is_the_label_on_usb(tmp_path, monkeypatch, on_bluetooth):
@@ -202,12 +194,20 @@ def test_escpos_label_on_bluetooth_is_the_label_on_usb(tmp_path, monkeypatch, on
     client = make_client(tmp_path, model='Epson/ESC-POS', printer=DEVICE)
     response = client.post('/labeldesigner/api/print', data=ESCPOS_LABEL)
     assert outcome(client, response) == ('printed', '')
-    job = fake.all_received()[-1]
+    # Kept for the next use
+    assert set(fake.addresses) == {(MAC, 1)} and fake.closed == 0 and len(transports._kept) == 1
+    job = printed(fake)
     # Asked for its status before the job, on the same connection, as on USB
     on_usb = escpos_on_usb(tmp_path, monkeypatch, ESCPOS_LABEL)
     assert job == on_usb[-len(job):] and job.startswith(escpos_protocol.OFFLINE + escpos_protocol.PAPER + escpos_protocol.INIT)
     assert job.count(b'\x1dv0\x00') == 2 and job.endswith(escpos_protocol.CUT)
-    assert set(fake.addresses) == {(MAC, 1)} and fake.closed == len(fake.made)
+
+
+def printed(fake) -> bytes:
+    """The last job a receipt printer received, from the status requests
+    of its print on."""
+    received = fake.all_received()[-1]
+    return received[received.rindex(escpos_protocol.OFFLINE + escpos_protocol.PAPER + escpos_protocol.INIT):]
 
 
 def test_printer_on_the_rfcomm_channel_it_names(tmp_path, on_bluetooth):
@@ -218,16 +218,16 @@ def test_printer_on_the_rfcomm_channel_it_names(tmp_path, on_bluetooth):
     assert set(fake.addresses) == {(MAC, 3)}
 
 
-def test_tspl_status_over_bluetooth(on_bluetooth, clock):
+def test_tspl_status_over_bluetooth(on_bluetooth):
     fake = on_bluetooth(FakeTspl(status=0x04))
     state = tspl.DRIVER.status(DEVICE, 'TSC/TSPL')
     assert (state['errors'], state['status_type']) == (['No labels are in the printer'], 'Error occurred')
+    # Asked again while it tells an error
     fake.printer.status = 0
-    clock[0] += base.BLUETOOTH_STATUS_EVERY
     state = tspl.DRIVER.status(DEVICE, 'TSC/TSPL')
     # Its model as it answers ~!T once it is ready
     assert (state['errors'], state['device_name'], state['path']) == ([], 'TE200', DEVICE)
-    assert fake.all_received() == [tspl_protocol.STATUS, tspl_protocol.STATUS + tspl_protocol.MODEL_NAME]
+    assert fake.all_received() == [tspl_protocol.STATUS + tspl_protocol.STATUS + tspl_protocol.MODEL_NAME]
 
 
 def test_escpos_status_over_bluetooth(on_bluetooth):
@@ -272,8 +272,10 @@ def test_printer_on_bluetooth_is_asked_again_once_it_printed(tmp_path, on_blueto
     response = client.post('/labeldesigner/api/print', data=TSPL_LABEL if model == 'TSC/TSPL' else ESCPOS_LABEL)
     assert outcome(client, response) == ('printed', '')
     asked = len(fake.addresses)
-    assert client.get(STATUS).get_json()['printers'][0]['errors'] == []
-    assert len(fake.addresses) == asked + 1
+    told = out_of_labels(fake, model)
+    assert client.get(STATUS).get_json()['printers'][0]['errors'] == [told]
+    # Over the connection kept
+    assert len(fake.addresses) == asked
 
 
 @pytest.mark.parametrize('model, label', [('TSC/TSPL', TSPL_LABEL), ('Epson/ESC-POS', ESCPOS_LABEL)])
@@ -291,25 +293,28 @@ def test_printer_on_bluetooth_that_is_not_paired(tmp_path, on_bluetooth, model, 
     assert outcome(client, response) == ('failed', message) and message in refusals.MESSAGES
 
 
-@pytest.mark.parametrize('model, label', [('TSC/TSPL', TSPL_LABEL), ('Epson/ESC-POS', ESCPOS_LABEL)])
-def test_status_on_bluetooth_is_asked_at_most_every_30_s(tmp_path, on_bluetooth, clock, model, label):
-    fake = on_bluetooth(FakeTspl() if model == 'TSC/TSPL' else FakeEscpos(answering=False))
-    client = make_client(tmp_path, model=model, printer=DEVICE)
-    start = clock[0]
+def out_of_labels(fake, model) -> str:
+    """Let the printer tell that it is out of labels, or its cover open,
+    what the status then tells."""
+    if model == 'TSC/TSPL':
+        fake.printer.status = 0x04
+        return 'No labels are in the printer'
+    fake.printer.offline = QUIET | 0x04
+    return 'The cover of the printer is open'
 
-    def asked(at, look=False):
-        clock[0] = start + at
-        assert client.get(STATUS + ('?look=1' if look else '')).get_json()['printers'][0]['errors'] == []
-        return len(fake.addresses)
-    # Also one that does not answer its status requests, which the status
-    # tells as ready
-    assert [asked(0), asked(14), asked(29)] == [1, 1, 1]
-    # Looking for printers asks it at once
-    assert [asked(29, look=True), asked(58), asked(60)] == [2, 2, 3]
-    # As does the first status query after printing, which took a connection
-    response = client.post('/labeldesigner/api/print', data=label)
-    assert outcome(client, response) == ('printed', '')
-    assert len(fake.addresses) == 4 and asked(60) == 5
+
+@pytest.mark.parametrize('model', ['TSC/TSPL', 'Epson/ESC-POS'])
+def test_printer_on_bluetooth_is_asked_only_by_the_label_designer_following_it(tmp_path, on_bluetooth, model):
+    fake = on_bluetooth(FakeTspl() if model == 'TSC/TSPL' else FakeEscpos())
+    client = make_client(tmp_path, model=model, printer=DEVICE)
+    told = client.get(STATUS).get_json()['printers'][0]
+    assert (told['errors'], told['follow'], told['can_save_energy']) == ([], True, True)
+    error = out_of_labels(fake, model)
+    # The list tells its last answer, the label designer that follows it asks it
+    assert client.get(STATUS).get_json()['printers'][0]['errors'] == []
+    assert client.get(STATUS + '?printer=' + DEVICE).get_json()['printers'][0]['errors'] == [error]
+    # Over the connection kept
+    assert len(fake.addresses) == 1 and len(transports._kept) == 1
 
 
 @pytest.mark.parametrize('model', ['TSC/TSPL', 'Epson/ESC-POS'])
@@ -401,7 +406,7 @@ def test_epson_printer_found_on_classic_bluetooth_prints_as_on_usb(tmp_path, mon
     assert [params for op, _, params in management.sent if op == 0x0023] == [b'\x06', b'\x07']
     response = client.post('/labeldesigner/api/print', data=dict(ESCPOS_LABEL, printer=DEVICE, model='Epson/ESC-POS'))
     assert outcome(client, response) == ('printed', '')
-    job = fake.all_received()[-1]
+    job = printed(fake)
     assert escpos_on_usb(tmp_path, monkeypatch, ESCPOS_LABEL).endswith(job)
     assert job.startswith(escpos_protocol.OFFLINE + escpos_protocol.PAPER + escpos_protocol.INIT)
 
@@ -490,9 +495,9 @@ def test_printers_on_bluetooth_are_not_paged_while_classic_bluetooth_is_searched
     # Its last answer while classic Bluetooth is searched again
     fake.printer.offline = QUIET | 0x04
     assert looked_for_while_searching(client, release) == [(DEVICE, [])] and len(fake.addresses) == 1
-    # Paged once the search ended
+    # Asked once the search ended, over the connection kept
     assert errors_once_searched(client, release) == [['The cover of the printer is open']]
-    assert len(fake.addresses) == 2 and searched == [False, True, True] and not devices.classic_search.is_set()
+    assert len(fake.addresses) == 1 and searched == [False, True, True] and not devices.classic_search.is_set()
 
 
 def test_printer_on_bluetooth_that_was_off_is_paged_once_the_search_ended(on_bluetooth, searches):
@@ -508,10 +513,12 @@ def test_printer_on_bluetooth_that_was_off_is_paged_once_the_search_ended(on_blu
     assert errors_once_searched(client, release) == [[]] and len(fake.addresses) == 2
 
 
-def test_last_answer_of_a_printer_that_got_a_job_is_kept_for_a_search(on_bluetooth):
+def test_last_answer_of_a_printer_that_got_a_job_is_kept_for_a_search(on_bluetooth, monkeypatch):
+    # Connected for each use, see devices.saves_energy()
+    monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)}))
     fake = on_bluetooth(FakeTspl())
     assert tspl.DRIVER.status(DEVICE, 'TSC/TSPL')['errors'] == []
-    tspl.DRIVER.ask_bluetooth_again(DEVICE)
+    tspl.DRIVER.ask_again(DEVICE)
     fake.printer.status = 0x04
     devices.classic_search.set()
     assert tspl.DRIVER.status(DEVICE, 'TSC/TSPL')['errors'] == [] and len(fake.addresses) == 1

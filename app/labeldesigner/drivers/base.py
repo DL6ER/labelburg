@@ -6,6 +6,7 @@ drivers/__init__.py lists it. The label designer, the API and the printer
 detection use printers only through this interface."""
 
 import contextlib
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -274,11 +275,15 @@ class Driver:
     def noted_status(self, device: str, query, fresh: bool = False) -> dict:
         """The status query() tells, noted whether the printer answered, see
         devices.note_answer(). One that did not answer is not looked for at
-        every status query. A fresh one, see bluetooth_status(), asks one on
-        Bluetooth again every devices.ASK_AGAIN seconds unless it saves
-        energy, at once where its connection dropped, giving way to any other
-        use of Bluetooth."""
+        every status query, nor while classic Bluetooth is searched where it
+        did not answer before the label designer looked for printers. A fresh
+        one, see bluetooth_status(), asks one on Bluetooth again every
+        devices.ASK_AGAIN seconds unless it saves energy, at once where its
+        connection dropped, giving way to any other use of Bluetooth."""
         error = devices.unanswered_before(device)
+        if error is None and device.startswith('bt://') and devices.classic_search.is_set() \
+                and (before := devices.unanswered_when_looked(device)):
+            raise before.with_traceback(None)
         follows = fresh and device.startswith('bt://') and not devices.saves_energy(device)
         if error and not (follows and devices.ask_again_now(device)):
             # The traceback of the last time only, it grew at every query
@@ -324,8 +329,11 @@ class Driver:
             _last_answers[devices.lock_key(device)] = (time.monotonic(), dict(state))
 
     def ask_again(self, device: str):
-        """Ask the printer at the next status query, see bluetooth_status()."""
-        _last_answers.pop(devices.lock_key(device), None)
+        """Ask the printer at the next status query, see bluetooth_status().
+        Its last answer stays for a search of classic Bluetooth."""
+        key = devices.lock_key(device)
+        if key in _last_answers:
+            _last_answers[key] = (-math.inf, _last_answers[key][1])
 
     def note_settings(self, device: str, settings: dict):
         """Take the settings of a printer as the server read them last, see

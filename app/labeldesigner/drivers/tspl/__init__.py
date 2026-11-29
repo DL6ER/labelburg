@@ -190,6 +190,13 @@ class Tspl(Driver):
         return dict(super().capabilities(model), qualities=['quality'], cutter=False, leaves_turned=True,
                     model_shown=self.shown_as.get(model, model).split('/')[-1], sensing=True)
 
+    def keeps_connection(self, device, model):
+        # On classic Bluetooth over transports.kept_rfcomm(), see RfcommPrinter
+        return device.startswith('bt://')
+
+    def followed_status(self, device, model):
+        return self.status(device, model, fresh=True)
+
     def status(self, device, model, unconfirmed=False, fresh=False):
         if device.startswith('bt://'):
             # One switched off is not paged at every status query, it takes the radio

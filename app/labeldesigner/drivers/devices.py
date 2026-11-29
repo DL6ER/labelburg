@@ -113,6 +113,8 @@ classic_search = threading.Event()
 # Wi-Fi, which shares it, slowed down to seconds. Why, and when it was last
 # asked, by lock key.
 _unanswered: dict[str, tuple[Exception, float]] = {}
+# Those of _unanswered when the label designer last looked for printers
+_looked_for: dict[str, tuple[Exception, float]] = {}
 ASK_AGAIN = 10
 # When the label designer last asked to look for printers. Printers that beep
 # at each connection are asked only then and when printing.
@@ -154,6 +156,13 @@ def busy_state(device_specifier: str, base: dict) -> dict:
 def unanswered_before(device_specifier: str) -> Exception | None:
     """Why the printer did not answer last time, if it did not."""
     return _unanswered.get(lock_key(device_specifier), (None, 0.0))[0]
+
+
+def unanswered_when_looked(device_specifier: str) -> Exception | None:
+    """Why the printer did not answer before the label designer last looked
+    for printers, told while classic Bluetooth is searched, which paging it
+    would end."""
+    return _looked_for.get(lock_key(device_specifier), (None, 0.0))[0]
 
 
 def ask_again_now(device_specifier: str) -> bool:
@@ -231,12 +240,13 @@ DROPPED = (errno.ENOTCONN, errno.ECONNRESET, errno.ECONNABORTED, errno.EPIPE)
 
 
 def note_answer(device_specifier: str, error: Exception | None = None, followed: bool = False):
-    """Note that the printer answered, or that it was not found. A followed
-    one whose connection dropped is noted as well, to be asked again at once
-    the first time, see ask_again_now()."""
+    """Note that the printer answered, or that it was not found or is not
+    paired, which it is not until someone pairs it. A followed one whose
+    connection dropped is noted as well, to be asked again at once the first
+    time, see ask_again_now()."""
     key = lock_key(device_specifier)
     code = getattr(error, 'errno', None)
-    if code in NOT_FOUND or (followed and code in DROPPED):
+    if code in NOT_FOUND or isinstance(error, NotPaired) or (followed and code in DROPPED):
         asked = time.monotonic()
         if code in DROPPED and key not in _unanswered:
             asked -= ASK_AGAIN
@@ -246,9 +256,11 @@ def note_answer(device_specifier: str, error: Exception | None = None, followed:
 
 
 def look_again():
-    """Look for the printers that did not answer at the next status query."""
-    global looked
+    """Look for the printers that did not answer at the next status query,
+    once classic Bluetooth is not searched, see unanswered_when_looked()."""
+    global looked, _looked_for
     looked = time.monotonic()
+    _looked_for = dict(_unanswered)
     _unanswered.clear()
     # The search for them does not start while a printer is paged
     with _asked_again_done:

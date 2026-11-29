@@ -203,6 +203,13 @@ class Escpos(Driver):
         # A label of no rows: only the cut after it, which feeds the paper to the cutter
         return [(True, [], 0, DPI[queue.model])]
 
+    def keeps_connection(self, device, model):
+        # On classic Bluetooth over transports.kept_rfcomm(), see RfcommPrinter
+        return device.startswith('bt://')
+
+    def followed_status(self, device, model):
+        return self.status(device, model, fresh=True)
+
     def status(self, device, model, unconfirmed=False, fresh=False):
         if device.startswith('bt://'):
             # One switched off is not paged at every status query, it takes the radio
