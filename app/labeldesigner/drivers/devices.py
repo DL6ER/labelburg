@@ -49,8 +49,8 @@ status_cache = {}
 
 
 class GaveWay(OSError):
-    """A printer asked again gave way to another use of Bluetooth, see
-    giving_way()."""
+    """A printer the label designer follows gave way to another use of
+    Bluetooth, see giving_way()."""
 
 
 # Who waits for a turn and for each printer, by lock key, see wanted()
@@ -152,7 +152,8 @@ def ask_again_now(device_specifier: str) -> bool:
 
 
 _asking = threading.local()
-# How many printers are asked again now, see look_again()
+# How many printers the label designer that follows them asks now, see
+# look_again()
 _asked_again = 0
 _asked_again_done = threading.Condition()
 # Seconds a look for printers waits for them to give way
@@ -161,8 +162,8 @@ GIVING_WAY = 1
 
 @contextlib.contextmanager
 def giving_way(device_specifier: str):
-    """A printer asked again by the label designer that follows it: a
-    connection to it set up meanwhile gives way, see wanted()."""
+    """A printer asked by the label designer that follows it: a connection
+    to it set up meanwhile gives way, see wanted()."""
     global _asked_again
     _asking.key, _asking.since = lock_key(device_specifier), time.monotonic()
     with _asked_again_done:
@@ -178,24 +179,6 @@ def giving_way(device_specifier: str):
 
 def gives_way() -> bool:
     return getattr(_asking, 'key', None) is not None
-
-
-_following = threading.local()
-
-
-@contextlib.contextmanager
-def following(device_specifier: str):
-    """A status query of the label designer that follows the printer, see
-    follows()."""
-    _following.key = lock_key(device_specifier)
-    try:
-        yield
-    finally:
-        _following.key = None
-
-
-def follows(device_specifier: str) -> bool:
-    return getattr(_following, 'key', None) == lock_key(device_specifier)
 
 
 def wanted() -> bool:

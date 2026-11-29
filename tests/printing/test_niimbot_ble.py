@@ -6,15 +6,14 @@ import logging
 import os
 import socket
 import struct
-import threading
 import time
 
 import pytest
 
-from app.labeldesigner import bluetooth
+from app.labeldesigner import bluetooth, printer
 from app.labeldesigner.drivers import devices, niimbot, transports
 from app.labeldesigner.drivers.niimbot import protocol
-from tests.helpers import make_client, outcome
+from tests.helpers import connecting_meanwhile, make_client, outcome
 from tests.printing.test_niimbot import B1_CLOSED, B1_REPLIES, REPLIES, TEXT, FakePrinter
 
 MAC = '00:00:5E:00:53:01'
@@ -31,6 +30,9 @@ def uuid16(value):
 
 # Always ready to be written
 TOLD = open(os.devnull, 'wb')
+# Hung up, as the socket of a connection the kernel tells dropped
+HUNG_UP, _ = os.pipe()
+os.close(_)
 
 
 class LePrinter:
@@ -46,7 +48,8 @@ class LePrinter:
                              (0x000d, 0x12, 0x000e, bytes(range(16))),
                              (value - 1, 0x1e, value, NIIMBOT)]
         self.made, self.addresses, self.sent = [], [], []
-        self.fail, self.closed, self.dropped, self.tries = None, 0, False, 0
+        # dropped: sends fail, nothing comes; hung_up: the kernel tells so
+        self.fail, self.closed, self.dropped, self.hung_up, self.tries = None, 0, False, False, 0
 
     def __call__(self, family, kind, proto):
         # In place of socket.socket
@@ -63,7 +66,7 @@ class LePrinter:
         if self.fail:
             raise OSError(self.fail, 'Host is down')
         self.addresses.append(address)
-        self.dropped = False
+        self.dropped = self.hung_up = False
         self.incoming = [bytes([0x02]) + struct.pack('<H', self.mtu)]
         self.notifying, self.stream = False, b''
 
@@ -81,7 +84,7 @@ class LePrinter:
 
     def fileno(self):
         # Told at once
-        return TOLD.fileno()
+        return HUNG_UP if self.hung_up else TOLD.fileno()
 
     def settimeout(self, timeout):
         pass
@@ -276,6 +279,39 @@ def test_dropped_connection_is_opened_again(b1, le):
     assert printer_['errors'] == [] and len(le.addresses) == 2
 
 
+def test_dropped_connection_the_kernel_tells_so_of_is_opened_again_at_once(b1, le):
+    followed = STATUS + '?printer=' + DEVICE
+    b1.get(followed)
+    le.dropped = le.hung_up = True
+    assert b1.get(followed).get_json()['printers'][0]['errors'] == [] and len(le.addresses) == 2
+
+
+def test_label_on_a_connection_that_dropped_unnoticed_is_printed(b1, le):
+    # A B1 switched off and on again meanwhile; its first send finds it so,
+    # nothing went out yet
+    b1.get(STATUS + '?printer=' + DEVICE)
+    le.dropped = True
+    response = b1.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT})
+    assert outcome(b1, response) == ('printed', '') and len(le.addresses) == 2
+
+
+def test_job_on_a_connection_that_dropped_unnoticed_is_written_once_whole(monkeypatch):
+    peer = LePrinter(FakePrinter(), mtu=23)
+    monkeypatch.setattr(protocol.socket, 'socket', peer)
+
+    def kept():
+        return transports.kept_le(DEVICE, NIIMBOT, error=protocol.NiimbotError, no_answer=protocol.NoAnswer)
+    transports.release(DEVICE, kept())
+    peer.dropped = True
+    job = protocol.packet(0xdc, b'\x01') * 6
+    sent = len(peer.sent)
+    with transports.sending():
+        kept().sendall(job)
+    written = [pdu[3:] for pdu in peer.sent[sent:] if pdu[0] == 0x52]
+    assert b''.join(written) == job and len(written) > 1 and len(peer.addresses) == 2
+
+
 def test_a_status_error_without_plain_words_is_logged_as_a_warning(b1, le, caplog):
     # The label designer names the log for it, which keeps only warnings
     le.fail = errno.EPROTO
@@ -406,21 +442,20 @@ def test_b1_on_bluetooth_le_whose_connection_dropped_is_connected_again_giving_w
     le.dropped = True
     dropped = b1.get(followed).get_json()['printers'][0]['errors']
     assert dropped == ['The printer cannot be reached']
-    taken, done = threading.Event(), threading.Event()
-
-    def connecting():
-        # Another connection, e.g. of a print
-        with devices.bluetooth_turn:
-            taken.set()
-            done.wait(2)
-    thread = threading.Thread(target=connecting, daemon=True)
-    thread.start()
-    taken.wait(2)
-    try:
+    with connecting_meanwhile():
         assert b1.get(followed).get_json()['printers'][0]['errors'] == dropped and le.tries == 1
-    finally:
-        done.set()
-        thread.join(2)
+
+
+def test_b1_on_bluetooth_le_asked_first_after_a_look_for_printers_gives_way(b1, le):
+    le.fail = errno.EHOSTDOWN
+    followed = STATUS + '?printer=' + DEVICE
+    b1.get(followed)
+    le.fail = None
+    devices.look_again()
+    with connecting_meanwhile():
+        told = b1.get(followed).get_json()['printers'][0]
+    assert (told['status_type'], told['errors'], le.tries) == (printer.ASKING, [], 1)
+    assert b1.get(followed).get_json()['printers'][0]['errors'] == [] and le.tries == 2
 
 
 @pytest.mark.parametrize('model, device, offered', [

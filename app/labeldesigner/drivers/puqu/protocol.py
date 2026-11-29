@@ -54,6 +54,11 @@ class PuquError(Exception):
     pass
 
 
+class NoAnswer(PuquError, TimeoutError):
+    """Also of a printer switched off whose link over RFCOMM is not dropped
+    yet."""
+
+
 def compress(rows: list[bytes]) -> bytes:
     """Rows of dots, 1 printed, as the printer takes them: equal rows that
     follow each other once with their count, and without the empty bytes at
@@ -174,7 +179,7 @@ def get_state(device: str) -> bytes:
             found = replies(received)
             if found:
                 return found[-1]
-        raise PuquError('no state reply')
+        raise NoAnswer('no state reply')
 
 
 def label_parts(rows: list[bytes]) -> tuple[bytes, bytes]:
