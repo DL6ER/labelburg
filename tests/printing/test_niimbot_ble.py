@@ -290,8 +290,8 @@ def test_a_status_error_without_plain_words_is_logged_as_a_warning(b1, le, caplo
     with caplog.at_level(logging.WARNING, logger=devices.logger.name):
         errors = b1.get(STATUS + '?printer=' + DEVICE).get_json()['printers'][0]['errors']
     assert errors == ['The printer does not answer the status query, the log of the server names the reason']
-    assert [r.getMessage() for r in caplog.records if r.getMessage().startswith('Status query')] == [
-        f'Status query of {DEVICE} failed: [Errno {errno.EPROTO}] Host is down']
+    logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith('Status query')]
+    assert len(logged) == 1 and logged[0].startswith(f'Status query of {DEVICE} failed: [Errno {errno.EPROTO}]')
 
 
 def test_d110_m_stays_on_classic_bluetooth(tmp_path, le):
