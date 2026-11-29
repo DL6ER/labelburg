@@ -2869,7 +2869,7 @@ def _told_model(device: str) -> str:
     try:
         state = driver.status(device, model)
     except driver.errors as e:
-        current_app.logger.info('Status query of %s failed: %s', device, e)
+        devices.log_unanswered(device, e)
         raise PrinterUnreachable(devices.not_sent(e)) from e
     told = state.get('model', 'Unknown')
     if told == 'Unknown' and state.get('status_type') == devices.BUSY_STATUS_TYPE:
