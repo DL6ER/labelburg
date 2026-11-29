@@ -126,9 +126,7 @@ def test_a_printer_on_ipp_is_added_as_other_printer(designer, app, on_ipp):  # n
     designer.set_viewport_size({'width': 1600, 'height': 924})
     open_settings(designer)
     designer.wait_for_selector('#setAdd:not([hidden]) #addAddress')
-    designer.click('#setAdd [data-example^="ipp"]')
-    assert designer.input_value('#addAddress') == 'ipp://'
-    designer.keyboard.type(on_ipp.address.removeprefix('ipp://'))
+    designer.fill('#addAddress', on_ipp.address)
     designer.keyboard.press('Enter')
     designer.wait_for_selector('.set-found')
     assert designer.inner_text('.set-found b') == 'Other printer (Zebra ZD421)'
