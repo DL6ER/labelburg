@@ -281,6 +281,12 @@ def test_printer_that_answers_again_is_asked_again(client, fake, monkeypatch):
     assert len(printer.connected) == 2
 
 
+def test_printer_that_gives_no_state_reply_does_not_answer(client, fake):
+    # E.g. switched off while its link over RFCOMM is not dropped yet
+    fake(answers=[b''])
+    assert client.get('/labeldesigner/api/printer_status').get_json()['printers'][0]['errors'] == ['The printer does not answer']
+
+
 def test_printer_that_took_too_long_once_is_asked_again(client, monkeypatch):
     # Only a printer that was not found is left alone, a Q00 that was on
     # looked off after one status query that took too long
