@@ -426,7 +426,7 @@ def _answer(future, model: str, device: str) -> dict:
     try:
         return future.result()
     except Exception as e:
-        logger.info('Status query of %s failed: %s', device, e)
+        devices.log_unanswered(device, e)
         return devices.failed_printer_state(device, e, model)
 
 
@@ -491,7 +491,7 @@ def status_of_printer(config: Config, path: str, added=()) -> dict | None:
         driver, known = drivers.resolve(path, model)
         state = driver.followed_status(path, known)
     except Exception as e:
-        logger.info('Status query of %s failed: %s', path, e)
+        devices.log_unanswered(path, e)
         state = devices.failed_printer_state(path, e, model)
     state.setdefault('path', path)
     if name:
@@ -512,7 +512,7 @@ def device_state(device: str, model: str) -> dict:
             driver, model = _told(device, model)
         state = driver.status(device, model)
     except driver.errors as e:
-        logger.info('Status query of %s failed: %s', device, e)
+        devices.log_unanswered(device, e)
         state = devices.failed_printer_state(device, e, model)
     state.setdefault('path', device)
     state.setdefault('red_support', _red_support(state.get('model', model)))
@@ -605,7 +605,7 @@ def get_ptr_status(config: Config, added=()):
                         # Keep the printer in the list with the error, otherwise
                         # the label designer switches to another printer (often
                         # the simulator) without telling why
-                        logger.info('Status query of %s failed: %s', spec, e)
+                        devices.log_unanswered(spec, e)
                         logger.debug('Status query of %s failed', spec, exc_info=True)
                         found_list.append(devices.failed_printer_state(spec, e))
 
@@ -632,7 +632,7 @@ def get_ptr_status(config: Config, added=()):
                     try:
                         printer = driver.status(spec, model, unconfirmed)
                     except driver.errors as e:
-                        logger.info('Status query of %s failed: %s', spec, e)
+                        devices.log_unanswered(spec, e)
                         printer = devices.failed_printer_state(spec, e, model)
                     if printer is not None:
                         found_list.append(printer)
