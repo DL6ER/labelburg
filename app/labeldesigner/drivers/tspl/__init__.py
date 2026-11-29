@@ -190,11 +190,17 @@ class Tspl(Driver):
         return dict(super().capabilities(model), qualities=['quality'], cutter=False, leaves_turned=True,
                     model_shown=self.shown_as.get(model, model).split('/')[-1], sensing=True)
 
-    def status(self, device, model, unconfirmed=False):
+    def keeps_connection(self, device, model):
+        # On classic Bluetooth over transports.kept_rfcomm(), see RfcommPrinter
+        return device.startswith('bt://')
+
+    def followed_status(self, device, model):
+        return self.status(device, model, fresh=True)
+
+    def status(self, device, model, unconfirmed=False, fresh=False):
         if device.startswith('bt://'):
-            # Paging it takes the radio: one switched off is not paged at every
-            # status query, any other one at most every 30 s
-            return self.bluetooth_status(device, lambda: self.noted_status(device, lambda: self._status(device, model)))
+            # One switched off is not paged at every status query, it takes the radio
+            return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh), fresh)
         return self._status(device, model)
 
     def _status(self, device, model):
@@ -262,7 +268,7 @@ class Tspl(Driver):
 
     def send(self, queue, job) -> str:
         device = queue.device_specifier
-        self.ask_bluetooth_again(device)
+        self.ask_again(device)
         try:
             protocol.write(device, b''.join(label for label, _ in job))
         except OSError as e:

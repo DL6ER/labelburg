@@ -107,7 +107,6 @@ def row_packets(rows: list[bytes], head: int = HEAD) -> list[bytes]:
 NIIMBOT_CHARACTERISTIC = bytes.fromhex('bef8d6c99c214c9eb632bd58c1009f9f')[::-1]
 # The service of that characteristic, as a printer may advertise it
 NIIMBOT_SERVICE = bytes.fromhex('e7810a7173ae499d8c15faa9aef0c3f2')[::-1]
-UsbSocket = transports.UsbLink
 
 
 class Connection:
@@ -116,18 +115,18 @@ class Connection:
         if not device.startswith('bt://'):
             self.s = transports.UsbLink(device)
             return
+        self.device = device
         if le:
             self.s = transports.kept_le(device, NIIMBOT_CHARACTERISTIC, error=NiimbotError, no_answer=NoAnswer)
-            self.device = device
             return
-        self.s = transports.rfcomm(device, CHANNEL)
+        self.s = transports.kept_rfcomm(device, CHANNEL)
 
     def __enter__(self):
         return self
 
     def __exit__(self, *args):
-        if isinstance(self.s, transports.LeLink):
-            transports.release_le(self.device, self.s)
+        if isinstance(self.s, (transports.LeLink, transports.RfcommLink)):
+            transports.release(self.device, self.s)
         else:
             self.s.close()
 
