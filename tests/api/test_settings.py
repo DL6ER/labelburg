@@ -404,3 +404,20 @@ def test_a_printer_that_finds_its_labels_itself_is_not_told_how(tmp_path):
 def test_how_a_printer_finds_its_labels_goes_to_the_job_not_to_the_label():
     # A print request does not name it, see PrinterQueue.sensing
     assert printer_settings.for_printing({'sensing': 'mark', 'cut': 'none'}, 'Zebra/ZPL', {}) == {'cut': 'none'}
+
+
+def test_saving_energy_is_a_setting_of_printers_that_keep_their_connection(tmp_path):
+    client = make_client(tmp_path, empty_repo=True)
+    b1 = {'printer': 'bt://00:00:5E:00:53:01', 'model': 'Niimbot/B1'}
+    r = client.post(URL, data={**b1, 'save_energy': '1'})
+    assert (r.get_json()['success'], r.get_json()['settings']) == (True, {'save_energy': '1'})
+    assert client.post(URL, data={**b1, 'save_energy': 'yes'}).status_code == 400
+    assert client.post(URL, data={'printer': 'tcp://a', 'save_energy': '1'}).status_code == 400
+    assert client.post(URL, data={**b1, 'save_energy': ''}).get_json()['settings'] == {}
+
+
+def test_the_printers_that_save_energy_are_found_where_they_were_last_seen():
+    data = {'printers': {'serial:Niimbot/B1/A1': {'save_energy': '1'}, 'bt://00:00:5e:00:53:02': {'save_energy': '1'},
+                         'serial:Niimbot/B1/A3': {'save_energy': '0'}, 'serial:Niimbot/B1/A4': {'save_energy': '1'}},
+            'seen': {'bt://00:00:5e:00:53:01': 'serial:Niimbot/B1/A1', 'bt://00:00:5e:00:53:03': 'serial:Niimbot/B1/A3'}}
+    assert printer_settings.saving_energy(data) == {'bt://00:00:5e:00:53:01', 'bt://00:00:5e:00:53:02'}

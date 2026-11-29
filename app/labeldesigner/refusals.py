@@ -14,7 +14,7 @@ from barcode.errors import BarcodeError, BarcodeNotFoundError, IllegalCharacterE
 from pdf2image.exceptions import PDFInfoNotInstalledError, PDFPageCountError, PDFPopplerTimeoutError, PDFSyntaxError
 from PIL import Image
 
-from . import adding
+from . import adding, scan
 from .cable_flag import CABLE_DIAMETER_REFUSED, CABLE_FLAG_REFUSED
 from .codes import BARCODE_TOO_LONG, TYPES as BARCODE_TYPES, check_digit_problems, code_problems
 from .label import (LETTER_SPACING_REFUSED, MAX_BLANK_CHOICE_LENGTH, MAX_BLANK_CHOICES, MAX_COUNTER_START_LENGTH, MAX_COUNTER_STEP, MAX_IMAGE_SCALING_FACTOR,
@@ -23,11 +23,17 @@ from .label_names import cut_problems, label_length_problems, label_size_problem
 from .drivers import DRIVERS, MODELS, devices, resolution_problem
 from .paperless import BUSY as ASN_BUSY, REFUSED as PAPERLESS_REFUSED, UNREACHABLE as PAPERLESS_UNREACHABLE
 from .print_queue import FAILED as NOT_PRINTED, NO_PREVIEW, NO_SUCH_JOB, NOT_WAITING, PRINTER_REQUIRED, PRINTING_ALREADY, REMOVED
+from .print_store import LIMIT_REFUSED, NO_IMAGE, NO_SUCH_ENTRY, NOT_CLEARED, NOT_KEPT, NOT_MADE_HERE, PRINTING_AT_RESTART
 from .printer import BUSY as PRINTER_BUSY, NO_FEED, WRONG_MODEL
 from .printer_settings import (CALIBRATION_MESSAGE, LABEL_SETTINGS_MESSAGE, NO_CALIBRATION, NO_SENSING, OFFSET_LIMIT,
                                READINGS_DISAGREE, SETTINGS_MESSAGE, TOO_MANY_ADDED, TOO_MANY_PRINTERS)
 
 SETTINGS_NOT_SAVED = 'The printer settings could not be saved, the log of the server names the reason'
+# A picture of the webhook or Homebox printed again on a printer that has not its label
+OTHER_LABEL = 'It was made for a label this printer does not take'
+# Printed again with the numbers of Paperless it had: more labels, or copies
+# grouped otherwise, would give numbers to labels that did not have them
+SAME_NUMBERS = 'Print all its labels again, or choose the next number.'
 LABEL_SETTINGS_NOT_SAVED = 'The label settings could not be saved, the log of the server names the reason'
 
 IMAGE_MODE_REFUSED = 'image_mode must be grayscale, black_and_white, red_and_black or colored'
@@ -59,6 +65,7 @@ MESSAGES = (
     'leaves_first must be top or bottom',
     'text_wrap must be 0 or 1',
     'mirror must be 0 or 1',
+    'tape_colors must be 0 or 1',
     'image_text_gap must be a whole number of dots or empty',
     'image_text_gap must not be negative',
     CABLE_FLAG_REFUSED,
@@ -74,6 +81,7 @@ MESSAGES = (
     LABEL_SETTINGS_MESSAGE,
     TOO_MANY_ADDED,
     *adding.MESSAGES,
+    *scan.MESSAGES,
     CALIBRATION_MESSAGE,
     READINGS_DISAGREE,
     NO_CALIBRATION,
@@ -112,6 +120,15 @@ MESSAGES = (
     NO_PREVIEW,
     PRINTER_REQUIRED,
     NOT_PRINTED,
+    NO_SUCH_ENTRY,
+    NO_IMAGE,
+    NOT_MADE_HERE,
+    NOT_KEPT,
+    NOT_CLEARED,
+    PRINTING_AT_RESTART,
+    LIMIT_REFUSED,
+    OTHER_LABEL,
+    SAME_NUMBERS,
     'print_count must be greater than 0',
     *check_digit_problems(),
     *code_problems(),
