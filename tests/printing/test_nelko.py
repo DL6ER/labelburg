@@ -131,6 +131,16 @@ def test_p21_is_connected_again_once_it_dropped_the_connection(p21):
     assert p21.addresses == [(MAC, 1), (MAC, 1)]
 
 
+def test_p21_job_after_the_connection_dropped_is_printed_over_a_new_one(tmp_path, p21):
+    client = make_client(tmp_path, model=MODEL, printer=DEVICE)
+    client.get(STATUS)
+    next(iter(transports._kept.values())).s.theirs.shutdown(socket.SHUT_RDWR)
+    response = client.post('/labeldesigner/api/print', data=dict(LABEL, print_count='1'))
+    assert outcome(client, response) == ('printed', '')
+    assert received(p21, b'PRINT 1,1\r\n').count(b'PRINT 1,1\r\n') == 1
+    assert p21.addresses == [(MAC, 1), (MAC, 1)]
+
+
 def test_p21_that_is_off_is_not_paged_again(tmp_path, p21):
     p21.error = errno.EHOSTDOWN
     client = make_client(tmp_path, model=MODEL, printer=DEVICE)
