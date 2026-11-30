@@ -499,6 +499,64 @@ def test_d110_m_that_closed_its_connection_is_connected_again(client, on_rfcomm)
     assert (len(on_rfcomm.addresses), on_rfcomm.closed) == (2, 1)
 
 
+class Rebooted:
+    """The kept connection to a printer switched off and on again, as the
+    kernel tells it only once the link supervision timed out: what is sent
+    goes nowhere, the first read finds the link timed out and later sends
+    that it dropped. answers come first, e.g. as it answered before it was
+    switched off."""
+
+    def __init__(self, s, answers=b''):
+        self.s, self.answers, self.timed_out = s, answers, False
+
+    def send(self, data):
+        if self.timed_out:
+            raise OSError(errno.ENOTCONN, 'Socket not connected')
+        return len(data)
+
+    def sendall(self, data):
+        self.send(data)
+
+    def recv(self, size):
+        if self.answers:
+            data, self.answers = self.answers, b''
+            return data
+        self.timed_out = True
+        raise TimeoutError(errno.ETIMEDOUT, 'Connection timed out')
+
+    def __getattr__(self, name):
+        return getattr(self.s, name)
+
+
+def test_d110_m_switched_off_and_on_unnoticed_prints_once_over_a_new_connection(client, on_rfcomm):
+    followed = '/labeldesigner/api/printer_status?printer=' + DEVICE
+    client.get(followed)
+    link = transports._kept[devices.lock_key(DEVICE)]
+    link.s = Rebooted(link.s)
+    response = client.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot12x40', 'print_type': 'text', 'text': TEXT})
+    assert outcome(client, response) == ('printed', '')
+    # Nothing of the job reached it over the connection that dropped
+    assert on_rfcomm.printer.commands[2:5] == [0x40, 0xdc, 0x1a] and on_rfcomm.printer.commands.count(0xe3) == 1
+    assert len(on_rfcomm.addresses) == 2 and link.broken
+
+
+@pytest.mark.parametrize('answers, answers_first, message', [
+    (protocol.packet(0x48, struct.pack('>H', 2320)), True, 'The printer does not answer'),
+    (b'', False, 'Could not send the label to the printer: The printer cannot be reached')])
+def test_job_is_not_sent_again_where_it_may_have_reached_the_printer(client, on_rfcomm, monkeypatch, answers, answers_first, message):
+    # It answered on the connection in this job, or a printer of the driver
+    # may print before it answers
+    monkeypatch.setattr(niimbot.DRIVER, 'answers_first', answers_first)
+    client.get('/labeldesigner/api/printer_status?printer=' + DEVICE)
+    link = transports._kept[devices.lock_key(DEVICE)]
+    link.s = Rebooted(link.s, answers)
+    response = client.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot12x40', 'print_type': 'text', 'text': TEXT})
+    assert outcome(client, response) == ('failed', message)
+    assert len(on_rfcomm.addresses) == 1 and link.broken
+
+
 def test_d110_m_that_saves_energy_is_connected_only_to_look_and_to_print(saving, on_rfcomm):
     printer_ = saving.get('/labeldesigner/api/printer_status').get_json()['printers'][0]
     # Closed right after it was asked, not followed every 2 s

@@ -257,8 +257,12 @@ class PrinterQueue:
         progress.start(self.device_specifier, lengths, self.driver.print_speed(self.model, fast, red), mode, unit)
         printed = False
         try:
-            with transports.sending():
+            with transports.sending() as sent:
                 message = self.driver.send(self, job)
+            if self.driver.answers_first and sent.dropped():
+                logger.info('Sending the job to %s again, its connection dropped before the printer answered', self.device_specifier)
+                with transports.sending():
+                    message = self.driver.send(self, job)
             printed = not message
             return message
         finally:
