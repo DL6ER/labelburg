@@ -474,6 +474,35 @@ def test_job_tells_a_kept_link_handed_out_again_that_dropped_before_the_printer_
     assert job.dropped() == dropped
 
 
+class Answering(type(drivers.BROTHER)):
+    """A driver whose printers answer first, its first job sent on a kept
+    connection that drops before an answer came, which tells message."""
+
+    def __init__(self, message):
+        self.message, self.sends = message, 0
+
+    def send(self, queue, job):
+        self.sends += 1
+        link = transports.kept_rfcomm(DEVICE, 1)
+        if self.sends == 1:
+            link.sendall(b'\x1biS')
+            dropped_unnoticed(link)
+            with contextlib.suppress(OSError):
+                link.sendall(b'job')
+        transports.release(DEVICE, link)
+        return self.message
+
+
+@pytest.mark.parametrize('message, sends', [('The printer cannot be reached', 2), ('', 1)])
+def test_job_is_sent_again_only_where_it_failed(links, message, sends):
+    # One the driver tells printed is never sent a second time
+    transports.release(DEVICE, transports.kept_rfcomm(DEVICE, 1))
+    queue = printer.PrinterQueue('QL-820NWB', DEVICE, '62', resolved=True)
+    queue.driver = Answering(message)
+    assert queue._send(types.SimpleNamespace(page_lengths=[10.0]), 1, (False, False, False)) == message
+    assert queue.driver.sends == sends
+
+
 def test_brother_job_asks_the_status_before_it_prints():
     # So that one that dropped before an answer came is sent again
     assert drivers.BROTHER.answers_first and not drivers.PUQU.answers_first
