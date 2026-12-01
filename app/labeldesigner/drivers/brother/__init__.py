@@ -30,6 +30,8 @@ class BrotherRaster(Driver):
     labels = tables.LABELS
     label_names = names.LABEL_NAMES
     hidden_labels = tables.HIDDEN_LABELS
+    # Each page asks the status first, see raster.convert()
+    answers_first = True
     device_patterns = (
         re.compile(r'(file://)?/dev/usb/lp\d+'),
         re.compile(r'usb://0x[0-9a-fA-F]{4}:0x[0-9a-fA-F]{4}(/[A-Za-z0-9_-]+)?'),

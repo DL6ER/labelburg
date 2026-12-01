@@ -161,6 +161,8 @@ class Niimbot(Driver):
                        re.compile(r'(file://)?/dev/usb/lp\w+'),
                        re.compile(r'usb://0x3513:0x[0-9a-fA-F]{4}(/[A-Za-z0-9_-]+)?'))
     errors = (OSError, protocol.NiimbotError)
+    # A job asks the model ID first, see send()
+    answers_first = True
     refusals = (calibration.KIND_MESSAGE,)
     # Over Bluetooth LE only the B1 prints. It tells its name, B1-<serial>,
     # or Niimbot's service where it leaves the name out.
