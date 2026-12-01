@@ -54,7 +54,6 @@ HEADS = {'B1_PRO': 576, 'B21_PRO': 576, 'M2_H': 576, 'D11_H': 144, 'D110_M': 120
 def answered(monkeypatch):
     monkeypatch.setattr(devices, '_unanswered', {})
     monkeypatch.setattr(devices, 'status_cache', {})
-    monkeypatch.setattr(niimbot, '_asked', {})
     monkeypatch.setattr(niimbot, '_no_serial', set())
     monkeypatch.setattr(niimbot, '_owed', {})
     monkeypatch.setattr(niimbot, '_told_models', {})
@@ -375,7 +374,8 @@ def test_label_rows_are_as_wide_as_the_label():
 
 @pytest.mark.parametrize('model, le', [('Niimbot/B21_PRO', True), ('Niimbot/D11_H', True), ('Niimbot/D110_M', False)])
 def test_models_on_bluetooth_le(model, le):
-    assert niimbot.DRIVER.followed(DEVICE, model) is le
+    # Each followed over the connection kept, also on classic Bluetooth
+    assert (niimbot._over_le(model), niimbot.DRIVER.followed(DEVICE, model)) == (le, True)
 
 
 @pytest.mark.parametrize('name, model', [('B21_PRO-L123456789', 'Niimbot/B21_PRO'), ('D11_H-H123456789', 'Niimbot/D11_H'),
