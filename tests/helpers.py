@@ -1,6 +1,7 @@
 """Helpers shared by the tests of the API: a client of the app, an example
 label and the comparison with reference images."""
 
+import contextlib
 import io
 import json
 import os
@@ -15,6 +16,7 @@ from werkzeug.datastructures import FileStorage
 from app import create_app
 from config import Config
 from app.labeldesigner import print_queue
+from app.labeldesigner.drivers import devices
 from app.labeldesigner.routes import restore_print_queue
 
 
@@ -220,3 +222,23 @@ def printed_days_ago(job_id: str, days: float):
                 entry['started_at'] = entry.get('started_at', entry['ended_at']) - days * 86400
         with open(path, 'w', encoding='utf-8') as fh:
             fh.write(''.join(json.dumps(entry) + '\n' for entry in entries))
+
+
+@contextlib.contextmanager
+def connecting_meanwhile(seconds=2):
+    """Another connection set up meanwhile, e.g. of a print, for at most
+    seconds."""
+    taken, done = threading.Event(), threading.Event()
+
+    def connecting():
+        with devices.bluetooth_turn:
+            taken.set()
+            done.wait(seconds)
+    thread = threading.Thread(target=connecting, daemon=True)
+    thread.start()
+    taken.wait(2)
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(2)

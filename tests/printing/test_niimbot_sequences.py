@@ -81,7 +81,6 @@ TAKEN = {0x21: p(0x31, [1]), 0x23: p(0x33, [1]), 0x01: p(0x02, [1]), 0x20: p(0x3
 def answered(monkeypatch):
     monkeypatch.setattr(devices, '_unanswered', {})
     monkeypatch.setattr(devices, 'status_cache', {})
-    monkeypatch.setattr(niimbot, '_asked', {})
     monkeypatch.setattr(niimbot, '_no_serial', set())
     monkeypatch.setattr(niimbot, '_owed', {})
     monkeypatch.setattr(niimbot, '_told_models', {})
