@@ -114,6 +114,35 @@ def test_p21_job_is_tspl_on_its_label(tmp_path, p21):
     assert len(label) == label.index(head) + len(head) + 12 * 284 + len(b'\r\nPRINT 1,1\r\n')
 
 
+def test_p21_answers_its_status_before_any_label_byte(tmp_path, p21, monkeypatch):
+    events = []
+    status, sendall = protocol.status, transports.RfcommLink.sendall
+
+    def answered(link):
+        events.append(('answered', status(link)))
+        return events[-1][1]
+
+    def sent(self, data):
+        if b'SIZE' in data:
+            events.append(('label', len(data)))
+        sendall(self, data)
+    monkeypatch.setattr(protocol, 'status', answered)
+    monkeypatch.setattr(transports.RfcommLink, 'sendall', sent)
+    client = make_client(tmp_path, model=MODEL, printer=DEVICE)
+    response = client.post('/labeldesigner/api/print', data=dict(LABEL, print_count='1'))
+    assert outcome(client, response) == ('printed', '')
+    assert [name for name, _ in events][-2:] == ['answered', 'label']
+    assert events[-2][1] == 0
+
+
+def test_p21_that_does_not_answer_its_status_is_sent_no_label(tmp_path, p21):
+    p21.printer.heard = lambda data: b''
+    client = make_client(tmp_path, model=MODEL, printer=DEVICE)
+    response = client.post('/labeldesigner/api/print', data=LABEL)
+    assert outcome(client, response)[0] == 'failed'
+    assert not any(b'SIZE' in bytes(r) for r in p21.received)
+
+
 def test_p21_with_an_error_is_sent_no_job(tmp_path, p21):
     client = make_client(tmp_path, model=MODEL, printer=DEVICE)
     p21.printer.status = 0x04
@@ -199,9 +228,11 @@ def test_p21_is_found_on_bluetooth_le_by_its_name(name, found):
 
 def test_p21_job_that_dropped_midway_is_not_sent_again(tmp_path, p21, monkeypatch):
     sendall = transports.RfcommLink.sendall
+    labels = []
 
     def dropping(self, data):
         if b'SIZE' in data:
+            labels.append(data)
             self.broken = True
             raise ConnectionResetError(errno.ECONNRESET, 'Connection reset by peer')
         sendall(self, data)
@@ -212,7 +243,8 @@ def test_p21_job_that_dropped_midway_is_not_sent_again(tmp_path, p21, monkeypatc
     state, message = outcome(client, response)
     # It may have printed a part
     assert state == 'failed' and message.startswith(devices.NOT_SENT)
-    assert len(p21.addresses) == 1
+    # Dropped after the status answer: tried once, over no new connection
+    assert len(labels) == 1 and len(p21.addresses) == 1
 
 
 def test_p21_roll_is_the_label_size_in_the_printer(p21):
