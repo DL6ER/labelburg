@@ -203,8 +203,10 @@ class RfcommLink:
         self.device, self.channel, self.timeout = device, channel, None
         self._open()
         # Dropped; in use; last given back, 0 before; when it is closed
-        # unused; whether the next send is the first of a job, see sending()
+        # unused; whether the next send is the first of a job, see sending();
+        # whether the printer answered since it was handed out
         self.broken, self.busy, self.used, self.timer, self.again = False, False, 0.0, None, False
+        self.answered = False
 
     def _open(self):
         self.s = rfcomm(self.device, self.channel)
@@ -218,21 +220,21 @@ class RfcommLink:
             if self.again and data:
                 data = data[_first_send(self, lambda: self.s.send(data)):]
             self.s.sendall(data)
-        except TimeoutError:
-            raise
-        except OSError:
-            self.broken = True
+        except OSError as e:
+            if _drops(e):
+                self.broken = True
             raise
 
     def recv(self, size: int) -> bytes:
         try:
             data = self.s.recv(size)
-        except TimeoutError:
+        except OSError as e:
+            if _drops(e):
+                self.broken = True
             raise
-        except OSError:
-            self.broken = True
-            raise
-        if not data:
+        if data:
+            self.answered = True
+        else:
             self.broken = True
         return data
 
@@ -364,8 +366,9 @@ class LeLink:
             raise devices.NoBluetoothLe('Python before 3.14 opens no L2CAP connection of Bluetooth LE')
         # Dropped, e.g. by a printer switched off; in use; last used; when
         # it is closed unused; whether the next send is the first of a job,
-        # see sending()
+        # see sending(); whether the printer answered since it was handed out
         self.broken, self.busy, self.used, self.timer, self.again = False, False, 0.0, None, False
+        self.answered = False
         self._open()
 
     def _open(self):
@@ -416,20 +419,18 @@ class LeLink:
     def _send(self, pdu: bytes):
         try:
             self.s.send(pdu)
-        except TimeoutError:
-            raise
-        except OSError:
-            self.broken = True
+        except OSError as e:
+            if _drops(e):
+                self.broken = True
             raise
 
     def _recv(self) -> bytes:
         """An attribute PDU, b'' once the connection dropped."""
         try:
             pdu = self.s.recv(ATT_MTU)
-        except TimeoutError:
-            raise
-        except OSError:
-            self.broken = True
+        except OSError as e:
+            if _drops(e):
+                self.broken = True
             raise
         if not pdu:
             self.broken = True
@@ -495,6 +496,7 @@ class LeLink:
                 self.unread = pdu[3:]
             self._other(pdu)
         data, self.unread = self.unread[:size], self.unread[size:]
+        self.answered = True
         return data
 
     def close(self):
@@ -509,20 +511,39 @@ KEEP_UNUSED = 60
 # The connections kept, by device
 _kept: dict[str, LeLink | RfcommLink] = {}
 _kept_lock = threading.Lock()
-# Whether this thread sends a job, see sending()
+# The job this thread sends, see sending()
 _job = threading.local()
+
+
+class Job:
+    """The kept connections handed out again for a job, see sending()."""
+
+    def __init__(self):
+        self.links: list[LeLink | RfcommLink] = []
+
+    def dropped(self) -> bool:
+        """Whether one dropped before the printer answered anything on it,
+        e.g. as it was switched off and on again before the job and the
+        kernel told so only once the job went out."""
+        return any(link.broken and not link.answered for link in self.links)
 
 
 @contextlib.contextmanager
 def sending():
     """While a job is sent: a kept connection handed out again that its
     first send finds dropped is opened once more, nothing went out yet, e.g.
-    as the printer was switched off and on meanwhile."""
-    _job.sending = True
+    as the printer was switched off and on meanwhile. Yields the Job."""
+    _job.sent = Job()
     try:
-        yield
+        yield _job.sent
     finally:
-        _job.sending = False
+        _job.sent = None
+
+
+def _drops(e: OSError) -> bool:
+    """Whether e tells that a connection dropped: any error but a timeout of
+    the socket, also the kernel's as the link supervision timed out."""
+    return not isinstance(e, TimeoutError) or e.errno is not None
 
 
 def _first_send(link: LeLink | RfcommLink, send):
@@ -564,7 +585,10 @@ def _kept_link(device: str, opened, reused=None):
         if s is not None and not s.broken and reused is not None:
             reused(s)
         if s is not None and not s.broken:
-            _kept[key], s.busy, s.again = s, True, getattr(_job, 'sending', False)
+            sent = getattr(_job, 'sent', None)
+            _kept[key], s.busy, s.again, s.answered = s, True, sent is not None, False
+            if sent is not None:
+                sent.links.append(s)
             return s
     dropped = s is not None
     if dropped:
