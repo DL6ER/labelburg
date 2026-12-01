@@ -48,8 +48,11 @@ class LePrinter:
                              (0x000d, 0x12, 0x000e, bytes(range(16))),
                              (value - 1, 0x1e, value, NIIMBOT)]
         self.made, self.addresses, self.sent = [], [], []
-        # dropped: sends fail, nothing comes; hung_up: the kernel tells so
+        # dropped: sends fail, nothing comes; hung_up: the kernel tells so;
+        # rebooted: what is sent goes nowhere until a read finds the link
+        # timed out, see test_niimbot.Rebooted
         self.fail, self.closed, self.dropped, self.hung_up, self.tries = None, 0, False, False, 0
+        self.rebooted = False
 
     def __call__(self, family, kind, proto):
         # In place of socket.socket
@@ -66,7 +69,7 @@ class LePrinter:
         if self.fail:
             raise OSError(self.fail, 'Host is down')
         self.addresses.append(address)
-        self.dropped = self.hung_up = False
+        self.dropped = self.hung_up = self.rebooted = False
         self.incoming = [bytes([0x02]) + struct.pack('<H', self.mtu)]
         self.notifying, self.stream = False, b''
 
@@ -101,6 +104,8 @@ class LePrinter:
     def send(self, pdu):
         if self.dropped:
             raise OSError(errno.ENOTCONN, 'Transport endpoint is not connected')
+        if self.rebooted:
+            return len(pdu)
         assert len(pdu) <= self.mtu
         self.sent.append(pdu)
         op = pdu[0]
@@ -143,6 +148,9 @@ class LePrinter:
         return len(pdu)
 
     def recv(self, size):
+        if self.rebooted:
+            self.dropped = True
+            raise TimeoutError(errno.ETIMEDOUT, 'Connection timed out')
         if self.dropped:
             return b''
         if not self.incoming:
@@ -294,6 +302,51 @@ def test_label_on_a_connection_that_dropped_unnoticed_is_printed(b1, le):
     response = b1.post('/labeldesigner/api/print', data={
         'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT})
     assert outcome(b1, response) == ('printed', '') and len(le.addresses) == 2
+
+
+def test_label_on_a_connection_that_timed_out_unnoticed_is_printed_once(b1, le):
+    # Switched off and on again, the kernel tells so only once the job was
+    # sent: nothing of it reached the printer, which had not answered
+    b1.get(STATUS + '?printer=' + DEVICE)
+    le.rebooted = True
+    response = b1.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT})
+    assert outcome(b1, response) == ('printed', '') and len(le.addresses) == 2
+    assert le.printer.commands.count(0xe3) == 1
+
+
+@pytest.mark.parametrize('op', ['recv', 'send'])
+@pytest.mark.parametrize('error, broken', [
+    (TimeoutError(errno.ETIMEDOUT, 'Connection timed out'), True), (socket.timeout('timed out'), False)])
+def test_kept_connection_the_kernel_timed_out_is_broken(b1, le, monkeypatch, op, error, broken):
+    # The link supervision timed out, unlike a socket that waited in vain
+    b1.get(STATUS + '?printer=' + DEVICE)
+
+    def fail(data):
+        raise error
+    monkeypatch.setattr(le, op, fail)
+    with protocol.connect(DEVICE, le=True) as c:
+        with pytest.raises(TimeoutError):
+            if op == 'recv':
+                c.s.recv(64)
+            else:
+                c.send(protocol.packet(0xdc, b'\x01'))
+        assert c.s.broken == broken
+
+
+@pytest.mark.parametrize('answered', [False, True])
+def test_job_tells_a_kept_connection_that_dropped_before_the_printer_answered(b1, le, answered):
+    b1.get(STATUS + '?printer=' + DEVICE)
+    with transports.sending() as job, protocol.connect(DEVICE, le=True) as c:
+        # The first send went out, its answer read or not
+        if answered:
+            protocol.heartbeat(c)
+        else:
+            c.send(protocol.packet(0xdc, b'\x01'))
+        le.dropped = True
+        with pytest.raises(OSError):
+            c.send(protocol.packet(0xdc, b'\x01'))
+    assert job.dropped() != answered
 
 
 def test_job_on_a_connection_that_dropped_unnoticed_is_written_once_whole(monkeypatch):
