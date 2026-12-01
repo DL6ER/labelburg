@@ -11,8 +11,6 @@ import errno
 import json
 import socket
 import threading
-import time
-import types
 
 import packbits
 import pytest
@@ -299,17 +297,9 @@ def brother_on_bluetooth(monkeypatch):
         monkeypatch.setattr(transports.socket, 'socket', fake)
         monkeypatch.setattr(devices, '_unanswered', {})
         return fake
-    return install
-
-
-@pytest.fixture
-def clock(monkeypatch):
-    """The clock of the status queries on Bluetooth, moved on by hand from
-    now, before the label designer looks for printers."""
-    now = [time.monotonic()]
-    monkeypatch.setattr(brother, 'time', types.SimpleNamespace(monotonic=lambda: now[0]))
-    monkeypatch.setattr(devices, 'looked', 0.0)
-    return now
+    yield install
+    for link in list(transports._kept.values()):
+        link.close()
 
 
 @pytest.mark.parametrize('model, code, width, label_size', [('PT-P710BT', UNNAMED, 12, 'pt12'), ('PT-P910BT', 0x78, 18, '18')])
@@ -317,13 +307,14 @@ def test_printing_on_bluetooth(tmp_path, brother_on_bluetooth, model, code, widt
     fake = brother_on_bluetooth(code, width)
     client = make_client(tmp_path, model=model, printer=DEVICE)
     state = client.get(STATUS).get_json()['printers'][0]
-    assert (state['model'], state['errors'], state['follow'], state['label_size']) == (model, [], False, label_size)
+    assert (state['model'], state['errors'], state['follow'], state['label_size']) == (model, [], True, label_size)
     response = client.post(PRINT, data=dict(EXAMPLE_FORMDATA, label_size=label_size))
     assert outcome(client, response) == ('printed', '')
     [job] = fake.jobs
     assert b'\x1b\x69\x21\x00' in job and (b'\x1b\x69\x41' in job) == (model == 'PT-P910BT')
-    # On channel 1, which neither reference names otherwise
-    assert set(fake.addresses) == {(MAC, 1)}
+    # The connection of the status kept for the job, on channel 1, which
+    # neither reference names otherwise
+    assert fake.addresses == [(MAC, 1)]
 
 
 @pytest.mark.parametrize('media', [0x11, 0x17])
@@ -355,51 +346,50 @@ def test_preview_on_tze_tape_takes_a_label_longer_than_500_mm(tmp_path, brother_
     assert response.status_code == 200 and response.headers.get('X-Label-Warning', '') == ''
 
 
-def test_status_on_bluetooth_is_asked_only_when_looking_or_after_printing(tmp_path, brother_on_bluetooth, clock):
+def test_status_on_bluetooth_is_asked_by_the_label_designer_following_it(tmp_path, brother_on_bluetooth):
     fake = brother_on_bluetooth()
     client = make_client(tmp_path, model='PT-P710BT', printer=DEVICE)
-    start = clock[0]
 
-    def asked(at, look=False):
-        clock[0] = start + at
-        assert client.get(STATUS + ('?look=1' if look else '')).get_json()['printers'][0]['model'] == 'PT-P710BT'
+    def asked(query=''):
+        assert client.get(STATUS + query).get_json()['printers'][0]['model'] == 'PT-P710BT'
         return fake.requests
-    assert [asked(0), asked(14), asked(31), asked(3600)] == [1, 1, 1, 1]
-    # Looking for printers asks it at once
-    assert [asked(3600, look=True), asked(3700), asked(7200)] == [2, 2, 2]
-    # As does the first status query after printing
+    # The others tell its last state
+    assert [asked(), asked(), asked('?printer=' + DEVICE), asked('?printer=' + DEVICE), asked()] == [1, 1, 2, 3, 3]
+    # As looking for printers and the first status query after printing ask it
+    assert asked('?look=1') == 4
     client.post(PRINT, data=dict(EXAMPLE_FORMDATA, label_size='pt12'))
-    assert asked(7200) == 3 and len(fake.jobs) == 1
+    assert asked() == 5 and len(fake.jobs) == 1 and fake.addresses == [(MAC, 1)]
 
 
-def test_status_while_a_job_holds_the_printer_is_not_an_answer(brother_on_bluetooth, clock, monkeypatch):
+def test_status_while_a_job_holds_the_printer_is_not_an_answer(brother_on_bluetooth, monkeypatch):
     # The first status query after the job asks the printer
     fake = brother_on_bluetooth()
     monkeypatch.setattr(devices, 'STATUS_LOCK_TIMEOUT', 0.05)
     drivers.BROTHER.status(DEVICE, 'PT-P710BT')
     # Asked again once the label designer looked for printers
-    monkeypatch.setattr(devices, 'looked', clock[0] + 1)
-    clock[0] += 2
+    devices.look_again()
     with devices.device_lock(DEVICE):
         assert drivers.BROTHER.status(DEVICE, 'PT-P710BT')['status_type'] == devices.BUSY_STATUS_TYPE
     assert drivers.BROTHER.status(DEVICE, 'PT-P710BT')['status_type'] != devices.BUSY_STATUS_TYPE
     assert fake.requests == 2
 
 
-def test_pt_p710bt_is_not_followed_on_bluetooth():
-    assert drivers.BROTHER.followed(DEVICE, 'PT-P710BT') is False
+def test_pt_p710bt_is_followed_on_bluetooth_unless_it_saves_energy(monkeypatch):
+    assert drivers.BROTHER.followed(DEVICE, 'PT-P710BT') is True
     assert drivers.BROTHER.followed('usb://0x04f9:0x20af', 'PT-P710BT') is True
+    monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)}))
+    assert drivers.BROTHER.followed(DEVICE, 'PT-P710BT') is False and drivers.BROTHER.keeps_connection(DEVICE, 'PT-P710BT') is True
 
 
 @pytest.mark.parametrize('error', [errno.EACCES, errno.EBADE])
-def test_printer_that_is_not_paired_says_so(tmp_path, brother_on_bluetooth, clock, error):
+def test_printer_that_is_not_paired_says_so(tmp_path, brother_on_bluetooth, error):
     # Authentication Failure, PIN or Key Missing: the kernel's EACCES and EBADE
     fake = brother_on_bluetooth(refused=error)
     client = make_client(tmp_path, model='PT-P710BT', printer=DEVICE)
-    # Paged once, until the label designer looks for printers
-    for at in (0, 1, 31, 300):
-        clock[0] += at
-        state = client.get(STATUS).get_json()['printers'][0]
+    # Paged once, also by the label designer following it for
+    # devices.ASK_AGAIN seconds, until one looks for printers
+    for query in ('', '', '?printer=' + DEVICE, ''):
+        state = client.get(STATUS + query).get_json()['printers'][0]
         assert (state['model'], state['errors']) == ('PT-P710BT', ['Pair the printer with this computer first'])
     assert len(fake.addresses) == 1
     client.get(STATUS + '?look=1')
@@ -458,6 +448,6 @@ def test_looking_for_printers_finds_a_pt_p710bt(tmp_path, monkeypatch):
         return [(p['path'], p['model'], p['follow']) for p in client.get(STATUS).get_json()['printers'] if p['path'] != 'simulation']
     # Classic Bluetooth only when looking for printers
     assert listed() == []
-    assert listed(look=True) == [(DEVICE, 'PT-P710BT', False)]
+    assert listed(look=True) == [(DEVICE, 'PT-P710BT', True)]
     assert [params for op, _, params in management.sent if op == 0x0023] == [b'\x06', b'\x07']
     assert fake.addresses == [(MAC, 1)] and fake.requests == 1

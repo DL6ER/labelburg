@@ -6,7 +6,6 @@ brother_ql-inventree by Matthias Mair, both GPLv3."""
 import errno
 import logging
 import re
-import time
 
 from .. import devices, progress, usbip
 from ..base import Driver
@@ -23,37 +22,12 @@ logger = logging.getLogger(__name__)
 USB_VENDOR = 0x04F9
 USB_PRODUCTS = {spec.usb_product: model for model, spec in MODELS.items() if spec.usb_product}
 
-# A printer on Bluetooth is asked only when looking for printers and after
-# printing, so that it can sleep; status queries between get its last answer.
-# When each was asked, by devices.lock_key(), and the error it gave.
-_bluetooth_asked: dict[str, tuple[float, Exception | None]] = {}
-
 
 def _without_bluetooth(device: str, model: str):
     """Refuse a printer on bt:// of a model without Bluetooth, without
     contacting it, as a device file that is not there."""
     if device.startswith('bt://') and not getattr(MODELS.get(model), 'bluetooth', False):
         raise FileNotFoundError(errno.ENOENT, 'No such file or directory', device)
-
-
-def _on_bluetooth(device: str, model: str) -> dict:
-    """The status of a printer on Bluetooth, see _bluetooth_asked."""
-    key = devices.lock_key(device)
-    asked, error = _bluetooth_asked.get(key, (None, None))
-    if asked is not None and asked >= devices.looked:
-        if error is not None:
-            raise error.with_traceback(None)
-        if key in devices.status_cache:
-            return dict(devices.status_cache[key])
-    try:
-        state = usb.query_status(device, model)
-    except OSError as e:
-        _bluetooth_asked[key] = (time.monotonic(), e)
-        raise
-    # One a job holds was not asked
-    if state.get('status_type') != devices.BUSY_STATUS_TYPE:
-        _bluetooth_asked[key] = (time.monotonic(), None)
-    return state
 
 
 def _named(state: dict, model: str) -> dict:
@@ -70,6 +44,8 @@ class BrotherRaster(Driver):
     labels = tables.LABELS
     label_names = names.LABEL_NAMES
     hidden_labels = tables.HIDDEN_LABELS
+    # Each page asks the status first, see raster.convert()
+    answers_first = True
     device_patterns = (
         re.compile(r'(file://)?/dev/usb/lp\d+'),
         re.compile(r'usb://0x[0-9a-fA-F]{4}:0x[0-9a-fA-F]{4}(/[A-Za-z0-9_-]+)?'),
@@ -152,6 +128,10 @@ class BrotherRaster(Driver):
     def resolution_problem(self, model, high_res):
         return resolution_problem(model, high_res)
 
+    def keeps_connection(self, device, model):
+        # On Bluetooth over transports.kept_rfcomm(), see RfcommPrinter
+        return device.startswith('bt://') and getattr(MODELS.get(model), 'bluetooth', False)
+
     def feed_kind(self, model, label_size):
         # The QL-500 takes no cut commands
         if not MODELS[model].cutting:
@@ -162,13 +142,16 @@ class BrotherRaster(Driver):
     def feed_job(self, queue):
         return raster.feed(queue) if self.feed_kind(queue.model, queue.label_size) else None
 
-    def status(self, device, model, unconfirmed=False):
+    def followed_status(self, device, model):
+        return self.status(device, model, fresh=True)
+
+    def status(self, device, model, unconfirmed=False, fresh=False):
         if device.startswith('tcp://'):
             return network.query_network_status(device, model, label_printers_only=unconfirmed)
         if device.startswith('bt://'):
             _without_bluetooth(device, model)
             # One switched off is not paged at every status query, it takes the radio
-            return _named(self.noted_status(device, lambda: _on_bluetooth(device, model)), model)
+            return _named(self.noted_status(device, lambda: self.bluetooth_status(device, lambda: usb.query_status(device, model), fresh), fresh), model)
         return _named(usb.query_status(device, model), model)
 
     def announced(self, service):
@@ -195,8 +178,8 @@ class BrotherRaster(Driver):
         device = queue.device_specifier
         try:
             _without_bluetooth(device, queue.model)
-            # On Bluetooth asked again at the next status query
-            _bluetooth_asked.pop(devices.lock_key(device), None)
+            # On Bluetooth asked at the next status query
+            self.ask_again(device)
             network_printer = device.startswith('tcp://')
             if network_printer:
                 # Not sent to a printer that cannot take it, e.g. with an

@@ -5,12 +5,17 @@ for the QL and P-touch printers. Its __init__.py has a Driver as DRIVER, and
 drivers/__init__.py lists it. The label designer, the API and the printer
 detection use printers only through this interface."""
 
+import contextlib
 import re
+import time
 
 from . import devices
 
 # Printers on USB, also shared over USB/IP, and through usblp
 _USB = re.compile(r'(usb|usbip|file)://|/dev/')
+# The last answer of each printer on Bluetooth and when it was asked, by
+# devices.lock_key(), see Driver.bluetooth_status()
+_last_answers: dict[str, tuple[float, dict]] = {}
 
 
 def network_status(device: str, model: str, red_support: bool = False) -> dict:
@@ -69,6 +74,10 @@ class Driver:
     device_patterns: tuple = ()
     # Exceptions that mean that a printer did not answer
     errors: tuple = (OSError,)
+    # Whether its printers answer a job before they print any of it, e.g. a
+    # status request at its start: one whose kept connection dropped before
+    # an answer is sent again, see transports.Job
+    answers_first: bool = False
     # The messages it refuses a job with, as they are shown to the user
     refusals: tuple = ()
     # MAC address prefixes of its network printers, for those found in the
@@ -155,9 +164,9 @@ class Driver:
 
     def keeps_connection(self, device: str, model: str) -> bool:
         """Whether the driver keeps its connection to the printer between
-        uses, e.g. transports.kept_le() on Bluetooth LE. Its setting
-        save_energy closes it after each print and status query instead,
-        see devices.saves_energy()."""
+        uses, as transports.kept_le() and kept_rfcomm() on Bluetooth. Its
+        setting save_energy closes it after each print and status query
+        instead, see devices.saves_energy() and bluetooth_status()."""
         return False
 
     def device_capabilities(self, device: str, model: str) -> dict:
@@ -198,8 +207,11 @@ class Driver:
 
     def followed(self, device: str, model: str) -> bool:
         """Whether the label designer may ask the printer every few seconds:
-        one on USB costs nothing, one on the network or on Bluetooth takes
-        the network or the radio."""
+        one on USB costs nothing, nor one on Bluetooth whose connection is
+        kept, see keeps_connection(), unless it saves energy. One on the
+        network takes the network, one on Bluetooth otherwise the radio."""
+        if (device or '').startswith('bt://'):
+            return self.keeps_connection(device, model) and not devices.saves_energy(device)
         return bool(_USB.match(device or ''))
 
     def resolution_problem(self, model: str, high_res: bool) -> str:
@@ -218,21 +230,59 @@ class Driver:
         answer."""
         raise NotImplementedError
 
-    def noted_status(self, device: str, query) -> dict:
+    def noted_status(self, device: str, query, fresh: bool = False) -> dict:
         """The status query() tells, noted whether the printer answered, see
         devices.note_answer(). One that did not answer is not looked for at
-        every status query."""
+        every status query. A fresh one, see bluetooth_status(), asks one on
+        Bluetooth again every devices.ASK_AGAIN seconds unless it saves
+        energy, at once where its connection dropped. A connection it sets up
+        gives way to any other use of Bluetooth, see devices.giving_way(),
+        also the first one after a look for printers."""
         error = devices.unanswered_before(device)
-        if error:
+        follows = fresh and device.startswith('bt://') and not devices.saves_energy(device)
+        if error and not (follows and devices.ask_again_now(device)):
             # The traceback of the last time only, it grew at every query
             raise error.with_traceback(None)
         try:
-            state = query()
+            with devices.giving_way(device) if follows else contextlib.nullcontext():
+                state = query()
+        except devices.GaveWay:
+            if error is None:
+                raise
+            raise error.with_traceback(None) from None
         except self.errors as e:
-            devices.note_answer(device, e)
+            devices.note_answer(device, e, follows)
             raise
         devices.note_answer(device)
         return state
+
+    def bluetooth_status(self, device: str, query, fresh: bool = False) -> dict:
+        """The status of a printer on bt://: its last answer from after the
+        label designer last looked for printers or a job, see ask_again(),
+        where that told no error, so that an error goes once it is fixed, else
+        what query() tells. A fresh query, from followed_status(), asks one
+        whose connection is kept, so that the connection closes once no label
+        designer follows it, but not one that saves energy, see
+        devices.saves_energy(). Other printers are always asked."""
+        asked, state = _last_answers.get(devices.lock_key(device), (-1.0, None))
+        told = not fresh or devices.saves_energy(device)
+        if told and state and not state.get('errors') and asked >= devices.looked:
+            return dict(state)
+        state = query()
+        # One a job holds was not asked
+        if state.get('status_type') != devices.BUSY_STATUS_TYPE:
+            self.answered(device, state)
+        return state
+
+    def answered(self, device: str, state: dict):
+        """Keep the state a printer on bt:// told, e.g. while printing, as its
+        last answer, see bluetooth_status()."""
+        if device.startswith('bt://'):
+            _last_answers[devices.lock_key(device)] = (time.monotonic(), dict(state))
+
+    def ask_again(self, device: str):
+        """Ask the printer at the next status query, see bluetooth_status()."""
+        _last_answers.pop(devices.lock_key(device), None)
 
     def followed_status(self, device: str, model: str) -> dict | None:
         """Status of a printer the label designer follows, see followed():

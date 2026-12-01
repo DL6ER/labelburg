@@ -1,8 +1,10 @@
 import errno
 import functools
+import logging
 import os
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -299,6 +301,15 @@ def test_why_a_printer_does_not_answer_is_told_in_plain_words(error, reason):
     assert devices.unanswered(error) == reason
 
 
+def test_only_status_errors_without_plain_words_are_logged_as_warnings(caplog):
+    with caplog.at_level(logging.INFO, logger=devices.logger.name):
+        devices.log_unanswered('tcp://192.0.2.9', ValueError('Unexpected status'))
+        devices.log_unanswered('tcp://192.0.2.9', TimeoutError('timed out'))
+    assert [(r.levelno, r.getMessage()) for r in caplog.records] == [
+        (logging.WARNING, 'Status query of tcp://192.0.2.9 failed: Unexpected status'),
+        (logging.INFO, 'Status query of tcp://192.0.2.9 failed: timed out')]
+
+
 def test_print_error_of_the_printer_is_reported(client, monkeypatch):
     def replace_media(self, data):
         # Error information 2, bit 0: "Replace media error"
@@ -542,6 +553,29 @@ def test_an_answer_after_the_wait_is_told_next_time(client, monkeypatch):
     # While it is asked again, its last answer is told
     third = client.get('/labeldesigner/api/printer_status').get_json()['printers'][0]
     assert third['status_type'] == 'Reply to status request'
+
+
+@pytest.mark.parametrize('followed', [False, True])
+def test_a_failed_status_query_is_logged_once(monkeypatch, caplog, followed):
+    # Its answer is told by the request that waited for it, and by the next one before it asks again
+    NET = 'tcp://192.0.2.1'
+    asked = []
+
+    def fails(device, model):
+        asked.append(device)
+        raise OSError(errno.EHOSTDOWN, 'Host is down')
+    driver = SimpleNamespace(status=fails, followed_status=fails)
+    monkeypatch.setattr(printer.drivers, 'resolve', lambda device, model: (driver, model))
+    config = {'PRINTER_PRINTER': NET, 'PRINTER_MODEL': 'QL-820NWB'}
+    caplog.set_level(logging.INFO, logger='app.labeldesigner')
+    for _ in range(3):
+        if followed:
+            state = printer.status_of_printer(config, NET)
+        else:
+            (state,) = printer._configured_states([('QL-820NWB', NET)])
+        assert state['status_type'] == devices.FAILED_STATUS_TYPE
+    logged = [r.args for r in caplog.records if r.msg == 'Status query of %s failed: %s']
+    assert asked == [NET] * 3 and len(logged) == 3
 
 
 def test_printer_that_cannot_be_asked_is_told_with_a_fixed_message():
