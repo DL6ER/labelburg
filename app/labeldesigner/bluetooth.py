@@ -6,6 +6,8 @@ there are paired with the computer before they print, and set up by their
 address then."""
 
 import logging
+import os
+import re
 import select
 import socket
 import struct
@@ -31,6 +33,10 @@ POWERED, LOW_ENERGY = 1 << 0, 1 << 9
 # The adapter that heard each device best at the last search that found it,
 # by the device's address
 heard_by: dict[str, str] = {}
+# Where the kernel lists its adapters, see adapter_reaching()
+ADAPTERS = '/sys/class/bluetooth'
+# Seconds a device on Bluetooth LE no search heard is searched for
+FIND_WAIT = 3.0
 
 
 def _command(op: int, index: int, params: bytes = b'') -> bytes:
@@ -55,6 +61,23 @@ def adapter_for(address: str) -> str:
     """The address of the adapter to reach a device through, any one for a
     device no search heard."""
     return heard_by.get(address.upper(), socket.BDADDR_ANY)
+
+
+def adapter_reaching(address: str) -> str:
+    """adapter_for() a device on Bluetooth LE, which is searched for first
+    where no search heard it and there is more than one adapter: the kernel
+    takes any one, which may be out of its reach."""
+    if address.upper() not in heard_by and _adapters() > 1:
+        discover(FIND_WAIT)
+    return adapter_for(address)
+
+
+def _adapters() -> int:
+    """How many adapters the kernel lists, besides their connections."""
+    try:
+        return sum(1 for name in os.listdir(ADAPTERS) if re.fullmatch(r'hci\d+', name))
+    except OSError:
+        return 0
 
 
 def _device(params: bytes, classic: bool = False) -> dict:

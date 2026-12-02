@@ -204,6 +204,25 @@ def test_b1_is_reached_through_the_adapter_that_heard_it(b1, le, monkeypatch, he
     assert le.bound == (adapter, 0, 4, socket.BDADDR_LE_PUBLIC)
 
 
+@pytest.mark.parametrize('adapters, searched', [(['hci0', 'hci0:2048'], 0), (['hci0', 'hci1'], 1)])
+def test_b1_no_search_heard_is_searched_for_where_there_is_more_than_one_adapter(b1, le, monkeypatch, tmp_path, adapters, searched):
+    # The kernel takes any adapter, e.g. one on USB/IP out of the B1's reach;
+    # hci0:2048 is a connection on hci0
+    for name in adapters:
+        (tmp_path / 'adapters' / name).mkdir(parents=True)
+    monkeypatch.setattr(bluetooth, 'ADAPTERS', str(tmp_path / 'adapters'))
+    searches = []
+
+    def discover(timeout, classic=False):
+        searches.append(classic)
+        bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
+        return []
+    monkeypatch.setattr(bluetooth, 'discover', discover)
+    b1.get(STATUS)
+    adapter = '00:00:5E:00:53:F1' if searched else socket.BDADDR_ANY
+    assert (searches, le.bound) == ([False] * searched, (adapter, 0, 4, socket.BDADDR_LE_PUBLIC))
+
+
 def test_b1_on_bluetooth_le_tells_it_needs_python_3_14(b1, le, monkeypatch):
     # Before Python 3.14 an L2CAP address has no address type
     monkeypatch.delattr(protocol.socket, 'BDADDR_LE_PUBLIC')
