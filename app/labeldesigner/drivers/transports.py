@@ -363,17 +363,9 @@ class LeLink:
         self._open()
 
     def _open(self):
-        self.s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
-        self.s.settimeout(CONNECT_WAIT)
         self.mtu, self.unread = 23, b''
+        self.s = self._connected()
         try:
-            self.s.bind((bluetooth.adapter_reaching(self.mac), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
-            try:
-                connect(self.s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
-            except TimeoutError as e:
-                # Not advertising, e.g. switched off: as classic Bluetooth
-                # tells of a printer it cannot page
-                raise OSError(errno.EHOSTDOWN, 'Host is down') from e
             told = self._ask(0x02, struct.pack('<H', ATT_MTU))
             self.mtu = min(ATT_MTU, struct.unpack('<H', told[:2])[0])
             self.value, end = self._characteristic(self.characteristic)
@@ -384,6 +376,26 @@ class LeLink:
         except (OSError, self.error, self.no_answer):
             self.s.close()
             raise
+
+    def _connected(self) -> socket.socket:
+        """A connection to the printer, set up once more where the adapter
+        could not, e.g. as a search on it ended: Linux tells ENOSYS."""
+        for again in (False, True):
+            s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+            s.settimeout(CONNECT_WAIT)
+            try:
+                s.bind((bluetooth.adapter_reaching(self.mac), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                connect(s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                return s
+            except TimeoutError as e:
+                s.close()
+                # Not advertising, e.g. switched off: as classic Bluetooth
+                # tells of a printer it cannot page
+                raise OSError(errno.EHOSTDOWN, 'Host is down') from e
+            except OSError as e:
+                s.close()
+                if e.errno != errno.ENOSYS or again:
+                    raise
 
     def _ask(self, op: int, data: bytes) -> bytes | None:
         """The answer to an attribute request, None if the printer has no

@@ -53,6 +53,8 @@ class LePrinter:
         # timed out, see test_niimbot.Rebooted
         self.fail, self.closed, self.dropped, self.hung_up, self.tries = None, 0, False, False, 0
         self.rebooted = False
+        # Errors of the next connects, one each
+        self.failures = []
 
     def __call__(self, family, kind, proto):
         # In place of socket.socket
@@ -64,6 +66,9 @@ class LePrinter:
 
     def connect(self, address):
         self.tries += 1
+        if self.failures:
+            code = self.failures.pop(0)
+            raise OSError(code, os.strerror(code))
         if self.fail == 'timeout':
             raise socket.timeout('timed out')
         if self.fail:
@@ -221,6 +226,14 @@ def test_b1_no_search_heard_is_searched_for_where_there_is_more_than_one_adapter
     b1.get(STATUS)
     adapter = '00:00:5E:00:53:F1' if searched else socket.BDADDR_ANY
     assert (searches, le.bound) == ([False] * searched, (adapter, 0, 4, socket.BDADDR_LE_PUBLIC))
+
+
+@pytest.mark.parametrize('failures, answered', [([errno.ENOSYS], True), ([errno.ENOSYS] * 2, False)])
+def test_b1_is_connected_once_more_where_the_adapter_could_not_set_up_the_connection(b1, le, failures, answered):
+    # Linux tells ENOSYS, e.g. as a search on the adapter ends
+    le.failures = failures
+    errors = b1.get(STATUS).get_json()['printers'][0]['errors']
+    assert (le.tries, not errors) == (2, answered)
 
 
 def test_b1_on_bluetooth_le_tells_it_needs_python_3_14(b1, le, monkeypatch):
