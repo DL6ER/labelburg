@@ -17,7 +17,7 @@ from app.labeldesigner import bluetooth, drivers, printer, refusals
 from app.labeldesigner.drivers import devices, escpos, niimbot, progress, transports, tspl
 from app.labeldesigner.drivers.escpos import protocol as escpos_protocol
 from app.labeldesigner.drivers.tspl import protocol as tspl_protocol
-from tests.helpers import make_client, outcome
+from tests.helpers import closed, closing_soon, make_client, outcome
 from tests.printing.test_bluetooth import Management, event, found
 from tests.printing.test_escpos import QUIET, Usblp as EscposUsblp
 from tests.printing.test_transports import PRINTER_CLASS, class_of_device
@@ -515,9 +515,10 @@ def test_printer_on_bluetooth_that_was_off_is_paged_once_the_search_ended(on_blu
 
 def test_last_answer_of_a_printer_that_got_a_job_is_kept_for_a_search(on_bluetooth, monkeypatch):
     # Connected for each use, see devices.saves_energy()
+    closing_soon(monkeypatch)
     monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)}))
     fake = on_bluetooth(FakeTspl())
-    assert tspl.DRIVER.status(DEVICE, 'TSC/TSPL')['errors'] == []
+    assert tspl.DRIVER.status(DEVICE, 'TSC/TSPL')['errors'] == [] and closed(fake, 1)
     tspl.DRIVER.ask_again(DEVICE)
     fake.printer.status = 0x04
     devices.classic_search.set()
