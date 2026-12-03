@@ -405,19 +405,28 @@ def test_the_settings_are_read_outside_the_lock_of_the_sheets(tmp_path, laser, m
     assert held and not any(held)
 
 
-def test_a_sheet_preview_asks_for_its_printer_only_where_it_needs_it(tmp_path, laser, monkeypatch):
+def looked_up(monkeypatch) -> list:
+    """Each printer looked up by a request."""
+    found = []
+    for name in ('_resolved_printer', '_printer', '_known_printers'):
+        real = getattr(routes, name)
+        monkeypatch.setattr(routes, name, lambda *a, real=real, name=name, **k: found.append(name) or real(*a, **k))
+    return found
+
+
+@pytest.mark.parametrize('label_size', ['sheet-l7160'])
+def test_a_sheet_preview_asks_for_its_printer_only_where_it_needs_it(tmp_path, laser, monkeypatch, label_size):
     # For the lines to cut along set for it on the whole sheet, or where its
-    # sheet goes on
+    # sheet goes on; a sheet of one label has none
     client = client_of(tmp_path, laser)
-    resolved, resolve = [], routes._resolved_printer
-    monkeypatch.setattr(routes, '_resolved_printer', lambda *a: resolved.append(a) or resolve(*a))
-    data = {'label_size': 'sheet-l7160', 'high_res': '0', 'text': BLACK}
+    found = looked_up(monkeypatch)
+    data = {'label_size': label_size, 'high_res': '0', 'text': BLACK}
     # As the label designer asks: the label alone
-    assert client.post(f'{API}/preview', data={**data, 'sheet_start': '3'}).status_code == 200
-    assert client.post(f'{API}/preview', data={**data, 'whole_sheet': '1', 'cut_lines': '1'}).status_code == 200
-    assert not resolved
+    for more in ({'sheet_start': '1'}, {'whole_sheet': '0'}, {'whole_sheet': '1', 'cut_lines': '1'}):
+        assert client.post(f'{API}/preview', data={**data, **more}).status_code == 200
+    assert found == []
     assert client.post(f'{API}/preview', data={**data, 'whole_sheet': '1'}).status_code == 200
-    assert len(resolved) == 1
+    assert bool(found) == (label_size == 'sheet-l7160')
 
 
 def test_one_whole_sheet_is_more_than_print_max_count(tmp_path, laser):
@@ -1088,8 +1097,9 @@ def test_a_preview_of_the_sheet_has_the_lines_set_for_the_printer(tmp_path, monk
     client = demo_office(tmp_path, monkeypatch, [])
     assert client.post(f'{API}/settings', data={'printer': 'simulation', 'cut_lines': '1'}).status_code == 200
     asked = {'printer': 'simulation', 'label_size': 'sheet-l7160', 'high_res': '0', 'whole_sheet': '1', 'text': BLACK}
-    shown = [client.post(f'{API}/preview', data={**asked, **lines}).data for lines in ({}, {'cut_lines': '1'}, {'cut_lines': '0'})]
-    assert shown[0] == shown[1] != shown[2]
+    shown = [client.post(f'{API}/preview', data={**asked, **lines}).data for lines in ({}, {'cut_lines': ''}, {'cut_lines': '1'}, {'cut_lines': '0'})]
+    assert shown[0] == shown[1] == shown[2] != shown[3]
+
 
 
 @pytest.mark.parametrize('kind', [documents.PDF, documents.PNG])

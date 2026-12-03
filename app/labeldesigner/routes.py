@@ -1886,13 +1886,11 @@ def preview_from_image():
         values = request.values.to_dict(flat=True)
         model, settings, device = None, {}, None
         # Made as printed: the label size and the quality the request leaves
-        # out as set for its printer, the label designer sends both; where a
-        # sheet goes on, and the lines to cut along of a whole sheet of labels
+        # out as set for its printer, the label designer sends both, and where
+        # a sheet goes on
         start = values.get('sheet_start')
         if (any(values.get(key) in (None, '') for key in ('label_size', 'high_res'))
-                or isinstance(start, str) and start.strip().lower() == 'next'
-                or sheets.is_paper(label_of(values.get('label_size'))) and _whole_or(values.get('whole_sheet'), 0) != 0
-                and values.get('cut_lines') in (None, '')):
+                or isinstance(start, str) and start.strip().lower() == 'next'):
             device, model = _resolved_printer(values.get('printer'), values.get('model'))
             settings = _settings_of(device)
             # Without a label size it is made for the loaded tape, as printed
@@ -1915,18 +1913,25 @@ def preview_from_image():
         dates = printer_settings.checked_label_settings(asked, ()) if asked else None
         label = create_label_from_request(values, files, image=images[0], mark_blanks=marks, asn=asn, total=total, dates=dates)
         im = label.generate()
-        # The printer would refuse it, the label designer says so before
-        if too_long := _length_problem(values, im, model, device):
+        size, state = label_of(values.get('label_size', DEFAULT_LABEL_SIZE)), None
+        paper = sheets.is_paper(size)
+        # The printer would refuse it, the label designer says so before; the
+        # labels of a sheet lie on its page
+        if not paper and (too_long := _length_problem(values, im, model, device)):
             label.warnings.append(f'{too_long}.')
         # On a roll with several labels to a page: how the copies fill the
         # last page, and the first page with them, each with its counter. Of
         # a sheet of labels the label alone, the sheet where asked for.
-        size, state = label_of(values.get('label_size', DEFAULT_LABEL_SIZE)), None
-        paper = sheets.is_paper(size)
         if sheets.per_sheet(size) > 1 or paper:
+            whole = not paper or _whole_or(values.get('whole_sheet'), 0) != 0
+            # Of a whole sheet the lines to cut along as set for its printer,
+            # where the request leaves them out
+            if paper and whole and device is None and values.get('cut_lines') in (None, ''):
+                device, model = _resolved_printer(values.get('printer'), values.get('model'))
+                settings = _settings_of(device)
             start, cut_lines, _ = _sheet_options(size.identifier, values.get, settings, device)
             state = sheets.fill_state(size, sheets.lying(size, im), copies, per_copy, _max_count(size.identifier), start)
-            if not paper or _whole_or(values.get('whole_sheet'), 0) != 0:
+            if whole:
                 layouts = {}
                 more = [create_label_from_request(values, files, i, image=images[0], mark_blanks=marks, layouts=layouts, asn=asn,
                                                   total=total, dates=dates).generate()
