@@ -380,6 +380,31 @@ def test_rfcomm_link_is_closed_soon_after_its_use_where_the_printer_saves_energy
     assert links.closed == 1 and transports._kept == {}
 
 
+def test_kept_link_is_closed_soon_after_its_next_use_once_the_printer_saves_energy(links, monkeypatch):
+    monkeypatch.setattr(transports, 'KEEP_SAVING', 0.05)
+    link = transports.kept_rfcomm(DEVICE, 1)
+    transports.release(DEVICE, link)
+    # Switched on while the link is kept unused for KEEP_UNUSED
+    monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)}))
+    assert transports.kept_rfcomm(DEVICE, 1) is link
+    transports.release(DEVICE, link)
+    assert closed(links, 1) and transports._kept == {}
+
+
+def test_timer_replaced_by_a_sooner_one_does_not_close_the_link(links, monkeypatch):
+    link = transports.kept_rfcomm(DEVICE, 1)
+    transports.release(DEVICE, link)
+    replaced = link.timer
+    monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)}))
+    assert transports.kept_rfcomm(DEVICE, 1) is link
+    transports.release(DEVICE, link)
+    # e.g. it fired as the link was released
+    monkeypatch.setattr(transports, 'KEEP_SAVING', 0)
+    replaced.function(*replaced.args)
+    assert link.timer is not None and links.closed == 0
+    link.timer.cancel()
+
+
 @pytest.mark.parametrize('saving', [False, True])
 def test_printer_is_connected_again_once_the_kernel_closed_its_last_connection(links, monkeypatch, saving):
     # It refuses a new one meanwhile, e.g. a print right after the one kept closed

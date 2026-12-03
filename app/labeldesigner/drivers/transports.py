@@ -623,8 +623,12 @@ def release(device: str, s: LeLink | RfcommLink):
     with _kept_lock:
         s.busy, s.used = False, time.monotonic()
         if not s.broken:
-            if s.timer is None:
-                s.timer = _closing(key, s, _kept_unused(device))
+            # Sooner where the printer saves energy since the timer started
+            keep = _kept_unused(device)
+            if s.timer is None or s.timer.at > s.used + keep:
+                if s.timer is not None:
+                    s.timer.cancel()
+                s.timer = _closing(key, s, keep)
             return
         if _kept.get(key) is s:
             del _kept[key]
@@ -640,14 +644,17 @@ def release_le(device: str, s: LeLink):
 
 
 def _closing(key: str, s: LeLink | RfcommLink, after: float) -> threading.Timer:
-    timer = threading.Timer(after, _close_unused, (key, s))
-    timer.daemon = True
+    timer = threading.Timer(after, lambda: _close_unused(key, s, timer))
+    timer.daemon, timer.at = True, time.monotonic() + after
     timer.start()
     return timer
 
 
-def _close_unused(key: str, s: LeLink | RfcommLink):
+def _close_unused(key: str, s: LeLink | RfcommLink, timer: threading.Timer):
     with _kept_lock:
+        # One release() replaced as it fired leaves the link to the new one
+        if s.timer is not timer:
+            return
         s.timer = None
         if _kept.get(key) is not s:
             return
