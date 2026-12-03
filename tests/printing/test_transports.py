@@ -15,11 +15,12 @@ import types
 from dataclasses import replace
 
 import pytest
+from PIL import Image
 
 from app.labeldesigner import bluetooth, drivers, printer, refusals
 from app.labeldesigner.drivers import backends, devices, niimbot, transports
 from app.labeldesigner.drivers.base import Driver
-from app.labeldesigner.drivers.brother import models as brother_models, usb as brother_usb
+from app.labeldesigner.drivers.brother import commands as brother_commands, models as brother_models, raster as brother_raster, usb as brother_usb
 from tests.helpers import EXAMPLE_FORMDATA, connecting_meanwhile, make_client, outcome
 from tests.printing.test_bluetooth import Management, event, found
 from tests.printing.test_niimbot import FakePrinter, Rfcomm, RfcommSocket
@@ -437,6 +438,77 @@ def test_kept_rfcomm_link_is_opened_again_only_where_the_first_send_of_a_job_fin
         with pytest.raises(OSError) as raised:
             link.sendall(b'job')
     assert raised.value.errno == code and link.broken and len(links.addresses) == 1
+
+
+@pytest.mark.parametrize('op', ['recv', 'sendall'])
+@pytest.mark.parametrize('error, broken', [
+    (TimeoutError(errno.ETIMEDOUT, 'Connection timed out'), True), (socket.timeout('timed out'), False)])
+def test_kept_rfcomm_link_the_kernel_timed_out_is_broken(links, op, error, broken):
+    # The link supervision timed out, unlike a socket that waited in vain
+    link = transports.kept_rfcomm(DEVICE, 1)
+
+    def fail(data):
+        raise error
+    setattr(link.s, op, fail)
+    with pytest.raises(TimeoutError):
+        if op == 'recv':
+            link.recv(64)
+        else:
+            link.sendall(b'job')
+    assert link.broken == broken
+
+
+@pytest.mark.parametrize('answered, reused, dropped', [(False, True, True), (True, True, False), (False, False, False)])
+def test_job_tells_a_kept_link_handed_out_again_that_dropped_before_the_printer_answered(links, answered, reused, dropped):
+    if reused:
+        transports.release(DEVICE, transports.kept_rfcomm(DEVICE, 1))
+    with transports.sending() as job:
+        link = transports.kept_rfcomm(DEVICE, 1)
+        link.sendall(b'\x1biS')
+        if answered:
+            links.ends[-1].sendall(b'answer')
+            assert link.recv(64) == b'answer'
+        dropped_unnoticed(link)
+        with pytest.raises(OSError):
+            link.sendall(b'job')
+    assert job.dropped() == dropped
+
+
+class Answering(type(drivers.BROTHER)):
+    """A driver whose printers answer first, its first job sent on a kept
+    connection that drops before an answer came, which tells message."""
+
+    def __init__(self, message):
+        self.message, self.sends = message, 0
+
+    def send(self, queue, job):
+        self.sends += 1
+        link = transports.kept_rfcomm(DEVICE, 1)
+        if self.sends == 1:
+            link.sendall(b'\x1biS')
+            dropped_unnoticed(link)
+            with contextlib.suppress(OSError):
+                link.sendall(b'job')
+        transports.release(DEVICE, link)
+        return self.message
+
+
+@pytest.mark.parametrize('message, sends', [('The printer cannot be reached', 2), ('', 1)])
+def test_job_is_sent_again_only_where_it_failed(links, message, sends):
+    # One the driver tells printed is never sent a second time
+    transports.release(DEVICE, transports.kept_rfcomm(DEVICE, 1))
+    queue = printer.PrinterQueue('QL-820NWB', DEVICE, '62', resolved=True)
+    queue.driver = Answering(message)
+    assert queue._send(types.SimpleNamespace(page_lengths=[10.0]), 1, (False, False, False)) == message
+    assert queue.driver.sends == sends
+
+
+def test_brother_job_asks_the_status_before_it_prints():
+    # So that one that dropped before an answer came is sent again
+    assert drivers.BROTHER.answers_first and not drivers.PUQU.answers_first
+    raster = brother_commands.Raster('QL-820NWB')
+    brother_raster.convert(raster, [Image.new('1', (696, 100), 1)] * 2, '62')
+    assert raster.data.index(b'\x1biS') < raster.data.index(b'\x1biz') < raster.data.index(b'\x0c')
 
 
 def test_printer_on_classic_bluetooth_on_the_channel_it_names(rfcomm):

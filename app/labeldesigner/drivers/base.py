@@ -93,6 +93,10 @@ class Driver:
     device_patterns: tuple = ()
     # Exceptions that mean that a printer did not answer
     errors: tuple = (OSError,)
+    # Whether its printers answer a job before they print any of it, e.g. a
+    # status request at its start: one whose kept connection dropped before
+    # an answer is sent again, see transports.Job
+    answers_first: bool = False
     # The messages it refuses a job with, as they are shown to the user
     refusals: tuple = ()
     # MAC address prefixes of its network printers, for those found in the
