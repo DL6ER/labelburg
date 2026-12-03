@@ -851,20 +851,26 @@ function keepShown(printers, asked) {
     }
 }
 
-// Milliseconds after which an answer of the printers counts as lost: over twice
-// the 10 s the server waits at most (a look 1 s, the network 1 s, 4 s each for
-// the configured and the added printers), for a busy host
-const STATUS_WAIT = 30000;
-function askPrinters(query) {
-    return fetch(API + '/printer_status' + query, { signal: AbortSignal.timeout ? AbortSignal.timeout(STATUS_WAIT) : undefined });
+// Milliseconds after which an answer of the printers counts as lost, so that it
+// holds no later one: the list only ends a request that hangs, its search may ask
+// many printers in turn; the printer followed is told within the server's FOLLOW_WAIT
+export const STATUS_WAITS = { list: 2 * 60 * 1000, follow: 10 * 1000 };
+async function askPrinters(query, wait) {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), wait);
+    try {
+        const r = await fetch(API + '/printer_status' + query, { signal: stop.signal });
+        return { ok: r.ok, told: await r.json() };
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 // look: also look for printers that did not answer before
 export async function refreshPrinters(look = false) {
     try {
         const asked = { ...settingsSaves };
-        const r = await askPrinters(look ? `?look=${look === true ? '1' : look}` : '');
-        const data = await r.json();
+        const data = (await askPrinters(look ? `?look=${look === true ? '1' : look}` : '', STATUS_WAITS.list)).told;
         const printers = printersIn(data);
         for (const p of printers) keepTape(p, S.printers.find(o => o.path === p.path && o.name === p.name));
         keepShown(printers, asked);
@@ -904,8 +910,8 @@ export async function followPrinter() {
     following = true;
     try {
         const asked = { ...settingsSaves };
-        const r = await askPrinters('?printer=' + encodeURIComponent(p.path));
-        const fresh = r.ok && ((await r.json()).printers || [])[0];
+        const { ok, told } = await askPrinters('?printer=' + encodeURIComponent(p.path), STATUS_WAITS.follow);
+        const fresh = ok && (told.printers || [])[0];
         // Chosen anew or asked for all meanwhile, that answer stays
         if (!fresh || S.printer !== p) return false;
         keepTape(fresh, p);

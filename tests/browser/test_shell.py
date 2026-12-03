@@ -2,16 +2,13 @@
 the Templates dialog, warnings of the printers, the saved toast, links to
 the internet, content shared with the installed app and the phone layout."""
 import contextlib
-import inspect
 import json
 import os
-import re
 import time
 
 import pytest
 
-from app.labeldesigner import mdns, printer, printer_settings
-from app.labeldesigner.drivers import devices
+from app.labeldesigner import printer_settings
 from tests.browser.helpers import png, with_tape
 from tests.browser.test_editor import sent, type_label, wait_for_preview
 
@@ -280,23 +277,17 @@ def test_refreshes_asked_for_while_one_runs_are_one(designer):
     assert len(asked) == 2 and asked[1].endswith('?look=auto')
 
 
-def shorter_waits(page):
-    """Waits for answers 20 times shorter than in the label designer."""
-    page.evaluate('() => { const timeout = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = ms => timeout(ms / 20); }')
-
-
-def test_the_designer_waits_for_the_printers_over_twice_as_long_as_the_server_takes():
-    # For a busy host, see STATUS_WAIT; one that never answers is given up, see the next tests
-    with open(os.path.join(os.path.dirname(__file__), '..', '..', 'app', 'static', 'designer', 'core.js'), encoding='utf-8') as fh:
-        wait = int(re.search(r'const STATUS_WAIT = (\d+);', fh.read()).group(1)) / 1000
-    longest = devices.GIVING_WAY + inspect.signature(mdns.discover).parameters['timeout'].default + 2 * printer.STATUS_QUERY_WAIT
-    assert wait > 2 * longest
+def answered_at_last(routes):
+    """Routes held until the end, answered so that none is left at the end."""
+    for route in routes:
+        with contextlib.suppress(Exception):
+            route.abort()
 
 
 def test_a_status_answer_that_never_comes_holds_no_later_look(designer):
     # e.g. on a phone that lost its Wi-Fi
     opened(designer)
-    shorter_waits(designer)
+    designer.evaluate('() => { labelEditor.waits.list = 500; }')
     hung = []
     designer.route('**/api/printer_status', lambda route: hung.append(route))
     designer.evaluate('() => { Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
@@ -306,39 +297,41 @@ def test_a_status_answer_that_never_comes_holds_no_later_look(designer):
         designer.wait_for_timeout(50)
     designer.click('.pp #look')
     designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"', timeout=5000)
+    answered_at_last(hung)
 
 
-def test_a_look_that_takes_as_long_as_the_server_may_is_waited_for(designer):
-    # 10 s, here 20 times shorter
+def test_a_look_that_takes_long_is_waited_for(designer):
+    # e.g. the server asks printers that are off one after another
     opened(designer)
-    shorter_waits(designer)
 
     def slow(route):
         response = route.fetch()
         told = response.json()
         told['printers'][0]['name'] = 'Answered late'
-        time.sleep(0.5)
+        time.sleep(1)
         route.fulfill(response=response, json=told)
     designer.route('**/api/printer_status?look=1', slow)
     designer.click('.pp #look')
-    designer.wait_for_function('() => labelEditor.S.printers.some(p => p.name === "Answered late")', timeout=5000)
+    designer.wait_for_function('() => labelEditor.S.printers.some(p => p.name === "Answered late")', timeout=10000)
 
 
 def test_an_answer_of_the_printer_followed_that_never_comes_holds_no_later_one(designer):
     # e.g. on a phone that lost its Wi-Fi: it is followed again
-    shorter_waits(designer)
+    opened(designer)
+    designer.evaluate('() => { labelEditor.waits.follow = 500; }')
     asked = []
 
-    def first_hangs(route):
+    def first_held(route):
         asked.append(route)
         if len(asked) > 1:
             route.continue_()
-    designer.route('**/api/printer_status?printer=*', first_hangs)
+    designer.route('**/api/printer_status?printer=*', first_held)
     designer.evaluate('() => { labelEditor.S.printer.follow = true; document.hasFocus = () => true; Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.follow(); }')
     for _ in range(100):
         if len(asked) > 1:
             break
         designer.wait_for_timeout(50)
+    answered_at_last(asked[:1])
     assert len(asked) > 1
 
 
