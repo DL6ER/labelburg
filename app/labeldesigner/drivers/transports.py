@@ -27,6 +27,9 @@ CONNECT_WAIT = 10
 DISCARD_READS = 100
 # The channel of an RfcommPrinter whose address names none
 RFCOMM_CHANNEL = 1
+# How Linux tells a refused pairing (Authentication Failure, Pairing Not
+# Allowed, PIN or Key Missing), unlike one switched off (EHOSTDOWN)
+NOT_PAIRED = (errno.EACCES, getattr(errno, 'EBADE', errno.EACCES))
 # Seconds a connection set up giving way takes to stop, see connect()
 GIVE_WAY_WITHIN = 0.05
 # Seconds before a connection over classic Bluetooth is set up again where
@@ -143,6 +146,8 @@ def rfcomm(device: str, channel: int) -> socket.socket:
             return s
         except OSError as e:
             s.close()
+            if e.errno in NOT_PAIRED:
+                raise backends.NotPaired(e.errno, e.strerror) from e
             if e.errno != errno.EALREADY or time.monotonic() + ALREADY_WAIT >= deadline:
                 raise
         _pause(ALREADY_WAIT)
@@ -176,9 +181,13 @@ class RfcommPrinter(backends.Printer):
     def _read(self, length: int) -> bytes:
         self.s.settimeout(self.read_timeout)
         try:
-            return self.s.recv(length)
+            data = self.s.recv(length)
         except TimeoutError:
             return b''
+        if not data:
+            # Closed by the printer: nothing will come, unlike a read that timed out
+            raise ConnectionResetError(errno.ECONNRESET, 'The printer closed the connection')
+        return data
 
     def _dispose(self):
         release(self.device, self.s)

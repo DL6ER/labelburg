@@ -28,6 +28,9 @@ class Tape:
     # The model of the printer, for its size of the same paper, see
     # same_paper(). Left out of equality: the tape, not the printer, is compared.
     model: str | None = field(default=None, compare=False)
+    # Of a printer told how it finds the labels, the roll as set for it, see
+    # diecut.ROLLS, empty while nothing is
+    roll: str = field(default='', compare=False)
 
     @property
     def known(self) -> bool:
@@ -41,9 +44,18 @@ def _takes(size_id: str, model) -> bool:
     return model in TAKEN_BY[size_id] if known else bool(TAKEN_BY[size_id])
 
 
+def _shown_as_another(size_id: str) -> bool:
+    """Whether only models shown as another one take a label size, e.g.
+    escpos80-180, the same paper as escpos80."""
+    return all(drivers.for_model(m).shown_as.get(m, m) != m for m in TAKEN_BY[size_id])
+
+
 def takes(model) -> list[str]:
-    """The label sizes a printer takes, for the label designer."""
-    return [s for s in SIZES if _takes(s, model)]
+    """The label sizes a printer takes, for the label designer. A printer of
+    no known model takes each paper once, not again as the size of a model
+    shown as another one."""
+    known = bool(model) and model in _LISTED
+    return [s for s in SIZES if _takes(s, model) and (known or not _shown_as_another(s))]
 
 
 def same_paper(size_id: str | None, model) -> str | None:
@@ -266,7 +278,7 @@ def describe(tape: Tape) -> dict:
             place[f'{size_id}|{orientation}'] = entry
     return {
         'id': tape.id, 'known': tape.known, 'assumed': tape.assumed, 'manual': tape.manual,
-        'unknown': tape.unknown, 'red_unknown': tape.red_unknown, 'candidates': list(tape.candidates),
+        'unknown': tape.unknown, 'red_unknown': tape.red_unknown, 'candidates': list(tape.candidates), 'roll': tape.roll,
         'fits': [s for s in SIZES if fits(s, tape)], 'moves': moving, 'place': place,
     }
 
