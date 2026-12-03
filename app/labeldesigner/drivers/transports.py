@@ -524,16 +524,19 @@ _job = threading.local()
 
 
 class Job:
-    """The kept connections handed out again for a job, see sending()."""
+    """The kept connections handed out again for a job, and those opened for
+    it, e.g. by a driver that connects again itself, see sending()."""
 
     def __init__(self):
         self.links: list[LeLink | RfcommLink] = []
+        self.opened: list[LeLink | RfcommLink] = []
 
     def dropped(self) -> bool:
         """Whether one dropped before the printer answered anything on it,
         e.g. as it was switched off and on again before the job and the
-        kernel told so only once the job went out."""
-        return any(link.broken and not link.answered for link in self.links)
+        kernel told so only once the job went out, nor on one opened since."""
+        return (any(link.broken and not link.answered for link in self.links)
+                and not any(link.answered for link in self.opened))
 
 
 @contextlib.contextmanager
@@ -612,6 +615,9 @@ def _kept_link(device: str, opened, reused=None):
         raise OSError(errno.ENOTCONN, 'the printer closed the connection') from e
     with _kept_lock:
         _kept[key], s.busy = s, True
+    sent = getattr(_job, 'sent', None)
+    if sent is not None:
+        sent.opened.append(s)
     return s
 
 
