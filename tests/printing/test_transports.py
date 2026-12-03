@@ -627,6 +627,32 @@ def test_job_tells_an_answer_on_a_connection_opened_after_the_kept_one_dropped(l
     assert job.dropped() is not answered
 
 
+@pytest.mark.parametrize('opened', [True, False])
+def test_job_keeps_an_answer_on_a_connection_handed_out_again_for_it(links, opened):
+    # The printer may have printed what came after its answer, also where the
+    # connection then drops on its next handout
+    transports.release(DEVICE, transports.kept_rfcomm(DEVICE, 1))
+    with transports.sending() as job:
+        link = transports.kept_rfcomm(DEVICE, 1)
+        if opened:
+            # One the driver connects again itself after the kept one dropped
+            link.sendall(b'\x1biS')
+            dropped_unnoticed(link)
+            with pytest.raises(OSError):
+                link.sendall(b'job')
+            link = transports.kept_rfcomm(DEVICE, 1)
+        link.sendall(b'\x1biS')
+        links.ends[-1].sendall(b'answer')
+        assert link.recv(64) == b'answer'
+        transports.release(DEVICE, link)
+        assert transports.kept_rfcomm(DEVICE, 1) is link
+        link.sendall(b'\x1biS')
+        dropped_unnoticed(link)
+        with pytest.raises(OSError):
+            link.sendall(b'job')
+    assert len(links.addresses) == 1 + opened and not job.dropped()
+
+
 class Answering(type(drivers.BROTHER)):
     """A driver whose printers answer first, its first job sent on a kept
     connection that drops before an answer came, which tells message."""

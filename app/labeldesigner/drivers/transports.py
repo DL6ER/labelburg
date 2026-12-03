@@ -540,9 +540,10 @@ class Job:
         self.opened: list[LeLink | RfcommLink] = []
 
     def dropped(self) -> bool:
-        """Whether one dropped before the printer answered anything on it,
-        e.g. as it was switched off and on again before the job and the
-        kernel told so only once the job went out, nor on one opened since."""
+        """Whether one dropped before the printer answered anything on it for
+        this job, e.g. as it was switched off and on again before the job and
+        the kernel told so only once the job went out, nor on one opened
+        since."""
         return (any(link.broken and not link.answered for link in self.links)
                 and not any(link.answered for link in self.opened))
 
@@ -605,9 +606,12 @@ def _kept_link(device: str, opened, reused=None):
             reused(s)
         if s is not None and not s.broken:
             sent = getattr(_job, 'sent', None)
-            _kept[key], s.busy, s.again, s.answered = s, True, sent is not None, False
-            if sent is not None:
-                sent.links.append(s)
+            _kept[key], s.busy, s.again = s, True, sent is not None
+            # An answer counts for the whole job, also one before this handout
+            if sent is None or not (s in sent.links or s in sent.opened):
+                s.answered = False
+                if sent is not None:
+                    sent.links.append(s)
             return s
     dropped = s is not None
     if dropped:
