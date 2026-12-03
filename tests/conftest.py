@@ -71,7 +71,7 @@ def only_this_host(monkeypatch):
 @pytest.fixture(autouse=True)
 def printer_output(tmp_path, monkeypatch):
     isolate(monkeypatch.setattr, str(tmp_path))
-    # Nor the status requests the printers of other tests left unanswered
+    # Status requests the printers of other tests left unanswered are dropped
     monkeypatch.setattr(usb, '_unanswered', {})
     monkeypatch.setattr(usb, '_asked', {})
     monkeypatch.setattr(usb, '_retry_answered', set())

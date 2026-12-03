@@ -5,7 +5,7 @@ name: Website
 on:
   push:
     branches: [master]
-    paths: [README.md, LICENSE, docs/**, screenshots/**, website/**, app/static/images/app/**, app/static/designer/archivo.woff2, .github/workflows/pages.yml]
+    paths: [README.md, screenshots/**, website/**, app/static/images/app/**, app/static/designer/archivo.woff2, .github/workflows/pages.yml]
   pull_request:
     paths: [README.md, LICENSE, docs/**, screenshots/**, website/**, app/static/images/app/**, app/static/designer/archivo.woff2, .github/workflows/pages.yml]
   workflow_dispatch:

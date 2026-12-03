@@ -19,7 +19,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from app import create_app  # noqa: E402
-from app.labeldesigner import printer  # noqa: E402
 from tests.isolation import isolate  # noqa: E402
 
 VIEWPORT = {'width': 1100, 'height': 660}
@@ -98,9 +97,8 @@ def main(out: str):
     app.config['PRINTER_MODEL'] = 'QL-800'
     app.config['LABEL_DEFAULT_SIZE'] = '62x29'
     with tempfile.TemporaryDirectory() as folder:
-        # As the tests do, its demo label not into simulated_labels/ here
+        # Isolated as the tests are, see tests/isolation.py
         isolate(setattr, folder)
-        printer.USB_PRINTER_DEVICES = []
         app.config['LABEL_REPOSITORY_DIR'] = folder
         server = make_server('127.0.0.1', 0, app, threaded=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
