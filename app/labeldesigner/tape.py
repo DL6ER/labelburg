@@ -6,7 +6,7 @@ from PIL import Image, ImageColor
 
 from . import drivers, sheets
 from .drivers.labels import FormFactor
-from .label_names import LABELS, MARGIN_SIDES, SIZES, configured_margins, label_printers, label_size_problem
+from .label_names import LABELS, MARGIN_SIDES, SIZES, configured_margins, label_name, label_printers, label_size_problem
 
 TAKEN_BY = {label.identifier: label_printers(label) for label in LABELS}
 # The models some label size names
@@ -52,10 +52,17 @@ def _shown_as_another(size_id: str) -> bool:
 
 def takes(model) -> list[str]:
     """The label sizes a printer takes, for the label designer. A printer of
-    no known model takes each paper once, not again as the size of a model
-    shown as another one."""
+    no known model takes each paper once, by the first size of its name, not
+    again as the size of a model shown as another one."""
     known = bool(model) and model in _LISTED
-    return [s for s in SIZES if _takes(s, model) and (known or not _shown_as_another(s))]
+    taken = [s for s in SIZES if _takes(s, model) and (known or not _shown_as_another(s))]
+    if known:
+        return taken
+    # e.g. the Niimbot labels of each printhead, the same paper
+    first = {}
+    for size in taken:
+        first.setdefault((drivers.for_label(size), label_name(SIZES[size])), size)
+    return list(first.values())
 
 
 def same_paper(size_id: str | None, model) -> str | None:

@@ -13,6 +13,7 @@ from PIL import Image
 from app.labeldesigner import drivers, printer, printer_settings, tape
 from app.labeldesigner.drivers import devices, usbip
 from app.labeldesigner.label import LabelOrientation
+from app.labeldesigner.label_names import label_name
 from app.labeldesigner.printer import PrinterQueue
 from app.labeldesigner.routes import _loaded_tape, _resolved_printer, _settings_of
 from tests.helpers import EXAMPLE_FORMDATA, _red_square, make_client, outcome, pixels
@@ -293,8 +294,12 @@ def test_status_tells_the_label_sizes_each_printer_takes(client, monkeypatch):
     assert '62' in ql['takes'] and 'pt12' not in ql['takes']
     # A model no label size names takes every size that has printers, each
     # paper once: not as the size of a model shown as another one
-    assert unknown['takes'] == [s for s in tape.SIZES if tape.TAKEN_BY[s] and not s.startswith(('zpl300-', 'tspl300-', 'dymo203-', 'ipp'))
-                                and not s.endswith('-180')]
+    every = [s for s in tape.SIZES if tape.TAKEN_BY[s] and not s.startswith(('zpl300-', 'tspl300-', 'dymo203-', 'ipp'))
+             and not s.endswith('-180')]
+    assert [s for s in unknown['takes'] if not s.startswith('niimbot')] == [s for s in every if not s.startswith('niimbot')]
+    # Nor again as the Niimbot label of another printhead
+    niimbot = [label_name(tape.SIZES[s]) for s in unknown['takes'] if s.startswith('niimbot')]
+    assert sorted(niimbot) == sorted({label_name(tape.SIZES[s]) for s in every if s.startswith('niimbot')})
 
 
 def test_label_designer_gets_the_sizes_taken_without_a_known_printer(client):

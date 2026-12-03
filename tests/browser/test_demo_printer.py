@@ -76,7 +76,9 @@ def test_the_demo_printer_offers_every_model(designer):
                             'PT-P750W', 'PT-P900', 'PT-P900W', 'PT-P910BT', 'PT-P950NW', 'QL-500', 'QL-550']
     assert brother[-2:] == ['QL-1115NWB', 'VC-500W']
     # Shown without the maker, the group names it
-    assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Niimbot"] option', 'os => os.map(o => o.textContent)') == ['B1', 'D110_M']
+    assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Niimbot"] option', 'os => os.map(o => o.textContent)') == [
+        'B1', 'B1 Pro', 'B3S', 'B18', 'B21', 'B21 C2B', 'B21 L2B', 'B21 Pro', 'B21S', 'B21S C2B', 'D11', 'D11-H', 'D11S',
+        'D101', 'D110', 'D110_M', 'H1S', 'M2-H', 'N1']
 
 
 def test_the_model_chosen_brings_its_tapes_and_prints_as_it(designer):
