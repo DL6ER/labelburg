@@ -423,6 +423,40 @@ def test_office_printer_that_tells_its_paper_by_size_alone(fake_printer, x, y, m
     assert adding.identify(f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print', 'local')['model'] == model
 
 
+def mfc_l3760cdw() -> bytes:
+    """What a Brother MFC-L3760CDW answers when it is added: label among its
+    kinds, as it takes sheets of labels, A4 loaded, named in media-ready and
+    told by its size alone in media-col-ready."""
+    def member(name, tag, value):
+        return attribute(ipp.TAG_MEMBER_NAME, '', name.encode()) + attribute(tag, '', value)
+
+    def begin(name=''):
+        return attribute(ipp.TAG_BEGIN_COLLECTION, name, b'')
+    end = attribute(ipp.TAG_END_COLLECTION, '', b'')
+    integer = lambda name, n: member(name, ipp.TAG_INTEGER, struct.pack('>i', n))  # noqa: E731
+    paper = (begin('media-col-ready')
+             + attribute(ipp.TAG_MEMBER_NAME, '', b'media-size') + begin() + integer('x-dimension', 21000) + integer('y-dimension', 29700) + end
+             + b''.join(integer(f'media-{side}-margin', 432) for side in ('bottom', 'left', 'right', 'top'))
+             + member('media-source', ipp.TAG_KEYWORD, b'main') + member('media-auto-dimension', ipp.TAG_BOOLEAN, b'\x00')
+             + attribute(ipp.TAG_MEMBER_NAME, '', b'media-source-properties') + begin()
+             + member('media-source-feed-direction', ipp.TAG_KEYWORD, b'short-edge-first')
+             + member('media-source-feed-orientation', ipp.TAG_ENUM, struct.pack('>i', 3)) + end
+             + end)
+    told = printer_attributes(formats=('application/octet-stream', 'image/urf', 'image/jpeg', 'image/pwg-raster', 'application/pdf'),
+                              types=('sgray_8', 'srgb_8'), resolutions=(600,), default=600, loaded=None, name=b'Brother MFC-L3760CDW series',
+                              kinds=('document', 'envelope', 'label', 'postcard'), ready=('iso_a4_210x297mm',))[:-1]
+    return told + paper + keywords('media-supported', 'iso_a4_210x297mm', 'na_letter_8.5x11in', 'na_legal_8.5x14in', 'iso_a5_148x210mm',
+                                   'iso_a6_105x148mm', 'na_index-4x6_4x6in') + b'\x03'
+
+
+@pytest.mark.parametrize('on_ipp', [True, False])
+def test_office_printer_that_also_takes_labels_is_an_office_printer(fake_printer, on_ipp):  # noqa: F811
+    # Given on IPP, or by its address alone
+    fake_printer['body'] = mfc_l3760cdw()
+    address = f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print' if on_ipp else 'tcp://127.0.0.1'
+    assert adding.identify(address, 'local')['model'] == OFFICE
+
+
 def test_queue_of_cups_of_a_label_printer_stays_another_printer(fake_printer):  # noqa: F811
     # CUPS lists A4 among the paper of a label printer, its labels are loaded
     fake_printer['body'] = printer_attributes(loaded=None, resolutions=(300,), default=300, ready=('custom_62x100mm_62x100mm',))[:-1] \

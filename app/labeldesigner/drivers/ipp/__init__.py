@@ -193,11 +193,13 @@ def office(attributes: dict) -> str | None:
 
 def tells_labels(attributes: dict) -> bool:
     """Whether a printer tells that it prints labels: by its printer-kind
-    (PWG 5100.13) or by its media, see LABEL_SIGNS."""
+    (PWG 5100.13) without document, as an office printer that takes sheets
+    of labels tells label too, or by its media, see LABEL_SIGNS."""
     def listed(name):
         value = attributes.get(name)
         return value if isinstance(value, list) else [value]
-    return bool(set(listed('printer-kind')) & LABEL_KINDS) or any(map(_labels, listed('media-ready') + listed('media-col-ready')))
+    kinds = set(listed('printer-kind'))
+    return bool(kinds & LABEL_KINDS and 'document' not in kinds) or any(map(_labels, listed('media-ready') + listed('media-col-ready')))
 
 
 def ask(device: str, attributes=ASKED) -> dict:
