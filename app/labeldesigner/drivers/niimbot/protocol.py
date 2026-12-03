@@ -1,29 +1,26 @@
-"""The protocol of the Niimbot D110_M (firmware 4.x) over classic Bluetooth (RFCOMM),
-and of the B1 over Bluetooth LE and its USB printer interface, the print sequence of the D110_M of https://github.com/eigger/hass-niimbot
-(custom_components/niimbot/niimprint/printer.py), that of the B1 of
-niimbluelib's B1PrintTask (https://github.com/MultiMote/niimbluelib, MIT).
+"""The protocol of the Niimbot printers: the D110_M (firmware 4.x) over classic Bluetooth (RFCOMM),
+the others over Bluetooth LE and on USB, the print sequence of the D110_M of https://github.com/eigger/hass-niimbot
+(custom_components/niimbot/niimprint/printer.py), the others those of
+niimbluelib's print tasks (https://github.com/MultiMote/niimbluelib, MIT,
+src/print_tasks at commit 0c9d33d4), see models.py for the models of each.
 Packets are 55 55 <command> <length> <data> <checksum> aa aa, the checksum
 the XOR of command, length and data."""
 
-import errno
-import os
-import select
 import socket
 import struct
-import threading
 import time
 
-from .. import backends, bitmap, devices
+from .. import bitmap, transports
 
 # 8 dots per mm, the printhead of the D110_M is 15 mm wide, that of the B1 48 mm
 DPI = 203
 HEAD = 120
 B1_HEAD = 384
 # The print sequences, see print_label()
-V4, B1 = 'v4', 'b1'
+V4, B1, D110M_V4 = 'v4', 'b1', 'd110m_v4'
+B21_V1, B21_L2B, D110, D11_V1, H1S = 'b21_v1', 'b21_l2b', 'd110', 'd11_v1', 'h1s'
 CHANNEL = 1
-# Connecting may take a few seconds, an answer comes within ANSWER_WAIT
-CONNECT_WAIT = 10
+# Seconds the printer may take to answer
 ANSWER_WAIT = 5
 # How long a label may take to print, and how often the printer is asked
 # meanwhile how many pages it printed, as the script this came from does
@@ -36,18 +33,25 @@ START_POLL = 0.1
 DENSITY = 3
 # Label type when the roll has no RFID tag: labels with gaps
 WITH_GAPS = 1
+# niimbluelib's print tasks wait PACKET_GAP seconds before each packet
+# (packetIntervalMs, src/client/abstract_client.ts:39), up to PAGE_WAIT for
+# each answer within a page and ask every STATUS_POLL seconds how many pages
+# were printed (src/print_tasks/AbstractPrintTask.ts:54-56), up to
+# PACKET_WAIT in Utils.doUntilTrue() and for a printEnd after a failed label
+# (DEFAULT_PACKET_TIMEOUT of src/packets/protocol.ts:37), which tries again
+# RETRY_GAP seconds after an answer of 0 (B21L2BPrintTask.ts:21, 40)
+PACKET_GAP = 0.01
+PAGE_WAIT = 10
+STATUS_POLL = 0.3
+PACKET_WAIT = 1
+RETRY_GAP = 0.5
+# The answer to each packet of those tasks, by niimbluelib's commandsMap
+ANSWERS = {0x01: 0x02, 0x03: 0x04, 0x13: 0x14, 0x15: 0x16, 0x20: 0x30, 0x21: 0x31, 0x23: 0x33, 0x86: 0xd3,
+           0xa3: 0xb3, 0xa5: 0xb5, 0xe3: 0xe4, 0xf3: 0xf4}
 
 ERROR = 0xdb
-# Byte 8 of the heartbeat of a D110_M: 1 with the lid closed, with a roll
-# inside and without one (10 1f 00 69 00 69 32 46 01 04 and 10 20 00 97 00 97
-# 32 46 01 04), 0 with the lid open (10 22 00 54 00 54 32 46 00 04). It tells
-# no paper: the bytes that change without a roll change with an open lid too.
-LID_OPEN = 0
-# Bytes 9 to 12 of the 13 a B1 answers: lid (1 open), battery, paper (1 none)
-# and whether it read the RFID tag of the roll, e.g. 1f f7 00 61 00 61 00 00
-# 4f 00 04 00 01 closed with a roll, 20 17 00 54 00 54 00 00 4f 01 04 01 00
-# open, 20 17 00 85 00 85 00 00 4f 00 04 01 00 closed without a roll.
-B1_LID_OPEN = 1
+# niimbluelib's In_NotSupported, an answer it takes as an error too
+NOT_SUPPORTED = 0x00
 
 
 class NiimbotError(Exception):
@@ -66,10 +70,8 @@ class NotPrinted(NiimbotError):
     pass
 
 
-def address(device: str) -> tuple[str, int]:
-    """MAC address and RFCOMM channel of bt://<MAC>[/<channel>]."""
-    mac, _, channel = device[len('bt://'):].partition('/')
-    return mac.upper(), int(channel or CHANNEL)
+class NotSupported(NiimbotError):
+    pass
 
 
 def packet(command: int, data: bytes) -> bytes:
@@ -94,286 +96,95 @@ def parse(received: bytes) -> tuple[list[tuple[int, bytes]], bytes]:
         received = received[i + n + 7:]
 
 
+def counts(packed: bytes, head: int, total: bool = False) -> bytes:
+    """The dots of a packed row as niimbluelib counts them for a printhead of
+    head dots: in each third of it where the row fits into them, else or
+    with total all of them, little-endian after a zero."""
+    third = head // 8 // 3
+    if len(packed) <= 3 * third and not total:
+        return bytes(int.from_bytes(packed[k * third:(k + 1) * third]).bit_count() for k in range(3))
+    return b'\x00' + struct.pack('<H', int.from_bytes(packed).bit_count())
+
+
 def row_packets(rows: list[bytes], head: int = HEAD) -> list[bytes]:
     """Rows of dots, 1 printed, as packets: equal rows that follow each
-    other once with their count, bitmap rows (85) with the dots in each
-    third of the printhead of head dots, empty rows (84) without them."""
-    out, y, third = [], 0, head // 8 // 3
+    other once with their count, bitmap rows (85) with their dots counted,
+    see counts(), empty rows (84) without them."""
+    out, y = [], 0
     while y < len(rows):
         n = 1
         while y + n < len(rows) and rows[y + n] == rows[y] and n < 255:
             n += 1
         packed = bitmap.pack(rows[y])
         if any(packed):
-            counts = [int.from_bytes(packed[k * third:(k + 1) * third]).bit_count() for k in range(3)]
-            out.append(packet(0x85, struct.pack('>H3BB', y, *counts, n) + packed))
+            out.append(packet(0x85, struct.pack('>H', y) + counts(packed, head) + bytes([n]) + packed))
         else:
             out.append(packet(0x84, struct.pack('>HB', y, n)))
         y += n
     return out
 
 
-class UsbSocket:
-    """A printer on USB or shared over USB/IP, read and written like a
-    socket. The B1 takes the same packets there as on Bluetooth."""
-
-    def __init__(self, device: str):
-        self.printer = backends.open_printer(device)
-        self.timeout = CONNECT_WAIT
-
-    def settimeout(self, timeout: float):
-        self.timeout = timeout
-
-    def sendall(self, data: bytes):
-        self.printer.write(data)
-
-    def recv(self, size: int) -> bytes:
-        deadline = time.monotonic() + self.timeout
-        while not (data := self._read(size, deadline)):
-            if time.monotonic() >= deadline:
-                raise socket.timeout('no answer')
-        return data
-
-    def _read(self, size: int, deadline: float) -> bytes:
-        # usblp blocks a read until the printer answers: read once it has
-        if isinstance(self.printer, backends.KernelPrinter):
-            ready, _, _ = select.select([self.printer.dev], [], [], max(0.0, deadline - time.monotonic()))
-            return os.read(self.printer.dev, size) if ready else b''
-        return self.printer.read(size)
-
-    def close(self):
-        self.printer.dispose()
+def image_packets(rows: list[bytes], head: int, total: bool = False, checks: bool = False) -> list[bytes]:
+    """Rows of dots, 1 printed, as niimbluelib's ImageEncoder and
+    writeImageDataSingleColor send them: equal rows once with their count,
+    a count ending at every 200th row, empty rows (84), rows of up to 6 dots
+    by the place of each (83), others as bitmap (85), counted for a
+    printhead of head dots, see counts(). With checks the number of every
+    200th row follows it (86)."""
+    out, y = [], 0
+    while y < len(rows):
+        n = 1
+        while y + n < len(rows) and rows[y + n] == rows[y] and (y + n) % 200:
+            n += 1
+        packed = bitmap.pack(rows[y])
+        dots = int.from_bytes(packed).bit_count()
+        if not dots:
+            out.append(packet(0x84, struct.pack('>HB', y, n)))
+        elif dots <= 6:
+            places = b''.join(struct.pack('>H', x) for x, dot in enumerate(rows[y]) if dot)
+            out.append(packet(0x83, struct.pack('>H', y) + counts(packed, head, total) + bytes([n]) + places))
+        else:
+            out.append(packet(0x85, struct.pack('>H', y) + counts(packed, head, total) + bytes([n]) + packed))
+        y += n
+        if checks and not y % 200:
+            out.append(packet(0x86, struct.pack('>HB', y - 1, 1)))
+    return out
 
 
-# Bluetooth LE: the attribute protocol on its own L2CAP channel. The B1 takes
-# Niimbot's packets written to one characteristic and answers with its
-# notifications, as niimbluelib talks to it. It needs no pairing.
-ATT_CID = 4
-ATT_MTU = 247
+# On Bluetooth LE the B1 takes Niimbot's packets written to this
+# characteristic and answers with its notifications, as niimbluelib talks to it
 NIIMBOT_CHARACTERISTIC = bytes.fromhex('bef8d6c99c214c9eb632bd58c1009f9f')[::-1]
 # The service of that characteristic, as a printer may advertise it
 NIIMBOT_SERVICE = bytes.fromhex('e7810a7173ae499d8c15faa9aef0c3f2')[::-1]
-CLIENT_CONFIGURATION = 0x2902
-# The connection is kept: the B1 beeps when one opens and when it closes, not
-# at what goes over it. Closed after KEEP_LE seconds unused, so that the phone
-# app can connect to the printer.
-KEEP_LE = 60
-
-
-class LeSocket:
-    """A printer on Bluetooth LE, read and written like a socket."""
-
-    def __init__(self, device: str):
-        mac, _ = address(device)
-        self.s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
-        self.s.settimeout(CONNECT_WAIT)
-        self.mtu, self.unread = 23, b''
-        # Dropped, e.g. by a printer switched off; in use; last used; when
-        # it is closed unused
-        self.broken, self.busy, self.used, self.timer = False, False, 0.0, None
-        try:
-            self.s.bind((socket.BDADDR_ANY, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
-            with devices.bluetooth_turn:
-                try:
-                    self.s.connect((mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
-                except TimeoutError as e:
-                    # Not advertising, e.g. switched off: as classic
-                    # Bluetooth tells of a printer it cannot page
-                    raise OSError(errno.EHOSTDOWN, 'Host is down') from e
-            told = self._ask(0x02, struct.pack('<H', ATT_MTU))
-            self.mtu = min(ATT_MTU, struct.unpack('<H', told[:2])[0])
-            self.value, end = self._characteristic(NIIMBOT_CHARACTERISTIC)
-            self._ask(0x12, struct.pack('<HH', self._configuration(self.value, end), 1))
-        except (OSError, NiimbotError):
-            self.s.close()
-            raise
-
-    def _ask(self, op: int, data: bytes) -> bytes | None:
-        """The answer to an attribute request, None if the printer has no
-        such attribute. Its own request for the MTU is answered meanwhile."""
-        self._send(bytes([op]) + data)
-        while True:
-            pdu = self._recv()
-            if not pdu:
-                raise NoAnswer('the printer closed the connection')
-            if pdu[0] == op + 1:
-                return pdu[1:]
-            if pdu[0] == 0x01:
-                if pdu[4:5] == b'\x0a':
-                    return None
-                raise NiimbotError(f'attribute error 0x{pdu[4]:02x} on 0x{op:02x}')
-            self._other(pdu)
-
-    def _other(self, pdu: bytes):
-        if pdu[0] == 0x02:
-            self._send(bytes([0x03]) + struct.pack('<H', ATT_MTU))
-        elif pdu[0] == 0x1d:
-            self._send(b'\x1e')
-
-    def _send(self, pdu: bytes):
-        try:
-            self.s.send(pdu)
-        except TimeoutError:
-            raise
-        except OSError:
-            self.broken = True
-            raise
-
-    def _recv(self) -> bytes:
-        """An attribute PDU, b'' once the connection dropped."""
-        try:
-            pdu = self.s.recv(ATT_MTU)
-        except TimeoutError:
-            raise
-        except OSError:
-            self.broken = True
-            raise
-        if not pdu:
-            self.broken = True
-        return pdu
-
-    def _characteristic(self, uuid: bytes) -> tuple[int, int]:
-        """The value handle of a characteristic and the last handle of its
-        descriptors."""
-        value, start = None, 1
-        while start <= 0xffff:
-            answer = self._ask(0x08, struct.pack('<HHH', start, 0xffff, 0x2803))
-            if answer is None:
-                break
-            n = answer[0]
-            for i in range(1, len(answer), n):
-                handle, _, at = struct.unpack_from('<HBH', answer, i)
-                if value is not None:
-                    return value, handle - 1
-                if answer[i + 5:i + n] == uuid:
-                    value = at
-                start = handle + 1
-        if value is None:
-            raise NiimbotError('no Niimbot characteristic on Bluetooth LE')
-        return value, 0xffff
-
-    def _configuration(self, value: int, end: int) -> int:
-        """The handle that turns the notifications of a characteristic on."""
-        start = value + 1
-        while start <= end:
-            answer = self._ask(0x04, struct.pack('<HH', start, end))
-            if answer is None:
-                break
-            size = 4 if answer[0] == 1 else 18
-            for i in range(1, len(answer), size):
-                handle = struct.unpack_from('<H', answer, i)[0]
-                if size == 4 and struct.unpack_from('<H', answer, i + 2)[0] == CLIENT_CONFIGURATION:
-                    return handle
-                start = handle + 1
-        raise NiimbotError('no notifications of the Niimbot characteristic')
-
-    def settimeout(self, timeout: float):
-        self.s.settimeout(timeout)
-
-    def sendall(self, data: bytes):
-        # Written without an answer, in pieces the MTU takes
-        piece = self.mtu - 3
-        for i in range(0, len(data), piece):
-            self._send(bytes([0x52]) + struct.pack('<H', self.value) + data[i:i + piece])
-
-    def recv(self, size: int) -> bytes:
-        while not self.unread:
-            pdu = self._recv()
-            if not pdu:
-                return b''
-            if pdu[0] in (0x1b, 0x1d) and struct.unpack_from('<H', pdu, 1)[0] == self.value:
-                self.unread = pdu[3:]
-            self._other(pdu)
-        data, self.unread = self.unread[:size], self.unread[size:]
-        return data
-
-    def close(self):
-        self.s.close()
-
-
-# The connections kept, by device
-_kept: dict[str, LeSocket] = {}
-_kept_lock = threading.Lock()
-
-
-def _kept_le(device: str) -> LeSocket:
-    """The kept connection to a printer on Bluetooth LE, opened if there is
-    none or it dropped. The driver lets one user at a time have it."""
-    key = devices.lock_key(device)
-    with _kept_lock:
-        s = _kept.pop(key, None)
-        if s is not None and not s.broken:
-            _kept[key], s.busy = s, True
-            return s
-    if s is not None:
-        s.close()
-    s = LeSocket(device)
-    with _kept_lock:
-        _kept[key], s.busy = s, True
-    return s
-
-
-def _release_le(device: str, s: LeSocket):
-    key = devices.lock_key(device)
-    with _kept_lock:
-        s.busy, s.used = False, time.monotonic()
-        if not s.broken:
-            if s.timer is None:
-                s.timer = _closing(key, s, KEEP_LE)
-            return
-        if _kept.get(key) is s:
-            del _kept[key]
-    s.close()
-
-
-def _closing(key: str, s: LeSocket, after: float) -> threading.Timer:
-    timer = threading.Timer(after, _close_unused, (key, s))
-    timer.daemon = True
-    timer.start()
-    return timer
-
-
-def _close_unused(key: str, s: LeSocket):
-    with _kept_lock:
-        s.timer = None
-        if _kept.get(key) is not s:
-            return
-        unused = time.monotonic() - s.used
-        if s.busy or unused < KEEP_LE:
-            s.timer = _closing(key, s, KEEP_LE if s.busy else KEEP_LE - unused)
-            return
-        del _kept[key]
-    s.close()
 
 
 class Connection:
     def __init__(self, device: str, le: bool = False):
         self.received = b''
         if not device.startswith('bt://'):
-            self.s = UsbSocket(device)
+            self.s = transports.usb_link(device)
             return
+        self.device = device
         if le:
-            self.s, self.device = _kept_le(device), device
+            self.s = transports.kept_le(device, NIIMBOT_CHARACTERISTIC, error=NiimbotError, no_answer=NoAnswer)
             return
-        self.s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
-        self.s.settimeout(CONNECT_WAIT)
-        try:
-            with devices.bluetooth_turn:
-                self.s.connect(address(device))
-        except OSError:
-            self.s.close()
-            raise
+        self.s = transports.kept_rfcomm(device, CHANNEL)
 
     def __enter__(self):
         return self
 
     def __exit__(self, *args):
-        if isinstance(self.s, LeSocket):
-            _release_le(self.device, self.s)
+        if isinstance(self.s, (transports.LeLink, transports.RfcommLink)):
+            transports.release(self.device, self.s)
         else:
             self.s.close()
 
+    # Packets received after the answer to the last one sent, e.g. a page
+    # index told along with the end of the page
+    unread = ()
+
     def send(self, data: bytes):
+        self.unread = []
         self.s.sendall(data)
 
     def ask(self, command: int, data: bytes, replies, send: bool = True, wait: float | None = None) -> bytes:
@@ -383,9 +194,19 @@ class Connection:
         the printer reports an error or does not answer."""
         replies = {replies} if isinstance(replies, int) else set(replies)
         if send:
-            self.s.sendall(packet(command, data))
+            self.send(packet(command, data))
         deadline = time.monotonic() + (ANSWER_WAIT if wait is None else wait)
-        while time.monotonic() < deadline:
+        while True:
+            while self.unread:
+                reply, content = self.unread.pop(0)
+                if reply == ERROR:
+                    raise NiimbotError(f'error 0x{content[0]:02x} on 0x{command:02x}', content[0])
+                if reply == NOT_SUPPORTED:
+                    raise NotSupported(f'0x{command:02x} not supported')
+                if reply in replies:
+                    return content
+            if time.monotonic() >= deadline:
+                break
             self.s.settimeout(max(0.05, deadline - time.monotonic()))
             try:
                 data = self.s.recv(256)
@@ -393,12 +214,7 @@ class Connection:
                 break
             if not data:
                 break
-            found, self.received = parse(self.received + data)
-            for reply, content in found:
-                if reply == ERROR:
-                    raise NiimbotError(f'error 0x{content[0]:02x} on 0x{command:02x}', content[0])
-                if reply in replies:
-                    return content
+            self.unread, self.received = parse(self.received + data)
         raise NoAnswer(f'no answer to 0x{command:02x}')
 
     def ok(self, command: int, data: bytes, reply: int):
@@ -411,11 +227,13 @@ def connect(device: str, le: bool = False) -> Connection:
     return Connection(device, le)
 
 
-def heartbeat(c: Connection, send: bool = True, wait: float | None = None) -> dict:
+def heartbeat(c: Connection, send: bool = True, wait: float | None = None, inverted: bool = False) -> dict:
     """Whether the lid is open and the battery (0 to 4), from the 10 bytes
-    a D110_M answers, e.g. 10 1f 00 69 00 69 32 46 01 04, or the 13 a B1
-    answers; the raw data if the length is another. send and wait as for
-    Connection.ask()."""
+    a D110_M answers, e.g. 10 1f 00 69 00 69 32 46 01 04, the 13 a B1
+    answers or 19, as niimbluelib reads them (packet_parser.ts:241-258): the
+    lid 0 when closed, the other way round where inverted, see
+    models.INVERTED_LID; the raw data if the length is another. send and
+    wait as for Connection.ask()."""
     try:
         data = c.ask(0xdc, b'\x01', {0xd9, 0xdd, 0xde, 0xdf}, send, wait)
     except NoAnswer:
@@ -424,20 +242,22 @@ def heartbeat(c: Connection, send: bool = True, wait: float | None = None) -> di
         # An error answer left from a job the printer stopped, e.g. with its
         # cover opened, comes before the answer
         data = c.ask(0xdc, b'\x01', {0xd9, 0xdd, 0xde, 0xdf}, send, wait)
-    if len(data) == 13:
-        return {'open': data[9] == B1_LID_OPEN, 'battery': data[10]}
-    if len(data) != 10:
+    if len(data) not in (10, 13, 19):
         return {'raw': data.hex()}
-    return {'open': data[8] == LID_OPEN, 'battery': data[9]}
+    lid = 8 if len(data) == 10 else len(data) - 4
+    return {'open': (data[lid] != 0) != inverted, 'battery': data[lid + 1]}
 
 
 def model_id(c: Connection) -> int | None:
     """The model ID the printer tells, e.g. 4096 for a B1, None if it does
-    not tell."""
+    not tell. One byte is the high byte, e.g. 03 for a B21 (768), as
+    niimbluelib reads it."""
     try:
         data = c.ask(0x40, b'\x08', 0x48)
     except NiimbotError:
         return None
+    if len(data) == 1:
+        return data[0] << 8
     return struct.unpack('>H', data[:2])[0] if len(data) >= 2 else None
 
 
@@ -449,6 +269,25 @@ def printer_serial(c: Connection) -> str | None:
         return None
     text = data.decode('ascii', 'replace').strip('\x00 ')
     return text if text.isalnum() else None
+
+
+def protocol_version(c: Connection) -> int:
+    """The protocol version as niimbluelib's connectNegotiate() asks for it:
+    1 for a printer that connects as a new one (2), by its status data for
+    one that connects as of version 3 (3), else 0. The packet to connect
+    leads with 03."""
+    time.sleep(PACKET_GAP)
+    c.send(b'\x03' + packet(0xc1, b'\x01'))
+    connected = c.ask(0xc1, b'', 0xc2, send=False)[:1]
+    if connected == b'\x02':
+        return 1
+    if connected != b'\x03':
+        return 0
+    data = _request(c, 0xa5)
+    if len(data) < 13:
+        return 0
+    n = data[11] * 100 + data[12]
+    return 3 if 204 <= n < 300 else 4 if 300 <= n < 302 else 5 if n >= 302 else 0
 
 
 def reason(error: NiimbotError) -> str | None:
@@ -466,9 +305,12 @@ def errors(beat: dict) -> list[str]:
 
 def roll(c: Connection, send: bool = True, wait: float | None = None) -> dict | None:
     """The loaded roll from its RFID tag, None without a tag (the D110_M
-    answers 00 so), {} for a tag laid out otherwise. send and wait as for
-    Connection.ask()."""
-    data = c.ask(0x1a, b'\x01', 0x1b, send, wait)
+    answers 00 so, a printer without RFID that it is not supported), {}
+    for a tag laid out otherwise. send and wait as for Connection.ask()."""
+    try:
+        data = c.ask(0x1a, b'\x01', 0x1b, send, wait)
+    except NotSupported:
+        return None
     if len(data) <= 1:
         return None
     try:
@@ -483,17 +325,19 @@ def roll(c: Connection, send: bool = True, wait: float | None = None) -> dict | 
     return {'barcode': barcode, 'serial': serial, 'total': total, 'used': used, 'type': kind}
 
 
-def print_label(c: Connection, rows: list[bytes], label_type: int, sequence: str = V4):
-    """Print one label, rows of dots across the printhead, as the script
-    this came from prints one: a job of one page, then the printer is asked
-    every PAGE_POLL seconds how many pages it printed. The B1 starts the
-    page and is told its size and number in a shorter form."""
+def print_label(c: Connection, rows: list[bytes], label_type: int, sequence: str = V4, density: int = DENSITY,
+                head: int | None = None, exact: bool = False):
+    """Print one label, rows of dots across the printhead of head dots: a
+    job of one page, then the printer is asked every PAGE_POLL seconds how
+    many pages it printed. V4 as hass-niimbot prints one, B1 as
+    niimbluelib's B1PrintTask with the packets the B1 printed with. exact:
+    as niimbluelib's print task of the sequence, see _task()."""
+    if head is None:
+        head = B1_HEAD if sequence == B1 else HEAD
+    if exact:
+        return _task(c, rows, label_type, sequence, density, head)
     height, width = len(rows), len(rows[0])
-    deadline = time.monotonic() + ANSWER_WAIT
-    while c.ask(0x21, bytes([DENSITY]), 0x31)[:1] != b'\x01':
-        if time.monotonic() > deadline:
-            raise NiimbotError('refused 0x21')
-        time.sleep(START_POLL)
+    _set_density(c, density)
     c.ok(0x23, bytes([label_type]), 0x33)
     try:
         if sequence == B1:
@@ -508,14 +352,12 @@ def print_label(c: Connection, rows: list[bytes], label_type: int, sequence: str
     if sequence == B1:
         c.ok(0x03, b'\x01', 0x04)
         c.ok(0x13, struct.pack('>HHH', height, width, 1), 0x14)
+        # In one write, over USB/IP each write waits for the host
+        c.send(b''.join(row_packets(rows, head)))
     else:
         c.send(packet(0xdc, b'\x01'))
         c.ok(0x13, struct.pack('>HHHHB', height, width, 1, 0, 0), 0x14)
-    if sequence == B1:
-        # In one write, over USB/IP each write waits for the host
-        c.send(b''.join(row_packets(rows, B1_HEAD)))
-    else:
-        for data in row_packets(rows, HEAD):
+        for data in row_packets(rows, head):
             c.send(data)
     c.ok(0xe3, b'\x01', 0xe4)
     deadline = time.monotonic() + PRINT_WAIT
@@ -526,3 +368,161 @@ def print_label(c: Connection, rows: list[bytes], label_type: int, sequence: str
         if time.monotonic() > deadline:
             raise NotPrinted('the label was not printed')
     c.ok(0xf3, b'\x01', 0xf4)
+
+
+def _set_density(c: Connection, density: int):
+    """Set the density, asked again while the printer refuses it."""
+    deadline = time.monotonic() + ANSWER_WAIT
+    while c.ask(0x21, bytes([density]), 0x31)[:1] != b'\x01':
+        if time.monotonic() > deadline:
+            raise NiimbotError('refused 0x21')
+        time.sleep(START_POLL)
+
+
+def _task(c: Connection, rows: list[bytes], label_type: int, sequence: str, density: int, head: int):
+    """Print one label as niimbluelib's print task of the sequence does,
+    e.g. B21V1PrintTask.ts for B21_V1: printInit(), printPage(),
+    waitForPageFinished() and waitForFinished(), then printEnd() as its
+    example of a task ends every one, also a failed one
+    (AbstractPrintTask.ts:67-88). Each packet PACKET_GAP seconds after the
+    one before, the rows as niimbluelib sends them, see image_packets(). It
+    judges no answer but those to the B21_L2B's start and end of the page
+    and to the B21_V1's printEnd."""
+    height, width = len(rows), len(rows[0])
+    try:
+        if sequence == D110M_V4:
+            _request(c, 0x23, bytes([label_type]))
+            _request(c, 0x21, bytes([density]))
+            # At speed 1, niimbluelib's default
+            _request(c, 0x01, struct.pack('>H7B', 1, 0, 0, 0, 0, 0, 1, 0))
+            # Not waited for, as a B21_PRO leaves the first packet after the
+            # start unanswered on Bluetooth
+            _send(c, packet(0xa3, b'\x01'))
+        else:
+            _request(c, 0x21, bytes([density]))
+            _request(c, 0x23, bytes([label_type]))
+            start = {B1: struct.pack('>H5B', 1, 0, 0, 0, 0, 0), H1S: struct.pack('>H', 1)}
+            _request(c, 0x01, start.get(sequence, b'\x01'))
+        if sequence in (D110, D11_V1):
+            _request(c, 0x20, wait=PAGE_WAIT)
+        if sequence == B21_L2B:
+            _until_true(c, 0x03, 5, NiimbotError('refused 0x03'))
+        elif sequence != D110M_V4:
+            _request(c, 0x03, wait=PAGE_WAIT)
+        size = {D11_V1: struct.pack('>H', height), H1S: struct.pack('>HHHHB', height, width, 1, 0, 0),
+                B1: struct.pack('>HHH', height, width, 1),
+                D110M_V4: struct.pack('>HHHHBBBH', height, width, 1, 0, 0, 0, 0, 0)}
+        _request(c, 0x13, size.get(sequence, struct.pack('>HH', height, width)), PAGE_WAIT)
+        if sequence in (D110, D11_V1):
+            _request(c, 0x15, struct.pack('>H', 1), PAGE_WAIT)
+        b21 = sequence in (B21_V1, B21_L2B)
+        for data in image_packets(rows, head, total=b21, checks=b21):
+            if data[2] == 0x86:
+                _request(c, 0x86, data[4:-3], PAGE_WAIT)
+            else:
+                _send(c, data)
+        _request(c, 0xe3, wait=PAGE_WAIT)
+        if sequence == B21_V1:
+            # Its printEnd taken ends the print, no other follows
+            _until_ended(c)
+            return
+        if sequence == B21_L2B:
+            _until_true(c, 0xe3, 20, NotPrinted('the label was not printed'))
+        elif sequence == D11_V1:
+            _until_page_index(c)
+        else:
+            # The D110 waits for the page, then for all pages
+            for _ in range(2 if sequence == D110 else 1):
+                _until_printed(c)
+    except NiimbotError:
+        _end_quietly(c)
+        raise
+    _request(c, 0xf3)
+    if sequence == D110M_V4:
+        # Not waited for, a B21_PRO drops the packet after the end
+        _send(c, packet(0xdc, b'\x01'))
+
+
+def _send(c: Connection, data: bytes):
+    time.sleep(PACKET_GAP)
+    c.send(data)
+
+
+def _request(c: Connection, command: int, data: bytes = b'\x01', wait: float | None = None) -> bytes:
+    """A packet of niimbluelib's print tasks and the answer to it."""
+    time.sleep(PACKET_GAP)
+    return c.ask(command, data, ANSWERS[command], wait=wait)
+
+
+def _until_true(c: Connection, command: int, attempts: int, error: NiimbotError):
+    """Utils.doUntilTrue(): the packet until the printer answers 1, attempts
+    times at most, RETRY_GAP seconds apart after an answer of 0, each answer
+    waited for PACKET_WAIT. Raises the last error of an attempt, else error."""
+    for _ in range(attempts):
+        try:
+            if _request(c, command, wait=PACKET_WAIT)[:1] == b'\x01':
+                return
+            time.sleep(RETRY_GAP)
+        except NiimbotError as e:
+            error = e
+    raise error
+
+
+def _until_ended(c: Connection):
+    """waitUntilPrintFinishedByPrintEndPoll(): printEnd every STATUS_POLL
+    seconds (B21V1PrintTask.ts:43) until the printer takes it. niimbluelib's
+    printEnd() stops that poll at its first packet (protocol.ts:450), one
+    refused is sent again here as the poll means to."""
+    deadline = time.monotonic() + PRINT_WAIT
+    while True:
+        time.sleep(STATUS_POLL)
+        if _request(c, 0xf3)[:1] == b'\x01':
+            return
+        if time.monotonic() > deadline:
+            raise NotPrinted('the label was not printed')
+
+
+def _until_printed(c: Connection):
+    """waitUntilPrintFinishedByStatusPoll(): every STATUS_POLL seconds how
+    many pages were printed, each asked twice at most (getPrintStatus(2)),
+    until one was. The error an answer of 10 bytes tells is raised
+    (packet_parser.ts:119-134, protocol.ts:298-307)."""
+    deadline = time.monotonic() + PRINT_WAIT
+    while True:
+        time.sleep(STATUS_POLL)
+        try:
+            data = _request(c, 0xa3)
+        except NiimbotError:
+            data = _request(c, 0xa3)
+        if len(data) < 4:
+            raise NiimbotError(f'print status {data.hex()}')
+        if len(data) == 10 and data[6]:
+            raise NiimbotError(f'print error 0x{data[6]:02x}', data[6])
+        if struct.unpack('>H', data[:2])[0] >= 1:
+            return
+        if time.monotonic() > deadline:
+            raise NotPrinted('the label was not printed')
+
+
+def _until_page_index(c: Connection):
+    """waitUntilPrintFinishedByPageIndex(): the page index the printer tells
+    by itself (e0) until a page was printed, each within ANSWER_WAIT of the
+    one before, all within PRINT_WAIT."""
+    deadline = time.monotonic() + PRINT_WAIT
+    while True:
+        try:
+            data = c.ask(0xe0, b'', 0xe0, send=False)
+        except NoAnswer as e:
+            raise NotPrinted('the label was not printed') from e
+        if len(data) == 2 and struct.unpack('>H', data)[0] >= 1:
+            return
+        if time.monotonic() > deadline:
+            raise NotPrinted('the label was not printed')
+
+
+def _end_quietly(c: Connection):
+    """printEnd after a failed label, its answer not waited for long."""
+    try:
+        _request(c, 0xf3, wait=PACKET_WAIT)
+    except (NiimbotError, OSError):
+        pass

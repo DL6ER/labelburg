@@ -62,7 +62,7 @@ def test_the_demo_printer_offers_every_model(designer):
     open_settings(designer)
     assert designer.input_value(MODEL) == 'QL-800'
     assert designer.eval_on_selector_all(f'{MODEL} optgroup', 'gs => gs.map(g => g.label)') == [
-        'Brother', 'DYMO', 'Epson', 'Niimbot', 'Other', 'PUQU', 'TSC', 'Zebra']
+        'Brother', 'DYMO', 'Epson', 'Nelko', 'Niimbot', 'Other', 'PUQU', 'TSC', 'Zebra']
     # Once each name: not the models shown as another one, nor "Other printer"
     shown_as = {model for driver in drivers.DRIVERS for model in driver.shown_as}
     assert shown_as == {'Epson/ESC-POS-180', 'TSC/TSPL-300', 'Zebra/ZPL-300', 'DYMO/LabelWriter-SE450',
@@ -72,10 +72,13 @@ def test_the_demo_printer_offers_every_model(designer):
                            ('DYMO', ['LabelWriter 4XL', 'LabelWriter 450', 'LabelWriter 450 Twin Turbo'])):
         assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="{vendor}"] option', 'os => os.map(o => o.textContent)') == models
     brother = designer.eval_on_selector_all(f'{MODEL} optgroup[label="Brother"] option', 'os => os.map(o => o.textContent)')
-    assert brother[:7] == ['PT-E550W', 'PT-P700', 'PT-P750W', 'PT-P900W', 'PT-P950NW', 'QL-500', 'QL-550']
+    assert brother[:15] == ['PT-D410', 'PT-D460BT', 'PT-D610BT', 'PT-E310BT', 'PT-E550W', 'PT-E560BT', 'PT-P700', 'PT-P710BT',
+                            'PT-P750W', 'PT-P900', 'PT-P900W', 'PT-P910BT', 'PT-P950NW', 'QL-500', 'QL-550']
     assert brother[-2:] == ['QL-1115NWB', 'VC-500W']
     # Shown without the maker, the group names it
-    assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Niimbot"] option', 'os => os.map(o => o.textContent)') == ['B1', 'D110_M']
+    assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Niimbot"] option', 'os => os.map(o => o.textContent)') == [
+        'B1', 'B1 Pro', 'B3S', 'B18', 'B21', 'B21 C2B', 'B21 L2B', 'B21 Pro', 'B21S', 'B21S C2B', 'D11', 'D11-H', 'D11S',
+        'D101', 'D110', 'D110_M', 'H1S', 'M2-H', 'N1']
     # An office printer, to try sheets of labels
     assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Other"] option', 'os => os.map(o => o.textContent)') == ['Office printer']
 
@@ -167,6 +170,26 @@ def test_a_twin_turbo_prints_on_the_roll_chosen(designer):
         designer.select_option(MODEL, 'DYMO/LabelWriter-4XL')
     designer.wait_for_function("() => labelEditor.S.printers[0].model === 'DYMO/LabelWriter-4XL'")
     assert designer.query_selector(choice) is None
+
+
+@pytest.mark.parametrize('model, tapes, cut, lever', [
+    ('PT-D610BT', ['pt6', 'pt9', 'pt12', 'pt18', 'pt24'], 'After each label', False),
+    ('PT-E310BT', ['pt6', 'pt9', 'pt12', 'pt18'], 'Cut by hand', True)])
+def test_the_demo_printer_offers_the_pt_d460bt_family_with_its_tapes(designer, model, tapes, cut, lever):
+    open_settings(designer)
+    with designer.expect_response('**/api/settings') as answer:
+        designer.select_option(MODEL, model)
+    assert answer.value.ok
+    designer.wait_for_function(f"() => labelEditor.S.printers[0].model === '{model}' && labelEditor.S.tape === 'pt6'")
+    offered = designer.eval_on_selector_all('[data-card="0"] select[data-k="label_size"] option', 'os => os.map(o => o.value)')
+    assert offered == [''] + tapes
+    card = designer.inner_text('[data-card="0"]')
+    # Cut by its automatic cutter or by hand, the hint about the lever only where the printer has one
+    assert f'Brother {model}' in card and cut in card and ('lever' in card) == lever
+    assert ('Cut by hand' in card, 'After the last' in card) == (lever, False)
+    assert 'This printer prints in one quality only.' in card
+    back_to_the_editor(designer)
+    assert designer.text_content('#slot .model') == f'Demo Brother {model}'
 
 
 def test_a_model_the_server_refuses_is_taken_back(designer):

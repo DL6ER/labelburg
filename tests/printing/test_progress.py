@@ -83,6 +83,25 @@ def test_stage_of_the_label(clock):
     assert progress.state(DEVICE) == {'labels': 2, 'label': 1, 'stage': 'Printing', 'percent': 40}
 
 
+def test_job_waiting_for_the_printer_tells_why(clock):
+    # E.g. the cover is open, the printer prints the label once it is closed
+    progress.start(DEVICE, [100, 100], (50, 1))
+    progress.counting(DEVICE)
+    progress.waiting(DEVICE, 'The cover is open')
+    assert progress.state(DEVICE) == {'labels': 2, 'label': 1, 'stage': 'The cover is open', 'waiting': True}
+    clock.now += 300
+    progress.printed(DEVICE, 1)
+    assert progress.state(DEVICE) == {'labels': 2, 'label': 2}
+    # Closed while the next label waits
+    progress.waiting(DEVICE, 'The cover is open')
+    progress.waiting(DEVICE, None)
+    assert progress.state(DEVICE) == {'labels': 2, 'label': 2}
+    progress.finish(DEVICE, True)
+    # The wait teaches nothing about the printer
+    progress.start(DEVICE, [100, 100], (50, 1))
+    assert progress.state(DEVICE)['seconds_left'] == 6
+
+
 def test_job_ends(clock):
     progress.start(DEVICE, [100], (50, 1))
     assert progress.running(DEVICE)
@@ -215,7 +234,7 @@ def test_label_length_at_the_resolution_of_the_printer(model, label_size, dots, 
     lines = round(100 / 25.4 * dpi)
     label = SimpleNamespace(label_type=LabelType.ENDLESS_LABEL, label_orientation=LabelOrientation.STANDARD,
                             label_content=LabelContent.IMAGE_BW, generate=lambda: Image.new('1', (dots, lines), 1))
-    queue = SimpleNamespace(model=model, label_size=label_size, cut='each', half_cut=True, chain=False)
+    queue = SimpleNamespace(model=model, device_specifier='/dev/usb/lp0', label_size=label_size, cut='each', half_cut=True, chain=False)
     job = raster.render(queue, [{'label': label, 'high_res': high_res, 'fast': True, 'cut': True}])
     assert drivers.for_model(model).label_lengths(job) == [pytest.approx(200 if high_res else 100, abs=0.1)]
 

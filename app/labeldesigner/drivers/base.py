@@ -5,13 +5,19 @@ for the QL and P-touch printers. Its __init__.py has a Driver as DRIVER, and
 drivers/__init__.py lists it. The label designer, the API and the printer
 detection use printers only through this interface."""
 
+import contextlib
+import math
 import re
+import time
 from dataclasses import dataclass
 
 from . import devices
 
 # Printers on USB, also shared over USB/IP, and through usblp
 _USB = re.compile(r'(usb|usbip|file)://|/dev/')
+# The last answer of each printer on Bluetooth and when it was asked, by
+# devices.lock_key(), see Driver.bluetooth_status()
+_last_answers: dict[str, tuple[float, dict]] = {}
 
 
 def network_status(device: str, model: str, red_support: bool = False) -> dict:
@@ -32,6 +38,9 @@ def network_status(device: str, model: str, red_support: bool = False) -> dict:
         'status_type': 'Network Printer',
         'tape_color': '',
         'text_color': '',
+        # The colors of the tape and its print as the label designer shows
+        # them, see brother/status.py
+        'colors': {},
         'red_support': red_support,
         'red_roll': None,
     }
@@ -84,6 +93,10 @@ class Driver:
     device_patterns: tuple = ()
     # Exceptions that mean that a printer did not answer
     errors: tuple = (OSError,)
+    # Whether its printers answer a job before they print any of it, e.g. a
+    # status request at its start: one whose kept connection dropped before
+    # an answer is sent again, see transports.Job
+    answers_first: bool = False
     # The messages it refuses a job with, as they are shown to the user
     refusals: tuple = ()
     # MAC address prefixes of its network printers, for those found in the
@@ -96,6 +109,15 @@ class Driver:
     # Whether each of its models is one for printers of many makers or for
     # several printers, whose name its status tells, see device_name()
     names_devices: bool = False
+    # (vendor, product) of its printers on USB that are reached through their
+    # serial interface, not a printer interface, see backends.UsbSerialPrinter;
+    # (vendor, None) for any of the vendor without a printer interface
+    usb_serial_ids: tuple = ()
+    # Its printers on Bluetooth by their names and services, with their models,
+    # and whether they are on Bluetooth LE or classic, see found_on_bluetooth()
+    bluetooth_names: dict = {}
+    bluetooth_services: dict = {}
+    bluetooth_kind: str = 'le'
 
     def model_of(self, device: str, device_id: str | None = None) -> str | None:
         """The model of a printer known by its address or device ID alone,
@@ -147,9 +169,10 @@ class Driver:
         longest print. None where labels are as long as their content."""
         return None
 
-    def length_problem(self, model: str, dots: int, high_res: bool) -> str:
+    def length_problem(self, model: str, dots: int, high_res: bool, device: str = '') -> str:
         """Why the model refuses a label of dots along the tape, made at 600
-        dpi with high_res, as too long, or an empty string."""
+        dpi with high_res, as too long, or an empty string. device: the
+        printer, whose media may allow less."""
         return ''
 
     def label_for(self, label_size: str, model: str) -> str:
@@ -161,7 +184,8 @@ class Driver:
         """What the label designer offers for the model: the qualities it
         shows (fast, quality, high for 600 dpi), whether the model prints at
         600 dpi, whether it has a cutter, else whether its labels are cut
-        off by hand with a lever, half cuts between labels and chain prints,
+        off by hand with a lever, whether it cuts after each label whatever it
+        is told (cuts_each), half cuts between labels and chain prints,
         whether it feeds tape before the first label, its colors, why it does
         not leave labels uncut, if it does not, whether labels leave it top
         first, the label designer then shows the printer below them, the
@@ -174,10 +198,23 @@ class Driver:
         without a cutter here, whether it cuts as it is set up itself, and
         whether it prints sheets of labels, an office printer."""
         return {'qualities': ['fast', 'quality'], 'high_res': False, 'cutter': True, 'manual_cutter': False,
-                'half_cut': False, 'chain': False, 'feed_waste': False, 'colors': self.colors(model),
+                'cuts_each': False, 'half_cut': False, 'chain': False, 'feed_waste': False, 'colors': self.colors(model),
                 'never_cut': '', 'leaves_turned': False, 'lead_mm': 0, 'vendor': self.vendor, 'calibration': False,
                 'sensing': False, 'two_rolls': False, 'shown_as': self.shown_as.get(model, ''), 'cut_on_printer': False,
                 'sheets': False}
+
+    def keeps_connection(self, device: str, model: str) -> bool:
+        """Whether the driver keeps its connection to the printer between
+        uses, as transports.kept_le() and kept_rfcomm() on Bluetooth. Its
+        setting save_energy closes it soon after each print and status query
+        instead, see devices.saves_energy() and bluetooth_status()."""
+        return False
+
+    def device_capabilities(self, device: str, model: str) -> dict:
+        """What the printer at device told of itself that differs from the
+        capabilities() of its model, e.g. that it has no cutter, empty where
+        it told nothing."""
+        return {}
 
     def calibration_kind(self, model: str, label_size: str) -> str:
         """The calibration label of the model for the label size: narrow,
@@ -211,8 +248,11 @@ class Driver:
 
     def followed(self, device: str, model: str) -> bool:
         """Whether the label designer may ask the printer every few seconds:
-        one on USB costs nothing, one on the network or on Bluetooth takes
-        the network or the radio."""
+        one on USB costs nothing, nor one on Bluetooth whose connection is
+        kept, see keeps_connection(), unless it saves energy. One on the
+        network takes the network, one on Bluetooth otherwise the radio."""
+        if (device or '').startswith('bt://'):
+            return self.keeps_connection(device, model) and not devices.saves_energy(device)
         return bool(_USB.match(device or ''))
 
     def resolution_problem(self, model: str, high_res: bool) -> str:
@@ -241,21 +281,71 @@ class Driver:
         serial = device.removeprefix('usb://').partition('/')[2] if device.startswith('usb://') else ''
         return devices.device_name(devices.known_device_id(device), self.vendor, serial)
 
-    def noted_status(self, device: str, query) -> dict:
+    def noted_status(self, device: str, query, fresh: bool = False) -> dict:
         """The status query() tells, noted whether the printer answered, see
         devices.note_answer(). One that did not answer is not looked for at
-        every status query."""
+        every status query, nor while classic Bluetooth is searched where it
+        did not answer before the label designer looked for printers. A fresh
+        one, see bluetooth_status(), asks one on Bluetooth again every
+        devices.ASK_AGAIN seconds unless it saves energy, at once where its
+        connection dropped. A connection it sets up gives way to any other use
+        of Bluetooth, see devices.giving_way(), also the first one after a look
+        for printers."""
         error = devices.unanswered_before(device)
-        if error:
+        if error is None and device.startswith('bt://') and devices.classic_search.is_set() \
+                and (before := devices.unanswered_when_looked(device)):
+            raise before.with_traceback(None)
+        follows = fresh and device.startswith('bt://') and not devices.saves_energy(device)
+        if error and not (follows and devices.ask_again_now(device)):
             # The traceback of the last time only, it grew at every query
             raise error.with_traceback(None)
+        started = time.monotonic()
         try:
-            state = query()
+            with devices.giving_way(device) if follows else contextlib.nullcontext():
+                state = query()
+        except devices.GaveWay:
+            if error is None:
+                raise
+            raise error.with_traceback(None) from None
         except self.errors as e:
-            devices.note_answer(device, e)
+            # Looked for meanwhile, it is looked for again
+            if started >= devices.looked:
+                devices.note_answer(device, e, follows)
             raise
         devices.note_answer(device)
         return state
+
+    def bluetooth_status(self, device: str, query, fresh: bool = False) -> dict:
+        """The status of a printer on bt://: its last answer from after the
+        label designer last looked for printers or a job, see ask_again(),
+        where that told no error, so that an error goes once it is fixed, else
+        what query() tells. A fresh query, from followed_status(), asks one
+        whose connection is kept, so that the connection closes once no label
+        designer follows it, but not one that saves energy, see
+        devices.saves_energy(). Other printers are always asked."""
+        asked, state = _last_answers.get(devices.lock_key(device), (-1.0, None))
+        told = not fresh or devices.saves_energy(device)
+        # Whatever its age while classic Bluetooth is searched, which paging it would end
+        if state and (told and not state.get('errors') and asked >= devices.looked or devices.classic_search.is_set()):
+            return dict(state)
+        state = query()
+        # One a job holds was not asked
+        if state.get('status_type') != devices.BUSY_STATUS_TYPE:
+            self.answered(device, state)
+        return state
+
+    def answered(self, device: str, state: dict):
+        """Keep the state a printer on bt:// told, e.g. while printing, as its
+        last answer, see bluetooth_status()."""
+        if device.startswith('bt://'):
+            _last_answers[devices.lock_key(device)] = (time.monotonic(), dict(state))
+
+    def ask_again(self, device: str):
+        """Ask the printer at the next status query, see bluetooth_status().
+        Its last answer stays for a search of classic Bluetooth."""
+        key = devices.lock_key(device)
+        if key in _last_answers:
+            _last_answers[key] = (-math.inf, _last_answers[key][1])
 
     def note_settings(self, device: str, settings: dict):
         """Take the settings of a printer as the server read them last, see
@@ -274,9 +364,20 @@ class Driver:
         return None
 
     def found_on_bluetooth(self, device: dict) -> tuple[str, str] | None:
-        """(address, model) of a printer of this driver on Bluetooth LE as
-        bluetooth.discover() found it, None for other devices."""
-        return None
+        """(address, model) of a printer of this driver on Bluetooth as
+        bluetooth.discover() found it, None for other devices. By default one
+        on the Bluetooth of bluetooth_kind, 'le' or 'classic', whose name a
+        regular expression of bluetooth_names matches, else that advertises
+        a 128-bit service UUID of bluetooth_services. Classic Bluetooth is
+        searched only once a driver names printers there, see
+        drivers.classic_bluetooth()."""
+        if not device.get('classic' if self.bluetooth_kind == 'classic' else 'le'):
+            return None
+        name = device.get('name', '')
+        model = next((model for pattern, model in self.bluetooth_names.items() if re.fullmatch(pattern, name)), None)
+        if model is None:
+            model = next((model for service, model in self.bluetooth_services.items() if service in device.get('services', [])), None)
+        return (f"bt://{device['address']}", model) if model else None
 
     def network_device(self, address: str) -> str:
         """The address of a printer found by its MAC address."""

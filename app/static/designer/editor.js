@@ -9,7 +9,7 @@ import {
     fieldType, blankChoices, startOf,
     valuesNow, choicesMissing, printJob, entryName, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
-    loadSaved, roomFrom, isSheet, withTotal, sheetNote, untold, isPaper, maxCopies, takesSheets, refreshPrinters, printAgain
+    loadSaved, roomFrom, isSheet, withTotal, sheetNote, untold, isPaper, maxCopies, takesSheets, refreshPrinters, printAgain, marginPreset, setMargins
 } from './core.js';
 import { paperLine, openSheet, sheetShown, chosenSheet, sheetHooks } from './sheet.js';
 import { mountField, renderField, markLine, focusLine, closePop } from './field.js';
@@ -71,8 +71,8 @@ function showLabel({ title, design, origin, values }) {
     setEdit({ title: title || 'New label', design: codeWithText(clone(design)), origin: origin || null, values: Object.assign({}, values || {}) });
     S.edit.kept = keptAs(S.edit);
     // Drawn at once where the editor is shown, e.g. under Templates; only
-    // another view, e.g. Settings, goes back to it by the address
-    if (document.body.dataset.view === 'settings') { location.hash = 'edit'; return; }
+    // another view, e.g. Settings or the scan station, goes back to it by the address
+    if (document.body.dataset.view !== 'edit') { location.hash = 'edit'; return; }
     if (location.hash !== '#edit') history.replaceState(null, '', '#edit');
     closePop();
     renderEditor();
@@ -583,7 +583,7 @@ const nextPreview = latest(async () => {
     const values = previewValues(E);
     let p;
     try {
-        p = await preview(shown, values, copies(), hooks.perCopy ? hooks.perCopy() : 0);
+        p = await preview(shown, values, copies(), hooks.perCopy ? hooks.perCopy() : 0, 0, true);
     } catch (e) {
         if (me < shownSeq) return;
         shownSeq = me;
@@ -612,6 +612,7 @@ const nextPreview = latest(async () => {
     if (colorsTold) { renderToolbar(); if (ui.adv) renderAdvanced(); }
     const el = $('#labelImg');
     el.src = p.url;
+    paintTape(p.tapeColors);
     $('#labelbox').classList.toggle('empty', empty);
     $('#labelbox').classList.remove('failed');
     if (!S.edit || upTo !== asked) $('#labelbox').classList.add('busy'); else $('#labelbox').classList.remove('busy');
@@ -636,6 +637,18 @@ const nextPreview = latest(async () => {
     updateActions();
     if (!empty && hooks.previewed) hooks.previewed(ui.last, shown);
 });
+
+// The tape around the label in the colors the server showed it in. Clear
+// tape lets the stage show through, the theme puts a backdrop behind print
+// that would vanish on it, e.g. white print on clear tape on a light stage.
+const lightInk = hex => { const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)); return .299 * r + .587 * g + .114 * b > 140; };
+function paintTape([tape, ink] = []) {
+    const lb = $('#labelbox');
+    if (tape) lb.style.setProperty('--tape', tape); else lb.style.removeProperty('--tape');
+    lb.classList.toggle('taped', !!tape);
+    lb.classList.toggle('clear', /^#[0-9a-f]{6}00$/i.test(tape || ''));
+    lb.classList.toggle('light-ink', !!ink && lightInk(ink));
+}
 
 // Where a page of several labels is cut into them and the gap between lanes,
 // over the page as the server tells it: shown, never printed
@@ -1097,12 +1110,7 @@ function lineMenu(btn, i) {
 //   Long lines Wrap     text_wrap 1, text_fit as it is
 //   Long lines Keep     text_wrap 0, text_fit none: the lines keep their
 //   size                size where they do not fit
-const MARGINS = { none: 0, tight: .5, normal: 1, roomy: 2 };
 const SIDES = ['top', 'bottom', 'left', 'right'];
-function marginPreset(d) {
-    const def = C.defaults;
-    return Object.keys(MARGINS).find(k => SIDES.every(s => +d['margin_' + s] === Math.round(def['margin_' + s] * MARGINS[k]))) || 'custom';
-}
 function setFrame(d, kind) {
     const base = baseDesign(d.label_size);
     if (kind === 'none') {
@@ -1168,7 +1176,7 @@ export function renderAdvanced() {
             <span class="k">Frame</span><span class="row wrap">${seg('frame', [['none', 'None'], ['square', 'Square'], ['rounded', 'Rounded']], frame)}${frame !== 'none' ? swatchHTML('data-fcolor', d.border_color, onTape(d), 'the frame') : ''}<button type="button" class="custom${frameMore ? ' on' : ''}" data-fcustom aria-expanded="${!!frameMore}">Custom</button></span>
             ${frameMore ? `<span class="k"></span><span class="mm4 frame4">${FRAME_KEYS.map(([k, n]) => `<label${k === 'border_roundness' && frame !== 'rounded' ? ' class="off" title="Only for rounded frames"' : ''}><small>${esc(n)}</small><input class="in num" type="number" min="${k === 'border_thickness' ? '0.1' : '0'}" max="${k === 'border_thickness' ? '5' : '20'}" step="${k === 'border_thickness' ? '0.1' : '0.5'}" data-fk="${esc(k)}" value="${esc(dotsToMm(d[k], dpi))}"${k === 'border_roundness' && frame !== 'rounded' ? ' disabled' : ''} aria-label="${esc(n)} of the frame in mm"></label>`).join('')}<small class="unit">mm</small></span>
             <span class="k"></span><small class="muted fnote">Sides, top and bottom: the distance from the edge of the label. The margins grow so that the text stays inside.</small>` : ''}
-            <span class="k">Margins</span><span class="row wrap">${seg('margins', [['none', 'None'], ['tight', 'Tight'], ['normal', 'Normal'], ['roomy', 'Roomy']], custom ? '' : preset)}<button type="button" class="custom${custom ? ' on' : ''}" data-custom>Custom</button></span>
+            <span class="k">Margins</span><span class="row wrap">${seg('margins', [['none', 'None'], ['tight', 'Tight'], ['normal', 'Normal'], ['large', 'Large']], custom ? '' : preset)}<button type="button" class="custom${custom ? ' on' : ''}" data-custom>Custom</button></span>
             ${custom ? `<span class="k"></span><span class="mm4">${SIDES.map(side => `<label><small>${esc(side[0].toUpperCase() + side.slice(1))}</small><input class="in num" type="number" min="0" max="20" step="0.5" data-margin="${esc(side)}" value="${esc(dotsToMm(d['margin_' + side], dpi))}"></label>`).join('')}<small class="unit">mm</small></span>` : ''}
             <span class="k${hasLength(d) ? '' : ' off'}">Length</span><span class="row">${hasLength(d)
                 ? `${seg('len', [['auto', 'Auto'], ['fixed', 'Fixed']], hasFixedLength(d) || ui.fixedLength ? 'fixed' : 'auto')}${hasFixedLength(d) || ui.fixedLength ? `<input class="in num" type="number" min="${esc(s.length[0])}" max="${esc(s.length[1])}" step="0.5" data-length value="${esc(d.label_length)}" placeholder="mm" aria-label="Length in mm"><small>mm</small>` : ''}`
@@ -1176,6 +1184,7 @@ export function renderAdvanced() {
             ${endless ? `<span class="k">Cable flag</span><span class="row"><button type="button" class="auto${flagOn(d) ? ' on' : ''}" data-flag aria-pressed="${flagOn(d)}">${flagOn(d) ? 'On' : 'Off'}</button>${flagOn(d) ? `<input class="in num" type="number" min="1" max="50" step="0.5" data-cable value="${esc(d.cable_diameter)}" placeholder="6.5" aria-label="Diameter of the cable in mm"><small>mm cable</small>` : ''}</span>
                 ${flagOn(d) ? '<span class="k"></span><small class="muted fnote" id="flagHint">Place the cable on the triangles, fold both ends together and press them firmly.</small>' : ''}` : ''}
             <span class="k">Cutting</span><span class="row cutrow">${noCutter(caps) ? `<small>${esc(noCutterWhy(caps))}</small>`
+                : caps.cuts_each ? '<small>After each label</small>'
                 : own ? `<select class="in" data-cut aria-label="Cutting of this label"><option value="">Like the printer: ${esc(cutShort(pc, printerCaps()).toLowerCase())}</option>${CUTS.map(([v, n]) => `<option value="${esc(v)}"${d.cut === v ? ' selected' : ''}${v === 'none' && neverWhy(caps) ? ' disabled' : ''}>${esc(n)}</option>`).join('')}</select>`
                 : `<small>Like the printer</small><button type="button" class="custom" data-cutchange>Change</button>`}</span>
             ${cutsHTML(d, caps)}
@@ -1224,7 +1233,7 @@ export function renderAdvanced() {
     if (fcolor) fcolor.onclick = () => openColors(fcolor, { color: d.border_color, d: onTape(d), what: 'the frame', pick: c => apply(x => { x.border_color = c; }), box });
     $$('[data-margins]', box).forEach(b => b.onclick = () => {
         ui.customMargins = false;
-        apply(x => SIDES.forEach(side => { x['margin_' + side] = String(Math.round(C.defaults['margin_' + side] * MARGINS[b.dataset.margins])); }));
+        apply(x => setMargins(x, b.dataset.margins));
     });
     $('[data-custom]', box).onclick = () => { ui.customMargins = !custom; renderAdvanced(); };
     $$('[data-margin]', box).forEach(inp => inp.addEventListener('input', () => {

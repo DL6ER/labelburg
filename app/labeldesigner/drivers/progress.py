@@ -32,8 +32,11 @@ class _Job:
         self.started = self.printed_at = time.monotonic()
         self.printed = 0
         self.counted = False
+        # Whether it ended when the printer was done, see held()
+        self.measured = True
         self.stage = None
         self.percent = None
+        self.waiting = False
         self.unit = 'label'
 
 
@@ -65,6 +68,7 @@ def printed(device: str, count: int):
         if job and count > job.printed:
             job.printed, job.printed_at = count, time.monotonic()
             job.stage = job.percent = None
+            job.waiting = False
 
 
 def stage(device: str, name: str, percent: int | None = None):
@@ -75,17 +79,40 @@ def stage(device: str, name: str, percent: int | None = None):
             job.stage, job.percent = name, percent
 
 
+def waiting(device: str, reason: str | None):
+    """The printer waits for reason to be fixed, e.g. the cover to be closed,
+    and prints the job then; None once it is fixed. How long the job takes
+    is no longer estimated."""
+    with _guard:
+        job = _jobs.get(devices.lock_key(device))
+        if job:
+            job.stage, job.percent, job.waiting, job.estimated = reason, None, reason is not None, False
+
+
 def finish(device: str, success: bool):
     """The job ended. One that printed all its labels tells how fast the
     printer prints in its mode."""
     key = devices.lock_key(device)
     with _guard:
         job = _jobs.pop(key, None)
-        if not (job and success and job.estimated and job.raw > 0):
+        if not (job and success and job.estimated and job.raw > 0 and job.measured):
             return
         factor = min(max((time.monotonic() - job.started) / job.raw, 1 / SLOWEST), SLOWEST)
         before = _factors.get((key, job.mode))
         _factors[(key, job.mode)] = factor if before is None else (before + factor) / 2
+
+
+def held(device: str):
+    """Wait as long as the job is estimated to print, for a printer that
+    does not tell when it printed it. Such a job tells nothing of how fast
+    the printer prints."""
+    with _guard:
+        job = _jobs.get(devices.lock_key(device))
+        if not job:
+            return
+        job.measured = False
+        left = _seconds_left(job) if job.estimated else 0.0
+    time.sleep(max(left, 0.0))
 
 
 def running(device: str) -> bool:
@@ -113,6 +140,8 @@ def state(device: str) -> dict | None:
             result['stage'] = job.stage
             if job.percent is not None:
                 result['percent'] = job.percent
+        if job.waiting:
+            result['waiting'] = True
         if job.estimated:
             result['seconds_left'] = round(_seconds_left(job))
         if job.unit != 'label':

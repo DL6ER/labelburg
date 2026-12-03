@@ -3,6 +3,7 @@ the saved labels and to print. The tools call the API of the app, so that
 they share its checks and its messages. It needs the mcp package, see
 requirements-mcp.txt and docs/mcp.md."""
 import base64
+import hmac
 import json
 import logging
 import os
@@ -142,7 +143,10 @@ def label_size_for(model: str | None, label_size: str) -> str:
     if (sheet := catalog.named(label_size)) in takes:
         return sheet
     plain = re.sub(r'\s|mm', '', str(label_size).lower()).replace('×', 'x')
-    found = [size for size in takes if size == plain or (size.endswith(plain) and size[:-len(plain)].isalpha())]
+    # Of any model, e.g. zpl100x30, then the same paper of this one, zpl300-100x30
+    named = {tape.same_paper(label.identifier, model) for label in LABELS
+             if label.identifier == plain or (label.identifier.endswith(plain) and label.identifier[:-len(plain)].isalpha())}
+    found = [size for size in takes if size in named]
     if len(found) != 1 and model is None:
         raise ToolError(f'Label size {label_size} is one of {", ".join(found)}, give the printer' if found
                         else f'No label size {label_size}, give the printer to find out its sizes')
@@ -636,10 +640,23 @@ class Endpoint:
             return self.wsgi_app(environ, start_response)
         if environ['PATH_INFO'] == PREVIEW:
             return self._preview(environ, start_response)
+        if not self._authorized(environ):
+            return Response('A valid bearer token is required', 401, {'WWW-Authenticate': 'Bearer'})(environ, start_response)
         with self._lock:
             if self._mcp is None:
                 self._mcp = self._start()
         return self._mcp(environ, start_response)
+
+    def _authorized(self, environ) -> bool:
+        """Whether a request may use the tools: always without MCP_TOKEN,
+        else with it as its bearer token. The previews need none, their
+        address holds what they show and the chat of an assistant loads
+        them as images."""
+        token = self.app.config.get('MCP_TOKEN')
+        if not token:
+            return True
+        given = environ.get('HTTP_AUTHORIZATION', '')
+        return hmac.compare_digest(given.encode('utf-8', 'surrogateescape'), f'Bearer {token}'.encode('utf-8'))
 
     def _preview(self, environ, start_response):
         from urllib.parse import parse_qs

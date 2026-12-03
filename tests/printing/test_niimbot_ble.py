@@ -2,15 +2,18 @@
 Niimbot's packets written to one characteristic and answered as its
 notifications, against a fake B1 in place of the kernel's socket."""
 import errno
+import logging
+import os
 import socket
 import struct
 import time
 
 import pytest
 
-from app.labeldesigner.drivers import devices, niimbot
+from app.labeldesigner import bluetooth, printer
+from app.labeldesigner.drivers import devices, niimbot, transports
 from app.labeldesigner.drivers.niimbot import protocol
-from tests.helpers import make_client, outcome
+from tests.helpers import closed, closing_soon, connecting_meanwhile, make_client, outcome
 from tests.printing.test_niimbot import B1_CLOSED, B1_REPLIES, REPLIES, TEXT, FakePrinter
 
 MAC = '00:00:5E:00:53:01'
@@ -23,6 +26,13 @@ NIIMBOT = bytes.fromhex('bef8d6c99c214c9eb632bd58c1009f9f')[::-1]
 
 def uuid16(value):
     return struct.pack('<H', value)
+
+
+# Always ready to be written
+TOLD = open(os.devnull, 'wb')
+# Hung up, as the socket of a connection the kernel tells dropped
+HUNG_UP, _ = os.pipe()
+os.close(_)
 
 
 class LePrinter:
@@ -38,7 +48,11 @@ class LePrinter:
                              (0x000d, 0x12, 0x000e, bytes(range(16))),
                              (value - 1, 0x1e, value, NIIMBOT)]
         self.made, self.addresses, self.sent = [], [], []
-        self.fail, self.closed, self.dropped, self.tries = None, 0, False, 0
+        # dropped: sends fail, nothing comes; hung_up: the kernel tells so;
+        # rebooted: what is sent goes nowhere until a read finds the link
+        # timed out, see test_niimbot.Rebooted
+        self.fail, self.closed, self.dropped, self.hung_up, self.tries = None, 0, False, False, 0
+        self.rebooted = False
 
     def __call__(self, family, kind, proto):
         # In place of socket.socket
@@ -55,11 +69,33 @@ class LePrinter:
         if self.fail:
             raise OSError(self.fail, 'Host is down')
         self.addresses.append(address)
-        self.dropped = False
+        self.dropped = self.hung_up = self.rebooted = False
         self.incoming = [bytes([0x02]) + struct.pack('<H', self.mtu)]
         self.notifying, self.stream = False, b''
 
+    def connect_ex(self, address):
+        # As a printer asked again is connected, see transports.connect()
+        try:
+            self.connect(address)
+            self.told = 0
+        except OSError as e:
+            self.told = e.errno or errno.ETIMEDOUT
+        return errno.EINPROGRESS
+
+    def getsockopt(self, level, option):
+        return self.told
+
+    def fileno(self):
+        # Told at once
+        return HUNG_UP if self.hung_up else TOLD.fileno()
+
     def settimeout(self, timeout):
+        pass
+
+    def gettimeout(self):
+        return transports.CONNECT_WAIT
+
+    def setblocking(self, flag):
         pass
 
     def close(self):
@@ -68,6 +104,8 @@ class LePrinter:
     def send(self, pdu):
         if self.dropped:
             raise OSError(errno.ENOTCONN, 'Transport endpoint is not connected')
+        if self.rebooted:
+            return len(pdu)
         assert len(pdu) <= self.mtu
         self.sent.append(pdu)
         op = pdu[0]
@@ -110,6 +148,9 @@ class LePrinter:
         return len(pdu)
 
     def recv(self, size):
+        if self.rebooted:
+            self.dropped = True
+            raise TimeoutError(errno.ETIMEDOUT, 'Connection timed out')
         if self.dropped:
             return b''
         if not self.incoming:
@@ -119,12 +160,14 @@ class LePrinter:
 
 @pytest.fixture(autouse=True)
 def answered(monkeypatch):
-    monkeypatch.setattr(protocol, '_kept', {})
+    monkeypatch.setattr(transports, '_kept', {})
     monkeypatch.setattr(devices, '_unanswered', {})
     monkeypatch.setattr(devices, 'status_cache', {})
-    monkeypatch.setattr(niimbot, '_asked', {})
     monkeypatch.setattr(niimbot, '_no_serial', set())
     monkeypatch.setattr(niimbot, '_owed', {})
+    monkeypatch.setattr(niimbot, '_told_models', {})
+    monkeypatch.setattr(niimbot, '_told_ids', {})
+    monkeypatch.setattr(niimbot, '_to_ask', set())
     monkeypatch.setattr(devices, 'looked', 0.0)
     monkeypatch.setattr(protocol, 'PAGE_POLL', 0.01)
 
@@ -138,7 +181,8 @@ def le(monkeypatch):
 
 @pytest.fixture
 def b1(tmp_path, monkeypatch):
-    client = make_client(tmp_path)
+    # Its settings are kept in a folder of its own
+    client = make_client(tmp_path, empty_repo=True)
     client.application.config['PRINTER_PRINTER'] = DEVICE
     client.application.config['PRINTER_MODEL'] = 'Niimbot/B1'
     for command, reply in B1_REPLIES.items():
@@ -153,6 +197,25 @@ def test_b1_on_bluetooth_answers_over_bluetooth_le(b1, le):
     assert le.addresses == [(MAC, 0, 4, socket.BDADDR_LE_PUBLIC)]
     # Asked without a beep, the label designer follows it closely
     assert printer_['follow'] is True
+
+
+@pytest.mark.parametrize('heard_by, adapter', [({}, socket.BDADDR_ANY), ({MAC: '00:00:5E:00:53:F0'}, '00:00:5E:00:53:F0')])
+def test_b1_is_reached_through_the_adapter_that_heard_it(b1, le, monkeypatch, heard_by, adapter):
+    # Any adapter where no search heard it, e.g. set up by its address
+    monkeypatch.setattr(bluetooth, 'heard_by', heard_by)
+    b1.get(STATUS)
+    assert le.bound == (adapter, 0, 4, socket.BDADDR_LE_PUBLIC)
+
+
+def test_b1_on_bluetooth_le_tells_it_needs_python_3_14(b1, le, monkeypatch):
+    # Before Python 3.14 an L2CAP address has no address type
+    monkeypatch.delattr(protocol.socket, 'BDADDR_LE_PUBLIC')
+    needs = 'Printers on Bluetooth LE need Python 3.14 or newer'
+    assert b1.get(STATUS).get_json()['printers'][0]['errors'] == [needs]
+    response = b1.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT})
+    assert outcome(b1, response) == ('failed', f'Could not send the label to the printer: {needs}')
+    assert le.made == []
 
 
 def test_the_printers_mtu_request_is_answered(b1, le):
@@ -196,7 +259,7 @@ def test_b1_on_bluetooth_keeps_its_connection_for_the_designer_following_it(b1, 
 def test_status_of_all_printers_tells_the_last_state_of_a_b1_on_bluetooth(b1, le, monkeypatch):
     # A label designer left open in the background asks every 20 s; that
     # keeps the B1 neither connected nor beeping
-    monkeypatch.setattr(protocol, 'KEEP_LE', 0.05)
+    monkeypatch.setattr(transports, 'KEEP_UNUSED', 0.05)
     b1.get(STATUS)
     deadline = time.monotonic() + 2
     while not le.closed and time.monotonic() < deadline:
@@ -207,13 +270,14 @@ def test_status_of_all_printers_tells_the_last_state_of_a_b1_on_bluetooth(b1, le
 
 def test_kept_connection_is_closed_unused(b1, le, monkeypatch):
     # Then the phone app can connect to the printer
-    monkeypatch.setattr(protocol, 'KEEP_LE', 0.05)
+    monkeypatch.setattr(transports, 'KEEP_UNUSED', 0.05)
     b1.get(STATUS)
     deadline = time.monotonic() + 2
     while not le.closed and time.monotonic() < deadline:
         time.sleep(0.01)
     assert le.closed == 1
     # The label designer following it connects again
+    monkeypatch.setattr(transports, 'REOPEN_WAIT', 0)
     b1.get(STATUS + '?printer=' + DEVICE)
     assert len(le.addresses) == 2
 
@@ -225,6 +289,94 @@ def test_dropped_connection_is_opened_again(b1, le):
     b1.get(STATUS + '?look=1')
     printer_ = b1.get(STATUS + '?look=1').get_json()['printers'][0]
     assert printer_['errors'] == [] and len(le.addresses) == 2
+
+
+def test_dropped_connection_the_kernel_tells_so_of_is_opened_again_at_once(b1, le):
+    followed = STATUS + '?printer=' + DEVICE
+    b1.get(followed)
+    le.dropped = le.hung_up = True
+    assert b1.get(followed).get_json()['printers'][0]['errors'] == [] and len(le.addresses) == 2
+
+
+def test_label_on_a_connection_that_dropped_unnoticed_is_printed(b1, le):
+    # A B1 switched off and on again meanwhile; its first send finds it so,
+    # nothing went out yet
+    b1.get(STATUS + '?printer=' + DEVICE)
+    le.dropped = True
+    response = b1.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT})
+    assert outcome(b1, response) == ('printed', '') and len(le.addresses) == 2
+
+
+def test_label_on_a_connection_that_timed_out_unnoticed_is_printed_once(b1, le):
+    # Switched off and on again, the kernel tells so only once the job was
+    # sent: nothing of it reached the printer, which had not answered
+    b1.get(STATUS + '?printer=' + DEVICE)
+    le.rebooted = True
+    response = b1.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT})
+    assert outcome(b1, response) == ('printed', '') and len(le.addresses) == 2
+    assert le.printer.commands.count(0xe3) == 1
+
+
+@pytest.mark.parametrize('op', ['recv', 'send'])
+@pytest.mark.parametrize('error, broken', [
+    (TimeoutError(errno.ETIMEDOUT, 'Connection timed out'), True), (socket.timeout('timed out'), False)])
+def test_kept_connection_the_kernel_timed_out_is_broken(b1, le, monkeypatch, op, error, broken):
+    # The link supervision timed out, unlike a socket that waited in vain
+    b1.get(STATUS + '?printer=' + DEVICE)
+
+    def fail(data):
+        raise error
+    monkeypatch.setattr(le, op, fail)
+    with protocol.connect(DEVICE, le=True) as c:
+        with pytest.raises(TimeoutError):
+            if op == 'recv':
+                c.s.recv(64)
+            else:
+                c.send(protocol.packet(0xdc, b'\x01'))
+        assert c.s.broken == broken
+
+
+@pytest.mark.parametrize('answered', [False, True])
+def test_job_tells_a_kept_connection_that_dropped_before_the_printer_answered(b1, le, answered):
+    b1.get(STATUS + '?printer=' + DEVICE)
+    with transports.sending() as job, protocol.connect(DEVICE, le=True) as c:
+        # The first send went out, its answer read or not
+        if answered:
+            protocol.heartbeat(c)
+        else:
+            c.send(protocol.packet(0xdc, b'\x01'))
+        le.dropped = True
+        with pytest.raises(OSError):
+            c.send(protocol.packet(0xdc, b'\x01'))
+    assert job.dropped() != answered
+
+
+def test_job_on_a_connection_that_dropped_unnoticed_is_written_once_whole(monkeypatch):
+    peer = LePrinter(FakePrinter(), mtu=23)
+    monkeypatch.setattr(protocol.socket, 'socket', peer)
+
+    def kept():
+        return transports.kept_le(DEVICE, NIIMBOT, error=protocol.NiimbotError, no_answer=protocol.NoAnswer)
+    transports.release(DEVICE, kept())
+    peer.dropped = True
+    job = protocol.packet(0xdc, b'\x01') * 6
+    sent = len(peer.sent)
+    with transports.sending():
+        kept().sendall(job)
+    written = [pdu[3:] for pdu in peer.sent[sent:] if pdu[0] == 0x52]
+    assert b''.join(written) == job and len(written) > 1 and len(peer.addresses) == 2
+
+
+def test_a_status_error_without_plain_words_is_logged_as_a_warning(b1, le, caplog):
+    # The label designer names the log for it, which keeps only warnings
+    le.fail = errno.EPROTO
+    with caplog.at_level(logging.WARNING, logger=devices.logger.name):
+        errors = b1.get(STATUS + '?printer=' + DEVICE).get_json()['printers'][0]['errors']
+    assert errors == ['The printer does not answer the status query, the log of the server names the reason']
+    logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith('Status query')]
+    assert len(logged) == 1 and logged[0].startswith(f'Status query of {DEVICE} failed: [Errno {errno.EPROTO}]')
 
 
 def test_d110_m_stays_on_classic_bluetooth(tmp_path, le):
@@ -248,13 +400,63 @@ def test_b1_on_bluetooth_switched_off_is_told_as_a_d110_m(tmp_path, le):
     assert said['Niimbot/B1'] == said['Niimbot/D110_M'] != []
 
 
+def test_a_b1_that_saves_energy_is_connected_only_while_it_is_asked(b1, le, monkeypatch):
+    closing_soon(monkeypatch)
+    answer = b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
+    assert answer.get_json()['settings']['save_energy'] == '1'
+    printer_ = b1.get(STATUS).get_json()['printers'][0]
+    # Closed soon after it was asked, not followed every 2 s: each
+    # connection beeps
+    assert closed(le, 1) and len(le.addresses) == 1
+    assert (printer_['can_save_energy'], printer_['follow']) == (True, False)
+    response = b1.post('/labeldesigner/api/print', data={'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT})
+    assert outcome(b1, response) == ('printed', '')
+    assert closed(le, 2) and len(le.addresses) == 2 and transports._kept == {}
+
+
+def test_a_b1_kept_unused_is_let_go_soon_once_it_saves_energy(b1, le, monkeypatch):
+    # Switched on while its connection is kept for KEEP_UNUSED, the printer
+    # not asked again
+    closing_soon(monkeypatch)
+    b1.get(STATUS)
+    assert (len(le.addresses), le.closed) == (1, 0)
+    b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
+    assert closed(le, 1) and len(le.addresses) == 1 and transports._kept == {}
+
+
+def test_a_b1_that_saves_energy_no_more_keeps_its_connection_again(b1, le, monkeypatch):
+    closing_soon(monkeypatch)
+    b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
+    b1.get(STATUS)
+    assert closed(le, 1)
+    b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '0'})
+    printer_ = b1.get(STATUS + '?printer=' + DEVICE).get_json()['printers'][0]
+    assert printer_['follow'] is True
+    b1.get(STATUS + '?printer=' + DEVICE)
+    assert (len(le.addresses), le.closed) == (2, 1)
+
+
+def test_a_b1_that_saves_energy_tells_its_last_state_between_prints(b1, le, monkeypatch):
+    # As one on classic Bluetooth: asked again when the label designer
+    # looks for printers
+    closing_soon(monkeypatch)
+    b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
+    b1.get(STATUS)
+    b1.get(STATUS)
+    b1.get(STATUS + '?printer=' + DEVICE)
+    assert closed(le, 1) and len(le.addresses) == 1
+    b1.get(STATUS + '?look=1')
+    assert len(le.addresses) == 2
+
+
 @pytest.mark.parametrize('model, device, follow', [
-    ('Niimbot/B1', DEVICE, True), ('Niimbot/D110_M', DEVICE, False), ('Niimbot/B1', 'usbip://192.0.2.7/1-4.1.3', True),
+    ('Niimbot/B1', DEVICE, True), ('Niimbot/D110_M', DEVICE, True), ('Niimbot/B1', 'usbip://192.0.2.7/1-4.1.3', True),
     ('QL-800', 'file:///dev/usb/lp0', True), ('QL-800', 'usb://0x04f9:0x209b', True), ('QL-800', '/dev/usb/lp1', True),
-    ('QL-800', 'tcp://192.0.2.9', False), ('PUQU/Q00', 'bt://00:00:5E:00:53:02/2', False), ('QL-800', 'simulation', False)])
+    ('QL-800', 'tcp://192.0.2.9', False), ('QL-800', DEVICE, False), ('PUQU/Q00', 'bt://00:00:5E:00:53:02/2', True),
+    ('QL-800', 'simulation', False)])
 def test_printers_that_are_asked_without_cost_are_followed(model, device, follow):
     # A status query of one on Bluetooth that beeps or on the network costs,
-    # one on USB or kept on Bluetooth LE does not
+    # one on USB or kept on Bluetooth does not
     from app.labeldesigner import drivers
     assert drivers.for_model(model).followed(device, model) is follow
 
@@ -288,3 +490,48 @@ def test_b1_out_of_reach_on_bluetooth_le_is_left_alone_until_looked_for(b1, le):
     assert le.tries == 1 and errors == [devices.unanswered_reason(OSError(errno.EHOSTDOWN, 'Host is down'))]
     b1.get(STATUS + '?look=1')
     assert le.tries == 2
+
+
+def test_b1_on_bluetooth_le_switched_on_again_is_found_by_the_label_designer_following_it(b1, le, monkeypatch):
+    le.fail = errno.EHOSTDOWN
+    followed = STATUS + '?printer=' + DEVICE
+    unreached = [devices.unanswered_reason(OSError(errno.EHOSTDOWN, 'Host is down'))]
+    assert b1.get(followed).get_json()['printers'][0]['errors'] == unreached
+    le.fail = None
+    for _ in range(2):
+        assert b1.get(followed).get_json()['printers'][0]['errors'] == unreached
+    assert le.tries == 1
+    # Asked again a while later
+    monkeypatch.setattr(devices, 'ASK_AGAIN', 0)
+    assert b1.get(followed).get_json()['printers'][0]['errors'] == [] and le.tries == 2
+    assert b1.get(STATUS).get_json()['printers'][0]['errors'] == []
+
+
+def test_b1_on_bluetooth_le_whose_connection_dropped_is_connected_again_giving_way(b1, le):
+    followed = STATUS + '?printer=' + DEVICE
+    b1.get(followed)
+    le.dropped = True
+    dropped = b1.get(followed).get_json()['printers'][0]['errors']
+    assert dropped == ['The printer cannot be reached']
+    with connecting_meanwhile():
+        assert b1.get(followed).get_json()['printers'][0]['errors'] == dropped and le.tries == 1
+
+
+def test_b1_on_bluetooth_le_asked_first_after_a_look_for_printers_gives_way(b1, le):
+    le.fail = errno.EHOSTDOWN
+    followed = STATUS + '?printer=' + DEVICE
+    b1.get(followed)
+    le.fail = None
+    devices.look_again()
+    with connecting_meanwhile():
+        told = b1.get(followed).get_json()['printers'][0]
+    assert (told['status_type'], told['errors'], le.tries) == (printer.ASKING, [], 1)
+    assert b1.get(followed).get_json()['printers'][0]['errors'] == [] and le.tries == 2
+
+
+@pytest.mark.parametrize('model, device, offered', [
+    ('Niimbot/B1', DEVICE, True), ('Niimbot/B1', '/dev/usb/lp0', False), ('Niimbot/D110_M', DEVICE, True),
+    ('QL-800', 'tcp://192.0.2.9', False), ('QL-800', DEVICE, False), ('PUQU/Q00', 'bt://00:00:5E:00:53:02/2', True)])
+def test_only_printers_whose_connection_is_kept_save_energy(model, device, offered):
+    from app.labeldesigner import drivers
+    assert drivers.for_model(model).keeps_connection(device, model) is offered

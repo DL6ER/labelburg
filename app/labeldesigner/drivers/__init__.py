@@ -9,13 +9,14 @@ from .puqu import DRIVER as PUQU
 from .niimbot import DRIVER as NIIMBOT
 from .escpos import DRIVER as ESCPOS
 from .tspl import DRIVER as TSPL
+from .nelko import DRIVER as NELKO
 from .zpl import DRIVER as ZPL
 from .dymo import DRIVER as DYMO
 from .ipp import DRIVER as IPP
 
 # In the order the label designer lists their models and label sizes, and
 # asks them which printer a device ID names: one naming TSPL and ZPL is TSPL
-DRIVERS: tuple[Driver, ...] = (BROTHER, VC500W, PUQU, NIIMBOT, ESCPOS, TSPL, ZPL, DYMO, IPP)
+DRIVERS: tuple[Driver, ...] = (BROTHER, VC500W, PUQU, NIIMBOT, NELKO, ESCPOS, TSPL, ZPL, DYMO, IPP)
 
 MODELS = tuple(model for driver in DRIVERS for model in driver.models)
 LABELS = tuple(label for driver in DRIVERS for label in driver.labels)
@@ -64,6 +65,12 @@ def note_settings(device: str, settings: dict):
     yet, see Driver.note_settings()."""
     for driver in DRIVERS:
         driver.note_settings(device, settings)
+
+
+def classic_bluetooth() -> bool:
+    """Whether a driver names printers on classic Bluetooth, see
+    Driver.bluetooth_kind: only then is it searched."""
+    return any(driver.bluetooth_kind == 'classic' and driver.bluetooth_names for driver in DRIVERS)
 
 
 def told_model(device_id: str) -> str | None:

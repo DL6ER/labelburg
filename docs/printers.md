@@ -1,0 +1,33 @@
+# Printers
+
+Every printer Labelburg prints on, with its labels and how it connects. How to set one up by its address: [Printer addresses](setup.md#printer-addresses).
+
+| Vendor | Printers | Labels |
+|---|---|---|
+| Brother | PT-E550W\*, PT-P700, PT-P710BT (USB, Bluetooth), PT-P750W | TZe tapes 6 to 24 mm wide: laminated, non-laminated and fabric (iron-on) tapes, and heat-shrink tubes in compatible cassettes |
+| Brother | PT-P900, PT-P900W, PT-P910BT (USB, Bluetooth), PT-P950NW | TZe tapes 18 and 36 mm wide |
+| Brother | PT-D410, PT-D460BT (USB, Bluetooth), PT-D610BT (USB, Bluetooth), PT-E310BT (USB, Bluetooth), PT-E560BT (USB, Bluetooth) | TZe tapes 6 to 18 mm wide, cut by hand, on the PT-D610BT and PT-E560BT up to 24 mm wide and cut after each label |
+| Brother | QL-500, QL-550, QL-560\*, QL-570, QL-580N, QL-600, QL-650TD, QL-700\*, QL-710W, QL-720NW | up to 62 mm wide |
+| Brother | QL-800, QL-810W\*, QL-820NWB | up to 62 mm wide, also black/red |
+| Brother | QL-1050, QL-1060N, QL-1100\*, QL-1110NWB, QL-1115NWB | up to 103 mm wide, e.g. 4 x 6 in shipping labels |
+| Brother | VC-500W\* | 9 to 50 mm wide ZINK tape in full color, about 40 s per label |
+| DYMO | LabelWriter 450, 450 Turbo, 450 Twin Turbo, 450 Duo label side, 4XL, SE450 (USB) | DYMO die-cut thermal labels, e.g. 28 x 89 mm address and 54 x 101 mm shipping labels, also 4 x 6 in on the 4XL, torn off |
+| Epson | ESC/POS receipt printers (USB, network or Bluetooth), e.g., the TM-T20II\* and TM-T20III\*, also the TM-P20, TM-P20II, TM-P60II, TM-P80, TM-P80II, TM-m10, TM-m30, TM-m30II, TM-m30III and TM-m50 on Bluetooth, and those of other makers that report ESC/POS, shown with the name they report, but not the dot-matrix TM-U models | 80 and 58 mm receipt paper, cut, or torn off on printers without a cutter such as the TM-P20, with as much blank paper before each receipt as the cutter is away from the head |
+| Nelko | P21\* (Bluetooth) | 14 x 40 mm die-cut thermal labels, the size read from the roll, torn off |
+| Niimbot | D110_M\*, D101, D11, D11-H, D11S, D110, H1S, N1 (Bluetooth), B18 (Bluetooth, newer ones only) | 12 to 15 mm wide die-cut labels, torn off, on the D110_M printed on 12 x 40 mm only |
+| Niimbot | B1\* (USB, Bluetooth), B1 Pro, B21, B21 C2B, B21 L2B, B21 Pro, B21S, B21S C2B, M2-H (Bluetooth), B3S (Bluetooth, newer ones only) | 40 and 50 mm wide die-cut labels, torn off, on the B1 also rolls of several small labels to a page |
+| PUQU | Q00\*, Q1 and AQ20 (Bluetooth LE), the Q00 also sold as the [Reekon P1 Tagger](https://reekon.tools/products/p1-tagger-construction-printer) (P1L\*) | 50 x 30, 50 x 80, 40 x 30 and 40 x 50 mm die-cut thermal labels, torn off |
+| TSC | TSPL printers (USB, network or Bluetooth): TSC printers and shipping label printers like the Rollo X1038, Marklife X4, Phomemo PM-241-BT and VEVOR Y428BT | common metric and inch die-cut labels up to 104 mm wide, e.g. 4 x 6 in or A6, also with black marks on the back or on a continuous roll, torn off |
+| Zebra | ZPL printers (USB or network), e.g., the GK420t\*, also the Datamax E-4204B\*, the 4BARCODE 4B-2054A (Arkscan 2054A) and the HP KE103, but not high-resolution models | common metric and inch die-cut labels up to 104 mm wide, e.g. 4 x 6 in or A6, torn off |
+| Other printer | Label printers set up in CUPS, driven by LPrint or offered over AirPrint (over IPP, on the network or on this computer) | common die-cut labels, e.g. 4 x 6 in or DYMO address labels, the loaded ones known where the printer tells them, cut or torn off as set on the printer |
+| Office printer | Any office printer (network over IPP, or a queue of CUPS) | A4 sheets of labels, e.g. Avery L7160 or Herma 4226, then US Letter ones, e.g. Avery 5160, and plain paper with thin lines to cut along |
+
+\* Tried on a real printer.
+
+**Not sure which printer to buy?** Try it first: the demo printer can be any printer in this list. Choose its model and roll in the Settings, design your labels and see how they fit on that printer's labels before you buy it. It needs no printer at all.
+
+Labelburg finds printers plugged in with USB by itself, most network printers too. Printers the search does not find can be added in the Settings of the label designer. It sees which labels are loaded and offers only the sizes that fit, on the QL-800 series it knows whether the roll is black and red, and on P-touch printers the preview shows the colors of the tape, e.g., white on black. A USB printer can also stand somewhere else, plugged into a small board on your network, see [USB printer on another device](usbip.md).
+
+Office printers print on sheets of labels, A4 ones like Avery L7160 or Herma 4226 and US Letter ones like Avery 5160, or on plain paper with thin lines to cut along. Add one in the Settings as "Office printer" and choose the number on the pack of your sheets. A print can start at any label of a sheet, and Labelburg remembers where the last one ended.
+
+The PT-D410, PT-D460BT, PT-D610BT, PT-E310BT and PT-E560BT, for which Brother publishes no command reference, get the jobs [ptouch-print](https://github.com/probonopd/ptouch-print) sends them. They are known on USB by their product IDs `0x20df`, `0x20e0`, `0x20e1`, `0x2201` and `0x2203`, take labels of at most 300 mm (PT-D) or 999 mm (PT-E) and are not told to cut: the automatic cutter of the PT-D610BT and PT-E560BT cuts after each label, the others are cut by hand.

@@ -1,0 +1,33 @@
+# Features
+
+What the label designer does, in detail.
+
+- **Text:** font, size, alignment, line and letter spacing for each line, capitals, inverted text, checkboxes for to-do lists, red text on black/red labels and any color on the VC-500W. Long lines wrap, and the text can shrink to fit the label or grow as large as fits, at the top, in the middle or at the bottom of die-cut labels. Emoji and symbols, e.g., check marks, stars and arrows, can be typed right into the text.
+- **Codes:** QR, DataMatrix, Micro QR, Aztec and PDF417 codes, a long, flat QR code for narrow tape, and barcodes like EAN, UPC, Code 128, Code 39, ITF, GS1-128 and ISBN, alone or with text. Labelburg tells you when a code may be too small to scan.
+- **Pictures:** photos, drawings and PDFs, dropped, chosen or pasted, several at once, alone or with text and a code. Labelburg fits, crops and turns them and makes them black and white (or black and red) for the printer, and on the VC-500W it can make faint drawings stronger.
+- **Filled in when printing:** blanks Labelburg asks for when you print, e.g., a name or a choice from a list, numbers that count up from label to label, e.g., "Box 1 of 6", and today's date or a date some days ahead, e.g., "best before", with months and weekdays [in your language](languages.md).
+- **Icons:** 7400 icons, e.g., a light bulb, and symbols of screws, nuts, washers and electronic parts for workshop bins, next to the text, found by name.
+- **Labels:** save your labels, group them by tags and print them again, pass them on as files, or start from one of about 740 ready-made labels in English and German, e.g., addresses, safety signs, hazard labels, name badges, price tags and pictures for kids.
+- **Printing:** copies, cut after every label, only after the last one or not at all, half cuts and chain printing on P-touch printers, labels of a fixed length, borders, round labels, flags that fold around a cable, mirrored for clear tape behind glass, which end of a label comes out first, a sharper slow mode and a faster one. While a job prints, Labelburg shows how long it still takes. Labels sent while the printer is busy wait in a queue shown at the print message, also when Labelburg restarts, and waiting ones can be removed. Every label printed, from any browser or program, can be printed again from the list of printed labels. A last label left in the printer, e.g., after printing without a cut, comes out with "Feed and cut" at the printer in the Settings. Labels that come out off to one side on a Niimbot B1 are lined up with a calibration label: choose "Calibrate printer" at the printer in the Settings. Labelburg stays connected to a printer on Bluetooth while a label designer is open in front, and finds it again by itself once it is switched back on. A printer set to save energy, at the printer in the Settings, is connected only to print or to look for printers.
+- **Easy to use:** a preview that shows the label as it will come out, templates that show the text you type in them, search, undo and dark mode. It works on phones and can be installed like an app, which on Android also takes pictures, PDFs and links from the share menu.
+- **Several printers:** use several printers at once, each with a name of your choice and the same settings in every browser, or try everything without a printer on the demo printer, as any printer Labelburg supports.
+- **Scan to print:** hold a code under a barcode scanner or the camera and its label prints, see [Scan to print](scan.md).
+- **Other programs:** e.g., [Grocy](grocy.md) and [Homebox](homebox.md) can print their labels through Labelburg, [Home Assistant](home-assistant.md) prints yours from a button, an NFC tag or by voice, labels with the next archive serial number for [Paperless-ngx](paperless.md) stick on your paper documents, and [AI assistants](mcp.md) can find, fill in and print your labels for you.
+
+## More about the label designer
+
+Besides blanks, counters and dates, labels can insert the number of labels printed together (`{{total}}`, e.g., `Box {{counter}} of {{total}}` for Box 1 of 6 to Box 6 of 6), archive serial numbers for [Paperless-ngx](paperless.md) (`{{asn}}`), UUIDs, random strings and the environment variables listed in `LABEL_TEMPLATE_ENV_VARS`, in the text and in codes. Icons are inserted as `{{mdi:<name>}}`, e.g. `{{mdi:lightbulb}}`, with the names of the [Material Design Icons](https://pictogrammers.com/library/mdi/), fasteners as `{{fastener:<name>}}`, e.g. `{{fastener:head-torx}}`, and electronic components as `{{electronic:<name>}}`, e.g. `{{electronic:resistor-iec-standard}}`. In the label designer, `[` offers them all, and "What the variables do" explains them.
+
+Images can be PNG, JPG, WEBP, AVIF, GIF, TIFF, BMP and many more formats. A PDF gives one label per page if you like.
+
+The browser offers to install the label designer as an app only over HTTPS, e.g., behind a [reverse proxy](reverse-proxy.md) that adds it.
+
+## Screenshots
+
+| Saved and ready-made labels | Image with text |
+|---|---|
+| ![Saved and ready-made labels](../screenshots/image2.png) | ![Image with text](../screenshots/image3.png) |
+| **Barcodes** | **Your text in the templates, in dark mode** |
+| ![Barcodes](../screenshots/image4.png) | ![Your text in the templates, in dark mode](../screenshots/image6.png) |
+| **Blanks, filled in when printing** | **Printer settings** |
+| ![Blanks, filled in when printing](../screenshots/image7.png) | ![Printer settings](../screenshots/image8.png) |

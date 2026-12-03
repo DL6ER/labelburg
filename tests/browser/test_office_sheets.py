@@ -4,9 +4,11 @@ partly used goes on, the printer's card in the Settings. Nothing of it shows
 with a label printer."""
 import json
 import os
+import time
 from urllib.parse import parse_qs
 
 from app.labeldesigner import printer_settings
+from tests.browser.helpers import clear_printed
 from tests.browser.test_editor import type_label, wait_for_preview
 from tests.browser.test_gallery import open_saved, save_new
 from tests.browser.test_settings import designer, open_settings, printers_are  # noqa: F401
@@ -234,6 +236,26 @@ def test_a_whole_sheet_of_copies_is_offered(designer, server, app):  # noqa: F81
     designer.wait_for_function("() => document.querySelector('#sheetNote').innerText.includes('labels 1 to 189 of 189')")
 
 
+def test_a_label_printed_again_asks_where_to_go_on(designer, server, app):  # noqa: F811
+    clear_printed(server)
+    client = app.test_client()
+    job = client.post('/labeldesigner/api/print', data={'printer': 'simulation', 'model': 'Other/Office', 'label_size': 'sheet-l7160',
+                                                        'text': json.dumps([{'text': 'Jar', 'size': '40'}])}).get_json()['job']
+    for _ in range(200):
+        if client.get(f'/labeldesigner/api/queue/{job}').get_json()['state'] == 'printed':
+            break
+        time.sleep(0.05)
+    office(designer, server, app, continue_at=7, label_size='sheet-l7160')
+    open_settings(designer, 'printed')
+    designer.route('**/api/history/*/print', lambda route: route.fulfill(json={'success': True}))
+    designer.click('#setHist .set-hrow >> nth=0 >> [data-again]')
+    designer.wait_for_selector('.sheet-dialog[aria-label="Where to continue?"]')
+    assert designer.inner_text('.sheet-dialog .btn.primary') == 'Continue at label 7'
+    with designer.expect_request('**/api/history/*/print') as request:
+        designer.click('.sheet-dialog .btn.primary')
+    assert sent(request.value)['sheet_start'] == 'next'
+
+
 def test_templates_tell_the_sheet_and_open_its_dialog(designer, server, app):  # noqa: F811
     office(designer, server, app, label_size='sheet-l7160')
     save_new(designer, 'Badge', 'Ben')
@@ -270,9 +292,3 @@ def test_the_card_of_an_office_printer(designer, server, app):  # noqa: F811
         designer.select_option('#calAcross', '-1')
         designer.click('#calSave')
     assert {k: v for k, v in sent(request.value).items() if k.startswith('read')} == {'read_across': '-1', 'read_along': '0'}
-
-
-def test_the_office_printer_is_an_example_of_an_address(designer):  # noqa: F811
-    open_settings(designer)
-    designer.wait_for_selector('#setAdd:not([hidden]) #addAddress')
-    assert 'Office printer ipp://192.168.1.90/ipp/print' in ' '.join(designer.inner_text('#setAdd .set-examples').split())

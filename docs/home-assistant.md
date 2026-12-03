@@ -13,7 +13,7 @@ Make them in the label designer and save them. The examples use two:
 
 ## Home Assistant's settings
 
-Add this to Home Assistant's `configuration.yaml` with the address you open Labelburg with, then restart Home Assistant. A name outside your home network, e.g., `labels.example.com`, has to be listed in [`HOSTS`](../README.md#host-names) of Labelburg, else it answers 403.
+Add this to Home Assistant's `configuration.yaml` with the address you open Labelburg with, then restart Home Assistant. A name outside your home network, e.g., `labels.example.com`, has to be listed in [`HOSTS`](setup.md#host-names) of Labelburg, else it answers 403.
 
 ```yaml
 rest_command:

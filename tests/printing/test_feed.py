@@ -59,6 +59,17 @@ def test_brother_printers_feed_an_empty_label_and_cut_it(model, label_size, line
     assert len(job.page_lengths) == 1 and job.page_lengths[0] == pytest.approx(lines / MODELS[model].dpi * 25.4)
 
 
+def test_a_pt_p710bt_feeds_an_empty_label_and_cuts_it_without_esc_i_a():
+    # It takes no ESC i A, auto cut on the page cuts after it
+    assert BROTHER.feed_kind('PT-P710BT', 'pt12') == 'cut'
+    job = BROTHER.feed_job(printer.PrinterQueue('PT-P710BT', 'bt://00:00:5E:00:53:01', 'pt12'))
+    assert struct.unpack('<L', _told(job.data, b'z', 8)[4:]) == (32,)
+    assert _blank_rows(job.data, 'PT-P710BT') == 32
+    assert (_told(job.data, b'M'), _told(job.data, b'K')) == (b'\x40', b'\x08')
+    assert b'\x1biA' not in job.data
+    assert job.data.endswith(b'\x1a') and job.data.count(b'\x1biz') == 1
+
+
 def test_a_ptouch_printer_cuts_also_after_chain_printing():
     # The last label of a chain stays in the printer, this cuts it off
     queue = printer.PrinterQueue('PT-E550W', DEVICE, 'pt12')
@@ -89,7 +100,7 @@ def test_printers_without_it(model, label_size):
 def test_a_receipt_printer_feeds_to_its_cutter_and_cuts(model, label_size):
     assert ESCPOS.feed_kind(model, label_size) == 'cut_paper'
     job = ESCPOS.feed_job(SimpleNamespace(model=model, label_size=label_size))
-    assert escpos.job(job) == escpos.INIT + escpos.CUT == b'\x1b@\x1dVA\x00'
+    assert escpos.job(job) == escpos.INIT + escpos.CENTER + escpos.CUT == b'\x1b@\x1ba\x01\x1dVA\x00'
     assert ESCPOS.label_lengths(job) == [0.0]
 
 
@@ -105,7 +116,7 @@ def test_a_zpl_printer_feeds_one_label_and_changes_no_setting():
 def test_a_ql_printer_gets_it_through_the_label_designer(tmp_path, monkeypatch):
     without_status(monkeypatch)
     sent = []
-    monkeypatch.setattr(usb, 'send_job', lambda data, device, page_lengths: sent.append((data, device, page_lengths))
+    monkeypatch.setattr(usb, 'send_job', lambda data, device, page_lengths, confirmed=True: sent.append((data, device, page_lengths))
                         or {'did_print': True, 'ready_for_next_job': True})
     client = make_client(tmp_path, empty_repo=True, model='QL-700', printer=DEVICE)
     assert outcome(client, client.post(FEED)) == ('printed', '')
@@ -117,7 +128,7 @@ def test_a_ql_printer_gets_it_through_the_label_designer(tmp_path, monkeypatch):
 def test_a_ptouch_printer_set_to_chain_printing_gets_the_cut(tmp_path, monkeypatch):
     without_status(monkeypatch)
     sent = []
-    monkeypatch.setattr(usb, 'send_job', lambda data, device, page_lengths: sent.append(data)
+    monkeypatch.setattr(usb, 'send_job', lambda data, device, page_lengths, confirmed=True: sent.append(data)
                         or {'did_print': True, 'ready_for_next_job': True})
     client = make_client(tmp_path, empty_repo=True, model='PT-P750W', printer=DEVICE)
     client.post('/labeldesigner/api/settings', data={'label_size': 'pt12', 'cut': 'none', 'chain': '1'})
@@ -131,7 +142,7 @@ def test_a_receipt_printer_gets_it_through_the_label_designer(tmp_path, monkeypa
     client = make_client(tmp_path, empty_repo=True, model='Epson/ESC-POS', printer='file:///dev/usb/lp3')
     assert outcome(client, client.post(FEED)) == ('printed', '')
     # Asked for its errors first, as for labels
-    assert fake.sent == escpos.OFFLINE + escpos.PAPER + escpos.INIT + escpos.CUT
+    assert fake.sent == escpos.OFFLINE + escpos.PAPER + escpos.INIT + escpos.CENTER + escpos.CUT
 
 
 def test_a_zpl_printer_gets_it_through_the_label_designer(tmp_path, monkeypatch):

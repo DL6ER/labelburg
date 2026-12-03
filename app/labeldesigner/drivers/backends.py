@@ -1,14 +1,17 @@
 """The connections to printers on USB, through the printer interface of
 the kernel (/dev/usb/lp<N>, Linux only), PyUSB
 (usb://<vendor>:<product>[/<serial>], also on macOS, on Windows untested) or
-USB/IP (usbip://<host>), after the backends of brother_ql by Philipp Klaus."""
+USB/IP (usbip://<host>), after the backends of brother_ql by Philipp Klaus,
+and on classic Bluetooth (bt://<MAC>, see transports.RfcommPrinter)."""
 
 import ctypes.util
 import errno
+import glob
 import logging
 import os
 import re
 import select
+import struct
 import sys
 import time
 
@@ -18,6 +21,9 @@ logger = logging.getLogger(__name__)
 
 # The devices Linux shares over USB/IP, by their bus IDs
 USBIP_HOST = '/sys/bus/usb/drivers/usbip-host'
+# The USB devices and their interfaces as Linux lists them, and its device files
+USB_DEVICES = '/sys/bus/usb/devices'
+DEV = '/dev'
 # Reads of what came before a status request at most, one per late answer
 # over USB/IP: a printer that keeps sending must not hold the query and lock
 DISCARD_READS = 100
@@ -25,6 +31,11 @@ DISCARD_READS = 100
 
 class NoLibusb(OSError):
     """PyUSB finds no libusb to reach usb:// printers through."""
+
+
+class NotPaired(OSError):
+    """A printer on classic Bluetooth that refused the connection: it is not
+    paired with this computer, or no longer."""
 
 
 def discard(read):
@@ -99,30 +110,38 @@ class UsbPrinter(Printer):
     read_timeout = 10.
     write_timeout = 15000.
     answer_timeout = 100.
+    # The interface it prints through
+    interface_class, interface_name = 7, 'printer'
 
     def __init__(self, device_specifier: str):
         import usb.core
         import usb.util
         self._usb = usb
-        self.dev = _find(usb, device_specifier)
-        self.was_kernel_driver_active = False
-        try:
-            if self.dev.is_kernel_driver_active(0):
-                self.dev.detach_kernel_driver(0)
-                self.was_kernel_driver_active = True
-        except NotImplementedError:
-            pass
+        self.dev = _find(usb, device_specifier, self.interface_class)
+        # The interfaces it took from drivers of the kernel, given back at dispose
+        self.detached = []
+        for number in self._held():
+            try:
+                if self.dev.is_kernel_driver_active(number):
+                    self.dev.detach_kernel_driver(number)
+                    self.detached.append(number)
+            except NotImplementedError:
+                pass
         self.dev.set_configuration()
-        interface = usb.util.find_descriptor(self.dev.get_active_configuration(), bInterfaceClass=7)
+        interface = usb.util.find_descriptor(self.dev.get_active_configuration(), bInterfaceClass=self.interface_class)
         if interface is None:
-            raise ValueError('The device has no printer interface')
+            raise ValueError(f'The device has no {self.interface_name} interface')
         direction = usb.util.endpoint_direction
         self.read_dev = usb.util.find_descriptor(
             interface, custom_match=lambda e: direction(e.bEndpointAddress) == usb.util.ENDPOINT_IN)
         self.write_dev = usb.util.find_descriptor(
             interface, custom_match=lambda e: direction(e.bEndpointAddress) == usb.util.ENDPOINT_OUT)
         if self.read_dev is None or self.write_dev is None:
-            raise ValueError('The printer interface has no endpoints to read and write')
+            raise ValueError(f'The {self.interface_name} interface has no endpoints to read and write')
+
+    def _held(self) -> list[int]:
+        """The interfaces it takes from the drivers of the kernel."""
+        return [0]
 
     def _write(self, data: bytes):
         self.write_dev.write(data, int(self.write_timeout))
@@ -145,9 +164,48 @@ class UsbPrinter(Printer):
     def _dispose(self):
         self._usb.util.dispose_resources(self.dev)
         del self.write_dev, self.read_dev
-        if self.was_kernel_driver_active:
-            self.dev.attach_kernel_driver(0)
+        for number in self.detached:
+            try:
+                self.dev.attach_kernel_driver(number)
+            except self._usb.core.USBError:
+                # Taken back already with another one, e.g. by cdc_acm
+                logger.debug('Interface %d was not given back to the kernel', number, exc_info=True)
         del self.dev
+
+
+class UsbSerialPrinter(UsbPrinter):
+    """A printer that is a serial port on USB (CDC ACM) through PyUSB, as
+    usb://<vendor>:<product>[/<serial>]: its data interface, set to 115200
+    baud 8N1 with DTR and RTS on as transports.SerialLink sets the port. For
+    the models a driver lists in usb_serial_ids only."""
+
+    interface_class, interface_name = 0x0A, 'serial'
+    # Of the communications interface: SET_LINE_CODING, SET_CONTROL_LINE_STATE
+    LINE_CODING = struct.pack('<IBBB', 115200, 0, 0, 8)
+    DTR_RTS = 0x03
+
+    def __init__(self, device_specifier: str):
+        super().__init__(device_specifier)
+        usb = self._usb
+        control = usb.util.find_descriptor(self.dev.get_active_configuration(), bInterfaceClass=0x02)
+        if control is None:
+            return
+        try:
+            self.dev.ctrl_transfer(0x21, 0x20, 0, control.bInterfaceNumber, self.LINE_CODING, 1000)
+            self.dev.ctrl_transfer(0x21, 0x22, self.DTR_RTS, control.bInterfaceNumber, None, 1000)
+        except usb.core.USBError:
+            # Taken as it is by a port that does not know these requests
+            logger.debug('The serial port of %s was not set up', device_specifier, exc_info=True)
+
+    def _held(self) -> list[int]:
+        # cdc_acm holds the communications and the data interface
+        try:
+            config = self.dev.get_active_configuration()
+        except self._usb.core.USBError:
+            # Not configured, no driver holds it
+            return []
+        found = (self._usb.util.find_descriptor(config, bInterfaceClass=kind) for kind in (0x02, self.interface_class))
+        return sorted({interface.bInterfaceNumber for interface in found if interface is not None})
 
 
 class UsbipPrinter(Printer):
@@ -172,25 +230,35 @@ class UsbipPrinter(Printer):
         usbip.release(self.dev)
 
 
-def _usb_printers(usb, vendor: int | None = None):
-    """The devices with a printer interface (class 7), of a maker or all."""
-    def is_printer(device):
-        if device.bDeviceClass == 7:
-            return True
-        return any(usb.util.find_descriptor(config, bInterfaceClass=7) is not None for config in device)
+def _has_interface(usb, device, interface_class: int) -> bool:
+    if device.bDeviceClass == interface_class:
+        return True
+    return any(usb.util.find_descriptor(config, bInterfaceClass=interface_class) is not None for config in device)
+
+
+def _usb_printers(usb, vendor: int | None = None, interface_class: int = 7):
+    """The devices with a printer interface (class 7), or one of
+    interface_class, of a maker or all."""
     maker = {} if vendor is None else {'idVendor': vendor}
     try:
-        return usb.core.find(find_all=True, custom_match=is_printer, backend=_libusb(), **maker)
+        return usb.core.find(find_all=True, custom_match=lambda device: _has_interface(usb, device, interface_class),
+                             backend=_libusb(), **maker)
     except usb.core.NoBackendError as e:
         raise NoLibusb(str(e)) from e
 
 
-def _find(usb, device_specifier: str):
-    """The device of usb://<vendor>:<product>[/<serial>]."""
-    vendor_product, _, serial = device_specifier.removeprefix('usb://').partition('/')
-    vendor, _, product = vendor_product.partition(':')
-    vendor, product = int(vendor, 16), int(product, 16)
-    for printer in _usb_printers(usb, vendor):
+def _ids(device_specifier: str) -> tuple[int, int]:
+    """Vendor and product ID of usb://<vendor>:<product>[/<serial>]."""
+    vendor, _, product = device_specifier.removeprefix('usb://').partition('/')[0].partition(':')
+    return int(vendor, 16), int(product, 16)
+
+
+def _find(usb, device_specifier: str, interface_class: int = 7):
+    """The device of usb://<vendor>:<product>[/<serial>] with an interface
+    of the class."""
+    serial = device_specifier.removeprefix('usb://').partition('/')[2]
+    vendor, product = _ids(device_specifier)
+    for printer in _usb_printers(usb, vendor, interface_class):
         if printer.idProduct == product and (not serial or _same_serial(_serial_number(usb, printer), serial)):
             return printer
     raise FileNotFoundError(errno.ENODEV, 'Device not found', device_specifier)
@@ -242,13 +310,16 @@ def _bus_id(device) -> str:
 def found_printers() -> tuple[list[tuple[str, str]], list[str]]:
     """usb://<vendor>:<product>[/<serial>] and the IEEE 1284 device ID of the
     printers PyUSB finds that no driver of the kernel holds: on Linux usblp
-    holds them as /dev/usb/lp<N>, on macOS none does. Then the bus IDs of
-    those Linux shares over USB/IP, which are left to the computers using
-    them that way."""
+    holds them as /dev/usb/lp<N>, on macOS none does. Serial ports a driver
+    prints on are taken from the kernel's driver, see Driver.usb_serial_ids.
+    Then the bus IDs of those Linux shares over USB/IP, which are left to
+    the computers using them that way."""
     try:
         import usb.core
         import usb.util
         printers = list(_usb_printers(usb))
+        ports = [device for device in _usb_printers(usb, interface_class=0x0A)
+                 if _serial_listed((device.idVendor, device.idProduct), _has_interface(usb, device, 7))]
     except NoLibusb:
         # The printer list tells it
         raise
@@ -257,13 +328,15 @@ def found_printers() -> tuple[list[tuple[str, str]], list[str]]:
         return [], []
     found, shared = [], []
     usbip_host = _shared_bus_ids()
-    for printer in printers:
+    port_ids = {(device.idVendor, device.idProduct) for device in ports}
+    listed = [(printer, False) for printer in printers if (printer.idVendor, printer.idProduct) not in port_ids]
+    for printer, is_port in listed + [(device, True) for device in ports]:
         # usbip-host holds the device, not its interfaces
         if usbip_host and (bus_id := _bus_id(printer)) in usbip_host:
             shared.append(bus_id)
             continue
         try:
-            if printer.is_kernel_driver_active(0):
+            if not is_port and printer.is_kernel_driver_active(0):
                 continue
         except NotImplementedError:
             pass
@@ -278,7 +351,7 @@ def found_printers() -> tuple[list[tuple[str, str]], list[str]]:
         spec = f'usb://0x{printer.idVendor:04x}:0x{printer.idProduct:04x}'
         if serial and re.fullmatch(r'[A-Za-z0-9_-]+', serial):
             spec += f'/{serial}'
-        found.append((spec, _device_id(usb, printer)))
+        found.append((spec, '' if is_port else _device_id(usb, printer)))
     return found, shared
 
 
@@ -309,12 +382,81 @@ def _serial_number(usb, device) -> str | None:
         return None
 
 
+def _serial_listed(ids: tuple[int, int], printer_interface: bool) -> bool:
+    """Whether a driver reaches the device of (vendor, product) through its
+    serial interface, see Driver.usb_serial_ids: one it lists, or one of a
+    vendor it lists without a product that has no printer interface."""
+    from . import DRIVERS
+    return any(ids in driver.usb_serial_ids or (not printer_interface and (ids[0], None) in driver.usb_serial_ids)
+               for driver in DRIVERS)
+
+
+def _serial_device(usb, device_specifier: str):
+    """The device of usb://... that a driver reaches through its serial
+    interface, see Driver.usb_serial_ids, None for another one."""
+    try:
+        ids = _ids(device_specifier)
+        device = _find(usb, device_specifier, 0x0A)
+    except (ValueError, FileNotFoundError):
+        return None
+    return device if _serial_listed(ids, _has_interface(usb, device, 7)) else None
+
+
+def is_serial_port(device_specifier: str) -> bool:
+    """Whether a driver reaches the printer usb://... through its serial
+    interface, see Driver.usb_serial_ids."""
+    try:
+        import usb.core
+        import usb.util
+        return _serial_device(usb, device_specifier) is not None
+    except Exception:
+        # Also no PyUSB backend, e.g. no libusb
+        logger.debug('Not looked for %s', device_specifier, exc_info=True)
+        return False
+
+
+def serial_tty(device_specifier: str) -> str | None:
+    """The device file of the kernel's serial port of a printer usb://...
+    that a driver reaches through its serial interface, e.g. /dev/ttyACM0,
+    None where there is none, e.g. in a container without it."""
+    try:
+        import usb.core
+        import usb.util
+        device = _serial_device(usb, device_specifier)
+    except Exception:
+        logger.debug('Not looked for %s', device_specifier, exc_info=True)
+        return None
+    bus_id = _bus_id(device) if device is not None else ''
+    if not bus_id:
+        return None
+    for path in sorted(glob.glob(os.path.join(USB_DEVICES, glob.escape(bus_id) + ':*', 'tty', '*'))):
+        node = os.path.join(DEV, os.path.basename(path))
+        if os.path.exists(node):
+            return node
+    return None
+
+
 def open_printer(device_specifier: str) -> Printer:
-    """A connection to the printer on USB, usb://... through PyUSB,
-    usbip://... shared by another device, any other device through the
-    printer interface of the kernel."""
+    """A connection to the printer on USB, usb://... through PyUSB, its
+    serial interface for the models of Driver.usb_serial_ids, usbip://...
+    shared by another device, bt://... on classic Bluetooth, any other
+    device through the printer interface of the kernel."""
     if device_specifier.startswith(('usb://', '0x')):
-        return UsbPrinter(device_specifier)
+        try:
+            ids = _ids(device_specifier)
+        except ValueError:
+            ids = None
+        if ids and _serial_listed(ids, printer_interface=True):
+            return UsbSerialPrinter(device_specifier)
+        try:
+            return UsbPrinter(device_specifier)
+        except FileNotFoundError:
+            if ids and _serial_listed(ids, printer_interface=False):
+                return UsbSerialPrinter(device_specifier)
+            raise
     if usbip.is_address(device_specifier):
         return UsbipPrinter(device_specifier)
+    if device_specifier.startswith('bt://'):
+        from .transports import RfcommPrinter
+        return RfcommPrinter(device_specifier)
     return KernelPrinter(device_specifier)

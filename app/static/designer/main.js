@@ -6,7 +6,7 @@ import {
     $, $$, esc, icon, S, C, API, toast, own, load, storeQuiet, refreshPrinters, tapeState, printerState, printerLabel, printerName, isDemo, sizeShort,
     sizeName, rollOf, asksLength, unsizedRoll, ASK_LENGTH, tapeKnown, tapeLeft, loadDemos, loadSaved, demoItem, savedItem, itemDesign, thumbUrl, drawThumb, detectTape, fitsTape, placed,
     allTags, tagsOf, hasTag, openLayer, closeLayer, layerOpen, entryName, savedAs, thePrinter, L, isEmptyDesign, originOf, carryOverLabelSettings,
-    loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending, maxCopies, onTape
+    loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending, maxCopies, onTape, tapeColors, withColors
 } from './core.js';
 import { calibrationHTML, bindCalibration } from './calibration.js';
 import { renderEditor, openEditor, stepHistory, printNow, saveNow, printerChanged, drawPrinter, hooks, editorUI, newEdit, setEdit, loadEdit, copiesChanged } from './editor.js';
@@ -14,36 +14,46 @@ import { closePop } from './field.js';
 import { mountGallery, openTemplates, openFill, savedSub } from './gallery.js';
 import { renderSettings, redrawSettings, redrawLabelSettings } from './settings.js';
 import { mountPhone, phone } from './phone.js';
+import { renderScan } from './scan.js';
 import { mountQueue, followQueue } from './queue.js';
 
 // Views other parts of the page register, e.g. the settings
 export const views = {};
 views.settings = el => renderSettings(el, { chip: renderChip, refresh, theme: setTheme });
+views.scan = (el, name) => renderScan(el, name);
 
 // --- Routing ---------------------------------------------------------------------
 
 const viewOf = () => (location.hash.replace(/^#/, '').split(/[/?]/)[0]) || 'edit';
+// The scan station listens to the keys only while it is shown
+let station = null;
 function route() {
     closeLayer(true);
     closePop();
+    if (station) { station.stop(); station = null; }
     const view = viewOf();
     $$('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === (view === 'settings' ? 'settings' : 'edit')));
     // On the phone the gear is the way to the settings and back
     $('#gear').classList.toggle('on', view === 'settings');
     $('#gear').href = view === 'settings' ? '#edit' : '#settings';
     $('#gear').title = view === 'settings' ? 'Back to the editor' : 'Settings';
-    document.body.dataset.view = view === 'settings' ? 'settings' : 'edit';
+    document.body.dataset.view = view === 'settings' || view === 'scan' ? view : 'edit';
     if (view === 'settings') {
         $('#view').innerHTML = '';
         views.settings($('#view'));
         return;
     }
-    renderEditor();
-    // #templates/<group> and #fill/<name>?Blank=value
+    // #templates/<group>, #fill/<name>?Blank=value and #scan/<name>
     const [path, query] = location.hash.replace(/^#/, '').split('?');
     const arg = path.split('/').slice(1).join('/');
     let decoded = arg;
     try { decoded = decodeURIComponent(arg); } catch (e) { }
+    if (view === 'scan') {
+        $('#view').innerHTML = '';
+        station = views.scan($('#view'), decoded || null);
+        return;
+    }
+    renderEditor();
     if (view === 'templates') openTemplates(decoded || undefined);
     else if (view === 'fill' && decoded) openFill(decoded, new URLSearchParams(query || ''));
 }
@@ -53,10 +63,10 @@ function route() {
 function renderChip() {
     const st = printerState(S.printer);
     const chip = $('#printerChip');
-    const short = asksLength() ? unsizedRoll(S.printer) : sizeShort(S.tape);
+    const short = asksLength() ? unsizedRoll(S.printer) : withColors(sizeShort(S.tape));
     chip.innerHTML = `<span class="d ${esc(st.cls)}"></span><b>${esc(S.printer ? printerLabel(S.printer) : 'No printer')}</b>${S.printer ? `<small>${esc(short)}</small>` : ''}`;
     const tape = asksLength() ? `${unsizedRoll(S.printer)}, ${ASK_LENGTH}`
-        : [sizeName(S.tape), rollOf(S.printer)].filter(Boolean).join(', ') + (tapeKnown() ? '' : ', the printer does not say');
+        : [withColors(sizeName(S.tape)), rollOf(S.printer)].filter(Boolean).join(', ') + (tapeKnown() ? '' : ', the printer does not say');
     chip.title = `${S.printer ? printerLabel(S.printer) + ': ' : ''}${st.text}, ${tape}`;
 }
 
@@ -94,8 +104,8 @@ function shown(before) {
 function poll() {
     if (!document.hidden) refresh();
 }
-// The printer chosen every 2 s where that costs nothing, e.g. one on USB:
-// another roll or a lost connection shows at once
+// The printer chosen every 2 s where that costs nothing, e.g. one on USB, and
+// once the tab is in focus again: another roll or a lost connection shows at once
 async function follow() {
     const before = tapeState();
     if (await followPrinter()) shown(before);
@@ -114,7 +124,7 @@ function drawPrinters() {
         const tape = gone || !t.id ? '' : isDemo(p) ? sizeName(t.id) : t.known ? `${sizeName(t.id)} ${t.manual ? 'set by hand' : 'in the printer'}`
             : asks ? `${unsizedRoll(p)}, ${ASK_LENGTH}` : (t.candidates || []).length ? `measures labels ${t.unknown}` : t.unknown ? `reports ${t.unknown} tape` : 'does not say which tape it has';
         return `<button class="prow${on ? ' on' : ''}" type="button" data-p="${esc(k)}"${gone ? ` title="${esc(st.text)}"` : ''}><span class="d ${esc(st.cls)}"></span>
-            <span class="grow"><b>${esc(printerLabel(p))}</b><small>${esc([p.name ? printerName(p) : '', gone ? 'Cannot be reached' : st.text, tape, gone || asks ? '' : rollOf(p), tapeLeft(p), p.battery != null ? `Battery ${p.battery}%` : ''].filter(Boolean).join(', '))}</small>
+            <span class="grow"><b>${esc(printerLabel(p))}</b><small>${esc([p.name ? printerName(p) : '', gone ? 'Cannot be reached' : st.text, tape, gone || asks ? '' : rollOf(p), tape && tapeColors(p), tapeLeft(p), p.battery != null ? `Battery ${p.battery}%` : ''].filter(Boolean).join(', '))}</small>
                 ${p.weak_connection ? '<small class="warn">The Wi-Fi connection seems weak, try moving the printer closer to the Wi-Fi router.</small>' : ''}
                 ${p.battery_low ? '<small class="warn">The battery is low, charge the printer.</small>' : ''}</span>
             ${on ? icon('check') : ''}</button>`;
@@ -165,6 +175,7 @@ const COMMANDS = [
     { name: 'Go to the editor', icon: 'type', run: () => { location.hash = 'edit'; } },
     { name: 'Printer and settings', icon: 'printer', run: () => { location.hash = 'settings/printers'; } },
     { name: 'Printed labels', icon: 'clock', run: () => { location.hash = 'settings/printed'; } },
+    { name: 'Scan to print', icon: 'barcode', run: () => { location.hash = 'scan'; } },
     { name: 'Dark mode', icon: 'moon', run: () => themeTo('dark') },
     { name: 'Light mode', icon: 'sun', run: () => themeTo('light') },
     { name: 'Follow the system for dark mode', icon: 'contrast', run: () => themeTo(null) },
@@ -437,9 +448,11 @@ async function receiveShared() {
     if (S.edit && S.edit.copies) $('#copies').value = S.edit.copies;
     setInterval(poll, 20000);
     setInterval(follow, 2000);
+    addEventListener('focus', follow);
     // Settings changed in another browser show when coming back
     addEventListener('visibilitychange', async () => {
         if (document.hidden) return;
+        follow();
         refresh();
         loadSaved();
         if (await loadLabelSettings()) { redrawLabelSettings(); printerChanged(); }

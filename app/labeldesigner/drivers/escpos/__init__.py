@@ -36,9 +36,33 @@ LABELS = tuple(Label(f'escpos{width}' + ('-180' if model == MODELS[1] else ''), 
                for model, widths in WIDTHS.items() for width, dots in widths.items())
 # Paper fed to the cutter after each label that is cut, blank before the
 # next one: on a TM-T20II a 15 mm label took 27 mm of paper, two of them
-# not cut between them 42 mm. Other printers have their head nearer to or
-# further from the cutter.
+# not cut between them 42 mm, 1.5 mm more than the 10.5 mm from its head
+# to its cutter. Other models get as much more than their distance.
 LEAD_MM = 12
+TM_T20II_CUTTER_MM = 10.5
+# Epson's models by the name they tell, and the distance from their head to
+# the cutter in mm after Epson's GS V reference; of a TM-P20 and a TM-P20II
+# to their tear bar
+CUTTERS = (
+    (re.compile(r'TM-J2[01]00'), 24.5),
+    (re.compile(r'TM-L90'), 14),
+    (re.compile(r'TM-m30III(-H)?|TM-m50II(-H)?'), 9.5),
+    (re.compile(r'TM-P20'), 7.9),
+    (re.compile(r'TM-P20II'), 8),
+    (re.compile(r'TM-P60(II)?'), 6.4),
+    (re.compile(r'TM-P80'), 7.8),
+    (re.compile(r'TM-P80II'), 9),
+    (re.compile(r'TM-T(20(II|III|IIIL|IV|IV-L|IV-SP|X|X-II)?|81III|82(II|III|IIIL|IV|IV-L|X|X-II)|83(III|IV)|100)'), 10.5),
+    (re.compile(r'TM-T70(II)?'), 13),
+    (re.compile(r'TM-T88(IV|V|VI|VII)'), 15),
+    (re.compile(r'TM-T90'), 14),
+)
+# Models without a cutter, and those whose peeler models have none, which
+# their type ID tells. Epson gives the type ID of every TM-P80 as without
+# one, also of its autocutter models, so it keeps cutting.
+NO_CUTTER = re.compile(r'TM-P20(II)?')
+PEELERS = re.compile(r'TM-P60(II)?')
+EPSON_NAME = re.compile(r'TM-[A-Za-z0-9-]+')
 # mm/s after Epson's data sheet of the TM-T20II, and the seconds a label
 # takes besides, to feed and cut it
 SPEED = 200
@@ -46,6 +70,18 @@ BESIDES = 0.5
 # Below the cutter, inside the printer
 NEVER_WHY = 'The paper would stay inside the printer until it is cut'
 NAMES = {label.identifier: f'{label.tape_size[0]} mm receipt paper' for label in LABELS}
+# Epson's names on classic Bluetooth after the Technical Reference Guides (https://files.support.epson.com/pdf/pos/bulk/):
+# model, "_" ("-" too on a TM-P20II or TM-P80II) and the last 6 digits of the serial number, "-L" added on LE
+BLUETOOTH_NAMES = {
+    **{rf'{model}_[0-9]{{6}}': MODELS[0] for model in ('TM-P20', 'TM-P60II', 'TM-P80', 'TM-m10', 'TM-m30', 'TM-m30II', 'TM-m50')},
+    **{rf'{model}[_-][0-9]{{6}}(-L)?': MODELS[0] for model in ('TM-P20II', 'TM-P80II')},
+    r'TM-m30III_[0-9]{6}(-L)?': MODELS[0],
+}
+
+
+# What each printer told of itself, by _answer_key(): its model name and
+# whether it has an autocutter, None where it did not tell
+_told: dict[str, tuple[str | None, bool | None]] = {}
 
 
 def label_rows(label, label_size: str) -> tuple[Image.Image, list[bytes], int]:
@@ -61,9 +97,9 @@ def label_rows(label, label_size: str) -> tuple[Image.Image, list[bytes], int]:
 
 
 def _answer_key(device: str) -> str:
-    """The key protocol.get_errors() notes a printer by: its lock key and its
-    device ID, so that another printer at the same address, e.g. a clone
-    plugged in at /dev/usb/lp0 where an Epson was, is asked afresh."""
+    """The key protocol.get_errors() and _told note a printer by: its lock
+    key and its device ID, so that another printer at the same address, e.g.
+    a clone plugged in at /dev/usb/lp0 where an Epson was, is asked afresh."""
     return f'{devices.lock_key(device)} {devices.known_device_id(device)}'.rstrip()
 
 
@@ -87,16 +123,20 @@ class Escpos(Driver):
     # Both models are shown alike
     shown_as = {MODELS[1]: MODELS[0]}
     # usblp's device, also a name a udev rule gives it, e.g. /dev/usb/lp_epson,
-    # on Linux only, the printer through PyUSB, e.g. usb://0x04b8:0x0e15, or
-    # on the network on the port of raw printing, as the other drivers
+    # on Linux only, the printer through PyUSB, e.g. usb://0x04b8:0x0e15, on
+    # the network on the port of raw printing, as the other drivers, or on
+    # classic Bluetooth, bt://<MAC>[/<RFCOMM channel>]
     device_patterns = (re.compile(r'(file://)?/dev/usb/lp\w+'),
                        re.compile(r'usb://0x[0-9a-fA-F]{4}:0x[0-9a-fA-F]{4}(/[A-Za-z0-9_-]+)?'),
                        re.compile(r'tcp://[A-Za-z0-9.-]+(:9100)?'),
-                       re.compile(r'tcp://\[[0-9A-Fa-f:.]+\](:9100)?'))
+                       re.compile(r'tcp://\[[0-9A-Fa-f:.]+\](:9100)?'),
+                       re.compile(r'bt://([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(/\d+)?'))
     errors = (OSError, protocol.EscposError)
     reports_tape = False
     # Its models are those of many makers
     names_devices = True
+    bluetooth_names = BLUETOOTH_NAMES
+    bluetooth_kind = 'classic'
 
     def model_of(self, device, device_id=None):
         # By the device ID on USB, e.g. MFG:EPSON;CMD:ESC/POS;MDL:TM-T20II;...
@@ -144,6 +184,18 @@ class Escpos(Driver):
                     # The model as shown, without its maker
                     model_shown=self.shown_as.get(model, model).split('/')[-1])
 
+    def device_capabilities(self, device, model):
+        name, autocutter = _told.get(_answer_key(device), (None, None))
+        if name is None:
+            return {}
+        own = {}
+        if (mm := next((mm for pattern, mm in CUTTERS if pattern.fullmatch(name)), None)) is not None:
+            own['lead_mm'] = round(mm + LEAD_MM - TM_T20II_CUTTER_MM, 1)
+        if NO_CUTTER.fullmatch(name) or PEELERS.fullmatch(name) and autocutter is False:
+            # The cut after a label only feeds it to the tear bar
+            own['cutter'] = False
+        return own
+
     def feed_kind(self, model, label_size):
         return 'cut_paper'
 
@@ -151,7 +203,20 @@ class Escpos(Driver):
         # A label of no rows: only the cut after it, which feeds the paper to the cutter
         return [(True, [], 0, DPI[queue.model])]
 
-    def status(self, device, model, unconfirmed=False):
+    def keeps_connection(self, device, model):
+        # On classic Bluetooth over transports.kept_rfcomm(), see RfcommPrinter
+        return device.startswith('bt://')
+
+    def followed_status(self, device, model):
+        return self.status(device, model, fresh=True)
+
+    def status(self, device, model, unconfirmed=False, fresh=False):
+        if device.startswith('bt://'):
+            # One switched off is not paged at every status query, it takes the radio
+            return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh), fresh)
+        return self._status(device, model)
+
+    def _status(self, device, model):
         state = network_status(device, model)
         state.update({'media_type': 'Receipt paper', 'phase_type': 'Waiting to receive'})
         if name := self.device_name(device):
@@ -163,7 +228,9 @@ class Escpos(Driver):
                 state.update({'errors': [], 'status_type': devices.BUSY_STATUS_TYPE, 'phase_type': 'Printing state'})
                 return state
             with protocol.connect(device) as c:
-                errors = _problems(c, _answer_key(device))
+                errors = _problems(c, answer_key := _answer_key(device))
+                if errors is not None:
+                    _note_model(c, answer_key)
         if errors is None:
             return state
         state['errors'] = errors
@@ -189,6 +256,7 @@ class Escpos(Driver):
 
     def send(self, queue, job) -> str:
         device = queue.device_specifier
+        self.ask_again(device)
         try:
             with protocol.connect(device) as c:
                 problems = _problems(c, _answer_key(device))
@@ -201,7 +269,21 @@ class Escpos(Driver):
         except OSError as e:
             logger.warning('Printing on %s failed: %s', device, e)
             return devices.not_sent(e)
+        # Asked again at the next status query, see noted_status()
+        devices.note_answer(device)
         return ''
+
+
+def _note_model(c, key: str):
+    """Ask a printer that answered its status once for its model name and,
+    where that tells nothing, whether it has an autocutter."""
+    if key in _told:
+        return
+    name = protocol.model_name(c)
+    if name is None or not EPSON_NAME.fullmatch(name):
+        _told[key] = (None, None)
+        return
+    _told[key] = (name, protocol.has_autocutter(c) if PEELERS.fullmatch(name) else None)
 
 
 DRIVER = Escpos()

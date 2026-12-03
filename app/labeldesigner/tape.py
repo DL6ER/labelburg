@@ -2,9 +2,11 @@
 
 from dataclasses import dataclass, field
 
+from PIL import Image, ImageColor
+
 from . import drivers, sheets
 from .drivers.labels import FormFactor
-from .label_names import LABELS, SIZES, label_printers, label_size_problem
+from .label_names import LABELS, MARGIN_SIDES, SIZES, configured_margins, label_name, label_printers, label_size_problem
 
 TAKEN_BY = {label.identifier: label_printers(label) for label in LABELS}
 # The models some label size names
@@ -50,10 +52,17 @@ def _shown_as_another(size_id: str) -> bool:
 
 def takes(model) -> list[str]:
     """The label sizes a printer takes, for the label designer. A printer of
-    no known model takes each paper once, not again as the size of a model
-    shown as another one."""
+    no known model takes each paper once, by the first size of its name, not
+    again as the size of a model shown as another one."""
     known = bool(model) and model in _LISTED
-    return [s for s in SIZES if _takes(s, model) and (known or not _shown_as_another(s))]
+    taken = [s for s in SIZES if _takes(s, model) and (known or not _shown_as_another(s))]
+    if known:
+        return taken
+    # e.g. the Niimbot labels of each printhead, the same paper
+    first = {}
+    for size in taken:
+        first.setdefault((drivers.for_label(size), label_name(SIZES[size])), size)
+    return list(first.values())
 
 
 def same_paper(size_id: str | None, model) -> str | None:
@@ -242,6 +251,23 @@ def placed(size_id: str, tape: Tape) -> bool:
     return tape.known and not fits(size_id, tape)
 
 
+def _with_preset(was: dict, placed: dict) -> dict:
+    """The label placed on another label size, the margins of a preset
+    those of the preset on it, other margins as they are."""
+    keys = [f'margin_{side}' for side in MARGIN_SIDES]
+    try:
+        margins = tuple(int(was[key]) for key in keys)
+    except (KeyError, TypeError, ValueError):
+        return placed
+    before, after = SIZES.get(was['label_size']), SIZES.get(placed['label_size'])
+    if before is None or after is None or before is after:
+        return placed
+    preset = next((name for name, values in configured_margins(before).items() if values == margins), None)
+    if preset:
+        placed.update(zip(keys, map(str, configured_margins(after)[preset])))
+    return placed
+
+
 def on_tape(design: dict, tape: Tape) -> dict:
     """The label placed on the tape, a shallow copy so that images stay
     shared."""
@@ -255,8 +281,8 @@ def on_tape(design: dict, tape: Tape) -> dict:
     elif fits(design['label_size'], tape):
         copy['label_size'] = tape.id
     else:
-        return set_size(copy, tape.id)
-    return copy
+        copy = set_size(copy, tape.id)
+    return _with_preset(design, copy)
 
 
 def describe(tape: Tape) -> dict:
@@ -276,3 +302,26 @@ def describe(tape: Tape) -> dict:
         'unknown': tape.unknown, 'red_unknown': tape.red_unknown, 'candidates': list(tape.candidates), 'roll': tape.roll,
         'fits': [s for s in SIZES if fits(s, tape)], 'moves': moving, 'place': place,
     }
+
+
+RED = (255, 0, 0)
+
+
+def in_colors(im: Image.Image, tape_color: str, ink_color: str) -> Image.Image:
+    """A preview im shown on tape of tape_color printed in ink_color, both
+    #rrggbb, the tape also #rrggbbaa: white is the tape, black the ink, red
+    stays red, the shades between them in between. Clear tape is see-through."""
+    *tape, opaque = ImageColor.getcolor(tape_color, 'RGBA')
+    ink = ImageColor.getrgb(ink_color)[:3]
+    im = im.convert('RGB')
+    # Of a pixel (r, g, b) of white, black and red, g is the white, r - g the
+    # red and 255 - r the black: each channel shown is linear in r and g,
+    # premultiplied by the alpha of the tape
+    matrix = []
+    for c in range(3):
+        matrix += [(RED[c] - ink[c]) / 255, (tape[c] * opaque / 255 - RED[c]) / 255, 0, ink[c]]
+    shown = im.convert('RGB', tuple(matrix))
+    if opaque == 255:
+        return shown
+    alpha = im.getchannel('G').point(lambda g: round(255 - g * (255 - opaque) / 255))
+    return Image.merge('RGBa', (*shown.split(), alpha)).convert('RGBA')

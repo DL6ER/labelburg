@@ -13,7 +13,7 @@ import time
 import pytest
 from PIL import Image
 
-from app.labeldesigner import adding, ipp, printer, printer_settings, refusals, routes, sheets
+from app.labeldesigner import adding, ipp, print_queue, print_store, printer, printer_settings, refusals, routes, sheets
 from app.labeldesigner.drivers import ipp as other
 from app.labeldesigner.drivers.brother import network
 from app.labeldesigner.drivers.ipp import calibration, documents
@@ -662,3 +662,56 @@ def test_a_job_is_counted_once_while_it_ends(tmp_path, monkeypatch, queued):
     # Kept at 13 once printed, never 13 and the job's three labels again
     assert going_on(client) == {'sheet-l7160': 13}
     assert ended(client, job) == 'printed'
+
+
+# --- Kept on disk ---------------------------------------------------------------------
+
+@pytest.fixture
+def kept(monkeypatch, queued):
+    """The queue and the labels printed kept in the folder of the labels."""
+    monkeypatch.setattr(print_store, 'ENABLED', True)
+    monkeypatch.setattr(print_store, 'FOLDER', None)
+    monkeypatch.setattr(print_queue, 'STOP_WAIT', 0.1)
+    yield
+    print_store.close()
+
+
+def test_jobs_on_a_sheet_waiting_at_a_restart_go_on_where_the_sheet_does(tmp_path, monkeypatch, kept):
+    shots, gate = [], threading.Event()
+    gate.set()
+    client = demo_office(tmp_path, monkeypatch, shots, gate)
+    assert ended(client, on_demo(client, print_count=3, sheet_start=1)) == 'printed'
+    print_queue.stop()
+    jobs = [on_demo(client, print_count=2, sheet_start='next'), on_demo(client, print_count=1, sheet_start='next')]
+    # The server stops and starts again, its jobs in the queue on disk
+    gate.clear()
+    print_queue.reset()
+    print_store.close()
+    routes._SHEET_JOBS.clear()
+    client = make_client(tmp_path, empty_repo=True)
+    assert going_on(client) == {'sheet-l7160': 7}
+    gate.set()
+    assert [ended(client, job) for job in jobs] == ['printed', 'printed']
+    assert [labels_of(page) for page in shots] == [[1, 2, 3], [4, 5], [6]]
+    assert going_on(client) == {'sheet-l7160': 7}
+
+
+@pytest.mark.parametrize('source', ['request', 'webhook'])
+def test_a_label_printed_again_goes_on_on_the_sheet(tmp_path, monkeypatch, kept, source):
+    shots = []
+    client = demo_office(tmp_path, monkeypatch, shots)
+    if source == 'webhook':
+        client.application.config['WEBHOOK_PASSWORD'] = 'secret'
+        black = io.BytesIO()
+        Image.new('L', (100, 40), 0).save(black, 'PNG')
+        answer = client.post(f'{API}/webhook/print', json={'password': 'secret', 'printer': 'simulation', 'model': OFFICE, 'label_size': 'sheet-l7160',
+                                                           'images': [base64.b64encode(black.getvalue()).decode()] * 2})
+        job = answer.get_json()['job']
+    else:
+        job = on_demo(client, print_count=2, sheet_start=1)
+    assert ended(client, job) == 'printed'
+    again = client.post(f'{API}/history/{job}/print', data={'printer': 'simulation', 'sheet_start': 'next'})
+    assert again.status_code == 200, again.get_json()
+    assert ended(client, again.get_json()['job']) == 'printed'
+    assert [labels_of(page) for page in shots] == [[1, 2], [3, 4]]
+    assert going_on(client) == {'sheet-l7160': 5}

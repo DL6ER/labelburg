@@ -13,6 +13,7 @@ from PIL import Image
 from app.labeldesigner import drivers, printer, printer_settings, tape
 from app.labeldesigner.drivers import devices, usbip
 from app.labeldesigner.label import LabelOrientation
+from app.labeldesigner.label_names import label_name
 from app.labeldesigner.printer import PrinterQueue
 from app.labeldesigner.routes import _loaded_tape, _resolved_printer, _settings_of
 from tests.helpers import EXAMPLE_FORMDATA, _red_square, make_client, outcome, pixels
@@ -294,8 +295,12 @@ def test_status_tells_the_label_sizes_each_printer_takes(client, monkeypatch):
     # A model no label size names takes every size that has printers, each
     # paper once: not as the size of a model shown as another one, and no
     # sheets of labels of office printers
-    assert unknown['takes'] == [s for s in tape.SIZES if tape.TAKEN_BY[s] and not s.startswith(('zpl300-', 'tspl300-', 'dymo203-', 'ipp', 'sheet-'))
-                                and not s.endswith('-180')]
+    every = [s for s in tape.SIZES if tape.TAKEN_BY[s] and not s.startswith(('zpl300-', 'tspl300-', 'dymo203-', 'ipp', 'sheet-'))
+             and not s.endswith('-180')]
+    assert [s for s in unknown['takes'] if not s.startswith('niimbot')] == [s for s in every if not s.startswith('niimbot')]
+    # Nor again as the Niimbot label of another printhead
+    niimbot = [label_name(tape.SIZES[s]) for s in unknown['takes'] if s.startswith('niimbot')]
+    assert sorted(niimbot) == sorted({label_name(tape.SIZES[s]) for s in every if s.startswith('niimbot')})
 
 
 def test_label_designer_gets_the_sizes_taken_without_a_known_printer(client):
@@ -384,6 +389,22 @@ def test_print_places_orientation_and_cable_flag_with_the_size(network, monkeypa
     assert r.status_code == 200
     size, orientation, width, height = seen[0]
     assert (size, orientation) == ('29x90', LabelOrientation.STANDARD) and width > height
+
+
+@pytest.mark.parametrize('margins, placed', [
+    # Tight on 62 mm tape is tight on the 29 mm wide labels, 306 dots
+    ((12, 12, 18, 18), (8, 8, 5, 5)),
+    # Margins of no preset stay as they are
+    ((30, 30, 30, 30), (30, 30, 30, 30)),
+])
+def test_label_placed_on_the_tape_keeps_its_margin_preset(network, monkeypatch, margins, placed):
+    seen = []
+    monkeypatch.setattr(PrinterQueue, 'add_label_to_queue', lambda self, label, high_res=False, fast=False: seen.append(label._label_margin))
+    monkeypatch.setattr(PrinterQueue, 'process_queue', lambda self: '')
+    sides = dict(zip(('margin_top', 'margin_bottom', 'margin_left', 'margin_right'), map(str, margins)))
+    assert printed(network, '62', **sides).status_code == 200
+    # Left, right, top, bottom
+    assert seen == [placed]
 
 
 def test_label_on_the_tape_stays_where_it_is(network, monkeypatch):
