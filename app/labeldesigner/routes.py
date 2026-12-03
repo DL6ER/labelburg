@@ -1857,11 +1857,12 @@ LOOK_AUTO = 60
 @bp.route('/api/printer_status', methods=['GET'])
 def get_printer_status():
     # Printers on Bluetooth that did not answer are looked for again only
-    # when asked, see devices.note_answer(); as the label designer opens its
-    # list of printers (auto) only where no one looked within LOOK_AUTO
+    # when asked, see devices.note_answer(); as the label designer or its
+    # list of printers opens (auto) only where no one looked within
+    # LOOK_AUTO, and the printers that answered are left alone
     look = request.args.get('look')
     if look == '1' or look == 'auto' and not looked_within(LOOK_AUTO):
-        look_again()
+        look_again(asked=look == '1')
     added = _added_printers()
     kept = _kept_settings()
     # Also before the first status after a restart: a Twin Turbo is asked for

@@ -272,7 +272,7 @@ def test_a_look_as_the_list_of_printers_opens_is_one_a_minute_for_all(tmp_path, 
     # browser: looking for a printer that is off keeps the radio busy
     monkeypatch.setattr(devices, 'looked', 0.0)
     looks, look_again = [], routes.look_again
-    monkeypatch.setattr(routes, 'look_again', lambda: looks.append(1) or look_again())
+    monkeypatch.setattr(routes, 'look_again', lambda **asked: looks.append(1) or look_again(**asked))
     client = make_client(tmp_path, empty_repo=True)
     for look in ('auto', 'auto', '1', 'auto'):
         client.get(f'/labeldesigner/api/printer_status?look={look}')
@@ -280,3 +280,17 @@ def test_a_look_as_the_list_of_printers_opens_is_one_a_minute_for_all(tmp_path, 
     monkeypatch.setattr(devices, 'looked', devices.looked - routes.LOOK_AUTO)
     client.get('/labeldesigner/api/printer_status?look=auto')
     assert len(looks) == 3
+
+
+def test_printers_that_did_not_answer_are_left_alone_through_a_second_look(monkeypatch):
+    # Paging one would end the search of classic Bluetooth the first look
+    # started, see devices.unanswered_when_looked()
+    monkeypatch.setattr(devices, 'looked', 0.0)
+    monkeypatch.setattr(devices, 'asked_to_look', 0.0)
+    device, error = 'bt://00:00:5E:00:53:01/1', OSError(errno.EHOSTDOWN, 'Host is down')
+    devices.note_answer(device, error)
+    devices.look_again(asked=False)
+    devices.look_again()
+    assert devices.unanswered_when_looked(device) is error
+    devices.note_answer(device)
+    assert devices.unanswered_when_looked(device) is None

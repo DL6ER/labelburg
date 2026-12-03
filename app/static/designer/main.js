@@ -72,14 +72,23 @@ function renderChip() {
 
 // The printer chosen in this browser that is not there: said once, until it
 // is back
-let goneSaid = null, searchAgain = null, refreshing = Promise.resolve();
-// One at a time, each from the state the one before left: two at once,
-// e.g. a look for printers and the poll, would both place the label anew.
-// look: true looks for printers, auto unless anyone looked within a minute.
+let goneSaid = null, searchAgain = null, refreshing = Promise.resolve(), waiting = null;
+// One at a time, each from the state the one before left, and one waiting at
+// most, which looks as far as any asked for meanwhile. look: true looks for
+// printers, auto for those that did not answer unless anyone looked within a minute.
+const lookRank = look => look === true ? 2 : look ? 1 : 0;
 function refresh(look = false) {
-    const run = refreshing.then(() => refreshNow(look));
-    refreshing = run.catch(() => { });
-    return run;
+    if (waiting) {
+        if (lookRank(look) > lookRank(waiting.look)) waiting.look = look;
+        return waiting.run;
+    }
+    const next = waiting = { look };
+    next.run = refreshing.then(() => {
+        waiting = null;
+        return refreshNow(next.look);
+    });
+    refreshing = next.run.catch(() => { });
+    return next.run;
 }
 async function refreshNow(look) {
     const before = tapeState();
@@ -119,12 +128,25 @@ async function follow() {
     if (await followPrinter()) shown(before);
 }
 
+// The focus in box, to keep it once box is drawn again: on a printer by its
+// path and its place among those of the same path, e.g. two demo printers,
+// on another button by its id or its data attributes
+function focusIn(box) {
+    const had = box.contains(document.activeElement) ? document.activeElement : null;
+    const key = !had ? '' : had.dataset.path !== undefined ? `[data-path="${CSS.escape(had.dataset.path)}"]`
+        : had.id ? '#' + CSS.escape(had.id) : had.getAttributeNames().filter(n => n.startsWith('data-')).map(n => `[${n}]`).join('');
+    const n = key ? $$(key, box).indexOf(had) : -1;
+    return () => {
+        const again = n >= 0 && $$(key, box)[n];
+        if (again) again.focus();
+    };
+}
+
 function drawPrinters() {
     const box = $('.pp');
     if (!box) return;
     // Drawn again, e.g. as a look for printers answers, the focus stays
-    const had = box.contains(document.activeElement) ? document.activeElement : null;
-    const path = had ? had.dataset.path : undefined, id = had && had.id;
+    const refocus = focusIn(box);
     const list = S.printers.map((p, k) => {
         const st = printerState(p);
         const on = S.printer === p;
@@ -157,8 +179,7 @@ function drawPrinters() {
     $('#look').onclick = look;
     $('#toSettings').onclick = () => closeLayer(true);
     if (S.printer) bindCalibration(box, S.printer, () => shown(tapeState()));
-    const again = path !== undefined ? $$('[data-path]', box).find(b => b.dataset.path === path) : id ? $('#' + id, box) : null;
-    if (again) again.focus();
+    refocus();
 }
 // Looks for printers asked for here, the button says so until they are done
 let looking = 0;
@@ -171,7 +192,9 @@ async function look() {
     } finally {
         looking--;
         drawPrinters();
-        if (focused && $('#look')) $('#look').focus();
+        // Back on the button, where the focus fell off it as it was disabled
+        const lost = !document.activeElement || document.activeElement === document.body;
+        if (focused && lost && $('#look')) $('#look').focus();
     }
 }
 function openPrinters() {
@@ -181,8 +204,8 @@ function openPrinters() {
         openLayer(`<div class="pp pop-card" role="dialog" aria-label="Printers" style="top:${esc(r.bottom + 8)}px;right:${esc(Math.max(8, innerWidth - r.right))}px"></div>`, 'clear');
     }
     drawPrinters();
-    // Opened, it looks for printers unless anyone looked within a minute: a
-    // printer on Bluetooth that was off is paged again each time
+    // Opened, it looks for printers that did not answer, e.g. on Bluetooth
+    // switched on meanwhile, unless anyone looked within a minute
     refresh('auto');
 }
 
@@ -472,7 +495,7 @@ async function receiveShared() {
     mountPhone();
     mountQueue();
     renderChip();
-    await Promise.all([refresh(true), loadDemos(), loadSaved(), carryOverLabelSettings()]);
+    await Promise.all([refresh('auto'), loadDemos(), loadSaved(), carryOverLabelSettings()]);
     await receiveShared();
     S.history.forEach(h => { if (h.state === 'printing' && !h.job) { h.state = 'failed'; h.message = 'The page was closed while printing'; } });
     resolvePending();

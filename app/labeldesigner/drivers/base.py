@@ -314,8 +314,8 @@ class Driver:
         return state
 
     def bluetooth_status(self, device: str, query, fresh: bool = False) -> dict:
-        """The status of a printer on bt://: its last answer from after the
-        label designer last looked for printers or a job, see ask_again(),
+        """The status of a printer on bt://: its last answer from after someone
+        last asked to look for printers or a job, see ask_again(),
         where that told no error, so that an error goes once it is fixed, else
         what query() tells. A fresh query, from followed_status(), asks one
         whose connection is kept, so that the connection closes once no label
@@ -324,7 +324,7 @@ class Driver:
         asked, state = _last_answers.get(devices.lock_key(device), (-1.0, None))
         told = not fresh or devices.saves_energy(device)
         # Whatever its age while classic Bluetooth is searched, which paging it would end
-        if state and (told and not state.get('errors') and asked >= devices.looked or devices.classic_search.is_set()):
+        if state and (told and not state.get('errors') and asked >= devices.asked_to_look or devices.classic_search.is_set()):
             return dict(state)
         state = query()
         # One a job holds was not asked

@@ -193,7 +193,9 @@ def test_looking_for_printers_says_so_until_it_is_done(designer):
     designer.evaluate('() => { labelEditor.poll(); }')
     designer.wait_for_timeout(300)
     assert len(asked) == before
-    while not held:
+    for _ in range(100):
+        if held:
+            break
         designer.wait_for_timeout(50)
     held[0].continue_()
     designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
@@ -206,14 +208,87 @@ def test_looking_for_printers_says_so_until_it_is_done(designer):
     assert len(asked) > before
 
 
-def test_the_printers_drawn_again_keep_the_focus(designer):
-    opened(designer)
-    path = designer.evaluate('() => labelEditor.S.printers[0].path')
-    designer.focus('.pp [data-p="0"]')
-    # As every 20 s in a tab that is shown
+def polled(designer):
+    """Ask for the printers as every 20 s in a tab that is shown, and wait for the answer."""
     designer.evaluate('() => { window.listedBefore = labelEditor.S.printers; Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
     designer.wait_for_function('() => labelEditor.S.printers !== window.listedBefore')
-    assert designer.evaluate('() => document.activeElement.dataset.path') == path
+
+
+@pytest.mark.parametrize('row', [0, 1])
+def test_the_printers_drawn_again_keep_the_focus(designer, row):
+    # Also on one of two printers of the same path, e.g. two demo printers
+    def twice(route):
+        response = route.fetch()
+        told = response.json()
+        told['printers'] = [told['printers'][0], {**told['printers'][0], 'name': 'Second'}, *told['printers'][1:]]
+        route.fulfill(response=response, json=told)
+    designer.route('**/api/printer_status', twice)
+    designer.route('**/api/printer_status?look=*', twice)
+    opened(designer)
+    designer.focus(f'.pp [data-p="{row}"]')
+    polled(designer)
+    assert designer.evaluate('() => document.activeElement.dataset.p') == str(row)
+
+
+@pytest.mark.parametrize('moved', [False, True])
+def test_looking_for_printers_leaves_the_focus_where_it_went_meanwhile(designer, moved):
+    held = []
+    designer.route('**/api/printer_status?look=1', lambda route: held.append(route))
+    opened(designer)
+    designer.focus('.pp #look')
+    designer.keyboard.press('Enter')
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Looking..."')
+    if moved:
+        designer.focus('.pp [data-p="0"]')
+    for _ in range(100):
+        if held:
+            break
+        designer.wait_for_timeout(50)
+    held[0].continue_()
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
+    assert designer.evaluate('() => document.activeElement.id || document.activeElement.dataset.p') == ('0' if moved else 'look')
+
+
+def test_refreshes_asked_for_while_one_runs_are_one(designer):
+    # Each asks every printer, a slow server would get them all at once later
+    opened(designer)
+    designer.keyboard.press('Escape')
+    held, asked = [], []
+    designer.route('**/api/printer_status', lambda route: held.append(route))
+    designer.route('**/api/printer_status?look=*', lambda route: held.append(route))
+    designer.on('request', lambda request: '/api/printer_status' in request.url and 'printer=' not in request.url and asked.append(request.url))
+    designer.evaluate('() => { Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
+    for _ in range(100):
+        if held:
+            break
+        designer.wait_for_timeout(50)
+    designer.evaluate('() => { labelEditor.poll(); labelEditor.poll(); }')
+    designer.click('#printerChip')
+    designer.wait_for_timeout(300)
+    assert len(asked) == 1
+    held.pop(0).continue_()
+    for _ in range(100):
+        if held:
+            break
+        designer.wait_for_timeout(50)
+    held.pop(0).continue_()
+    designer.wait_for_timeout(500)
+    # The one waiting looks as the list opened
+    assert len(asked) == 2 and asked[1].endswith('?look=auto')
+
+
+def test_the_label_designer_opened_looks_for_printers_as_its_list_does(browser, server):
+    # Loaded again within a minute it does not look again: a printer that
+    # saves energy is asked only where someone asks to look for printers
+    context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
+    page = context.new_page()
+    looks = []
+    page.on('request', lambda request: 'look=' in request.url and looks.append(request.url.split('look=')[1]))
+    page.goto(server + '/labeldesigner/')
+    page.wait_for_selector('#field .ln')
+    page.wait_for_function('() => window.labelEditor && labelEditor.S.printers.length > 0')
+    context.close()
+    assert looks == ['auto']
 
 
 @pytest.mark.parametrize('ask', ['poll', 'follow'])

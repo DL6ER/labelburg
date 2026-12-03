@@ -113,12 +113,15 @@ classic_search = threading.Event()
 # Wi-Fi, which shares it, slowed down to seconds. Why, and when it was last
 # asked, by lock key.
 _unanswered: dict[str, tuple[Exception, float]] = {}
-# Those of _unanswered when the label designer last looked for printers
+# Those of _unanswered when the label designer looked for printers, until
+# they answer: a second look during the search of the first leaves them alone
 _looked_for: dict[str, tuple[Exception, float]] = {}
 ASK_AGAIN = 10
-# When the label designer last asked to look for printers. Printers that beep
-# at each connection are asked only then and when printing.
+# When the label designer last looked for printers, and when someone last
+# asked it to. Printers that beep at each connection are asked only then and
+# when printing.
 looked = 0.0
+asked_to_look = 0.0
 # The printers, by lock key, whose drivers close the connection soon after each
 # print and status query instead of keeping it, as their settings say
 saving_energy: frozenset = frozenset()
@@ -236,6 +239,7 @@ def note_answer(device_specifier: str, error: Exception | None = None, followed:
         _unanswered[key] = (error, asked)
     else:
         _unanswered.pop(key, None)
+        _looked_for.pop(key, None)
 
 
 def looked_within(seconds: float) -> bool:
@@ -243,13 +247,18 @@ def looked_within(seconds: float) -> bool:
     return bool(looked) and time.monotonic() - looked < seconds
 
 
-def look_again():
+def look_again(asked: bool = True):
     """Look for the printers that did not answer at the next status query,
-    once classic Bluetooth is not searched, see unanswered_when_looked()."""
-    global looked, _looked_for
-    looked = time.monotonic()
-    _looked_for = dict(_unanswered)
-    _unanswered.clear()
+    once classic Bluetooth is not searched, see unanswered_when_looked().
+    asked: someone asked to, the printers that answered are asked again too,
+    see Driver.bluetooth_status()."""
+    global looked, asked_to_look
+    with _waits:
+        looked = time.monotonic()
+        if asked:
+            asked_to_look = looked
+        _looked_for.update(_unanswered)
+        _unanswered.clear()
     # The search for them does not start while a printer is paged
     with _asked_again_done:
         _asked_again_done.wait_for(lambda: not _asked_again, timeout=GIVING_WAY)

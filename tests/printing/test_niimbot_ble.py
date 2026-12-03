@@ -449,6 +449,20 @@ def test_a_b1_that_saves_energy_tells_its_last_state_between_prints(b1, le, monk
     assert len(le.addresses) == 2
 
 
+def test_a_b1_that_saves_energy_is_left_alone_by_a_look_no_one_asked_for(b1, le, monkeypatch):
+    # As the label designer or its list of printers opens: it beeps at each
+    # connection
+    closing_soon(monkeypatch)
+    monkeypatch.setattr(devices, 'looked', 0.0)
+    b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
+    b1.get(STATUS)
+    assert closed(le, 1)
+    b1.get(STATUS + '?look=auto')
+    assert devices.looked and len(le.addresses) == 1
+    b1.get(STATUS + '?look=1')
+    assert len(le.addresses) == 2
+
+
 @pytest.mark.parametrize('model, device, follow', [
     ('Niimbot/B1', DEVICE, True), ('Niimbot/D110_M', DEVICE, True), ('Niimbot/B1', 'usbip://192.0.2.7/1-4.1.3', True),
     ('QL-800', 'file:///dev/usb/lp0', True), ('QL-800', 'usb://0x04f9:0x209b', True), ('QL-800', '/dev/usb/lp1', True),

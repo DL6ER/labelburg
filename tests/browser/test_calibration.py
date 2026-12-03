@@ -62,6 +62,17 @@ def _printer(designer, model='Niimbot/B1', roll='PZ1TEST00002', path='simulation
     designer.route('**/api/printer_status?look=*', lambda route: route.fulfill(json={**printer, 'printers': [printer], 'selected': path}))
 
 
+def test_the_buttons_of_the_calibration_keep_the_focus_as_the_printers_are_drawn_again(designer):
+    _panel(designer)
+    printer = designer.evaluate('() => labelEditor.S.printer')
+    designer.route('**/api/printer_status', lambda route: route.fulfill(json={**printer, 'printers': [printer], 'selected': printer['path']}))
+    for button in ('[data-cal-dismiss]', '[data-cal-open]'):
+        designer.focus('.pp ' + button)
+        designer.evaluate('() => { window.listedBefore = labelEditor.S.printers; Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
+        designer.wait_for_function('() => labelEditor.S.printers !== window.listedBefore')
+        assert designer.evaluate(f'() => document.activeElement.matches("{button}")')
+
+
 def _panel(designer, **printer):
     """The printers at the printer chip."""
     _printer(designer, **printer)
