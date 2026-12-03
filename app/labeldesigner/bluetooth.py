@@ -11,6 +11,7 @@ import re
 import select
 import socket
 import struct
+import threading
 import time
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,8 @@ ADAPTERS = '/sys/class/bluetooth'
 FIND_WAIT = 3.0
 # When adapter_reaching() searched for each device no search heard, by address
 _sought: dict[str, float] = {}
+# One search at a time: the kernel refuses another on an adapter that searches
+_searching = threading.RLock()
 
 
 def _command(op: int, index: int, params: bytes = b'') -> bytes:
@@ -76,9 +79,12 @@ def adapter_reaching(address: str, looked: float = 0.0) -> str:
     takes any one, which may be out of its reach. Not again until the label
     designer looked for printers since, at looked, e.g. while it is off."""
     address = address.upper()
-    if address not in heard_by and _sought.get(address, float('-inf')) < looked and _adapters() > 1:
-        _sought[address] = time.monotonic()
-        discover(FIND_WAIT)
+    if address not in heard_by and _adapters() > 1:
+        # After a search that runs, which may hear it
+        with _searching:
+            if address not in heard_by and _sought.get(address, float('-inf')) < looked:
+                _sought[address] = time.monotonic()
+                discover(FIND_WAIT)
     return adapter_for(address)
 
 
@@ -111,7 +117,12 @@ def discover(timeout: float = 5.0, classic: bool = False) -> list[dict]:
     found by address. With classic on classic Bluetooth too, for
     CLASSIC_SEARCH seconds at least, LE alone on an adapter that refuses
     that. Errors, e.g. without an adapter or the right to search, find
-    nothing."""
+    nothing. One that another search runs meanwhile waits for it."""
+    with _searching:
+        return _discover(timeout, classic)
+
+
+def _discover(timeout: float, classic: bool) -> list[dict]:
     found, heard = {}, {}
     # The adapters searched, by index: their address and what is searched
     adapters, kinds, unasked, searching = {}, {}, None, set()

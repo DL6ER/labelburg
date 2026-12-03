@@ -4,6 +4,7 @@ import errno
 import socket
 import struct
 import threading
+import time
 
 import pytest
 
@@ -265,3 +266,42 @@ def test_no_bluetooth_search_without_automatic_detection(detecting):
     client.application.config['PRINTER_PRINTER'] = 'simulation'
     client.get('/labeldesigner/api/printer_status?look=1')
     assert searches == []
+
+
+@pytest.fixture
+def two_adapters(monkeypatch, tmp_path):
+    """Two adapters, a search that takes a while and hears the B1 on the
+    first, the timeouts it was given."""
+    for name in ('hci0', 'hci1'):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(bluetooth, 'ADAPTERS', str(tmp_path))
+    searches = []
+
+    def searching(timeout, classic):
+        searches.append(timeout)
+        time.sleep(0.3)
+        bluetooth.heard_by[B1] = adapter(0)
+        return []
+    monkeypatch.setattr(bluetooth, '_discover', searching)
+    return searches
+
+
+def test_printers_no_search_heard_connected_at_once_share_one_search(two_adapters):
+    # e.g. two status queries at once: the kernel refuses a second search
+    reached = []
+    connecting = [threading.Thread(target=lambda: reached.append(bluetooth.adapter_reaching(B1))) for _ in range(2)]
+    for thread in connecting:
+        thread.start()
+    for thread in connecting:
+        thread.join(5)
+    assert (two_adapters, reached) == ([bluetooth.FIND_WAIT], [adapter(0)] * 2)
+
+
+def test_printer_no_search_heard_is_reached_after_the_search_that_runs(two_adapters):
+    # e.g. the label designer looks for printers meanwhile
+    looking = threading.Thread(target=lambda: bluetooth.discover(5, classic=True))
+    looking.start()
+    time.sleep(0.05)
+    assert bluetooth.adapter_reaching(B1) == adapter(0)
+    looking.join(5)
+    assert two_adapters == [5]
