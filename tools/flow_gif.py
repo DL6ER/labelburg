@@ -92,13 +92,15 @@ def _save(frames, out: str):
 
 def main(out: str):
     app = create_app()
-    # The demo printer is the only printer
-    app.config['PRINTER_PRINTER'] = '?'
+    # Only the demo printer: no search, no printer of PRINTERS from the environment
+    app.config['PRINTER_PRINTER'] = 'simulation'
+    app.config['PRINTERS'] = []
     app.config['PRINTER_MODEL'] = 'QL-800'
     app.config['LABEL_DEFAULT_SIZE'] = '62x29'
     printer.USB_PRINTER_DEVICES = []
     printer.ARP_TABLE = os.devnull
     printer.NETWORK_DISCOVERY = False
+    printer.BLUETOOTH_DISCOVERY = False
     devices.found_usb_printers = lambda: ([], [])
     with tempfile.TemporaryDirectory() as labels:
         app.config['LABEL_REPOSITORY_DIR'] = labels
