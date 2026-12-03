@@ -6,6 +6,7 @@ import logging
 import os
 import socket
 import struct
+import threading
 import time
 
 import pytest
@@ -237,6 +238,22 @@ def test_b1_is_connected_once_more_where_the_adapter_could_not_set_up_the_connec
     le.failures = failures
     errors = b1.get(STATUS).get_json()['printers'][0]['errors']
     assert (le.tries, not errors) == (2, answered)
+
+
+def test_b1_is_connected_for_a_print_once_a_search_of_classic_bluetooth_ended(b1, le):
+    # Linux holds an LE connection meanwhile and may fail it as the search ends
+    devices.classic_search.set()
+    response = []
+    thread = threading.Thread(target=lambda: response.append(b1.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT})), daemon=True)
+    try:
+        thread.start()
+        time.sleep(0.3)
+        assert le.tries == 0
+    finally:
+        devices.classic_search.clear()
+    thread.join(10)
+    assert le.tries == 1 and outcome(b1, response[0]) == ('printed', '')
 
 
 def test_b1_on_bluetooth_le_tells_it_needs_python_3_14(b1, le, monkeypatch):
