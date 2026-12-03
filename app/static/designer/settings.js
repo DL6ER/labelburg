@@ -718,7 +718,7 @@ function connections() {
             note: 'With PAPERLESS_URL and PAPERLESS_TOKEN set for this server the numbers continue where those in Paperless end.',
         },
         {
-            name: 'Webhook', doc: 'README.md#api',
+            name: 'Webhook', doc: 'docs/api.md',
             what: 'Other programs send images to print. It is off unless WEBHOOK_PASSWORD is set for this server.',
             rows: [['Address', `${root}/api/webhook/print`],
                 ['Example', `curl -X POST ${root}/api/webhook/print -H "Authorization: Bearer $WEBHOOK_PASSWORD" -F images=@label.png`]],
