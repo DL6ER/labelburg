@@ -12,7 +12,6 @@ import tempfile
 import threading
 
 from PIL import Image
-from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -35,6 +34,7 @@ def _preview(page):
 
 def _record(url: str) -> list[tuple[Image.Image, int]]:
     """The frames of the flow, each with how long it shows in ms."""
+    from playwright.sync_api import sync_playwright
     frames = []
 
     def shot(page, ms):
@@ -89,17 +89,23 @@ def _save(frames, out: str):
                    loop=0, optimize=True, disposal=1)
 
 
-def main(out: str):
+def make_app(folder: str, patch=setattr):
+    """The label designer of the recording, isolated as the tests are, see
+    tests/isolation.py, with its labels in folder."""
     app = create_app()
     # Only the demo printer, also where PRINTERS of the environment names others
     app.config['PRINTER_PRINTER'] = 'simulation'
     app.config['PRINTERS'] = []
     app.config['PRINTER_MODEL'] = 'QL-800'
     app.config['LABEL_DEFAULT_SIZE'] = '62x29'
+    app.config['LABEL_REPOSITORY_DIR'] = folder
+    isolate(patch, folder)
+    return app
+
+
+def main(out: str):
     with tempfile.TemporaryDirectory() as folder:
-        # Isolated as the tests are, see tests/isolation.py
-        isolate(setattr, folder)
-        app.config['LABEL_REPOSITORY_DIR'] = folder
+        app = make_app(folder)
         server = make_server('127.0.0.1', 0, app, threaded=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

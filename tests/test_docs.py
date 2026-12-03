@@ -1,6 +1,6 @@
 """What the README and the guides tell users to do is where they look."""
 import datetime
-import fnmatch
+import functools
 import glob
 import importlib.util
 import os
@@ -37,11 +37,24 @@ def test_the_dates_of_the_languages_are_as_labels_print_them():
     assert [row[1:] for row in rows] == [[format_date(when, f, language) for f in ('%A, %-d %B %Y', '%B %Y')] for language in ('', *LANGUAGES)]
 
 
-def _anchors(path: str) -> set[str]:
-    """The anchors GitHub gives the headings of a Markdown file."""
+def _slug(heading: str) -> str:
+    """The anchor GitHub gives a heading."""
+    return re.sub(r'[^\w -]', '', heading.strip().lower()).replace(' ', '-')
+
+
+@functools.cache
+def _anchors(path: str) -> frozenset[str]:
+    """The anchors of the headings of a Markdown file, those of code blocks
+    left out, the same heading again with -1, -2 and so on."""
+    anchors, fenced = [], False
     with open(path, encoding='utf-8') as fh:
-        return {re.sub(r'[^\w -]', '', line.lstrip('#').strip().lower()).replace(' ', '-')
-                for line in fh if line.startswith('#')}
+        for line in fh:
+            if line.startswith('```'):
+                fenced = not fenced
+            elif line.startswith('#') and not fenced:
+                anchor = _slug(line.lstrip('#'))
+                anchors.append(anchor if anchor not in anchors else f'{anchor}-{anchors.count(anchor)}')
+    return frozenset(anchors)
 
 
 def _text_files() -> list[str]:
@@ -66,9 +79,17 @@ def test_every_pointer_to_a_section_of_the_guides_finds_it():
         # Sections named in words, e.g. 'see "Image tags" in docs/setup.md'
         for name, target in re.findall(r'"([^"]+)" in (docs/[\w-]+\.md)', text):
             page = os.path.join(ROOT, target)
-            if not os.path.isfile(page) or re.sub(r'[^\w -]', '', name.lower()).replace(' ', '-') not in _anchors(page):
+            if not os.path.isfile(page) or _slug(name) not in _anchors(page):
                 found.append((where, f'{name} in {target}'))
     assert found == []
+
+
+def _glob_matches(pattern: str, path: str) -> bool:
+    """Whether a path filter of GitHub Actions matches path: * within a
+    folder, ** across folders."""
+    regex = ''.join('.*' if part == '**' else '[^/]*' if part == '*' else re.escape(part)
+                    for part in re.split(r'(\*\*|\*)', pattern))
+    return re.fullmatch(regex, path) is not None
 
 
 def test_the_website_is_built_for_a_pull_request_that_changes_a_file_the_readme_links():
@@ -78,7 +99,7 @@ def test_the_website_is_built_for_a_pull_request_that_changes_a_file_the_readme_
                    if not target.startswith(('http://', 'https://', '#', 'mailto:'))}
     with open(os.path.join(ROOT, '.github', 'workflows', 'pages.yml'), encoding='utf-8') as fh:
         paths = [path.strip() for path in re.search(r'pull_request:\s*paths: \[([^\]]*)\]', fh.read()).group(1).split(',')]
-    assert [target for target in sorted(targets) if not any(fnmatch.fnmatch(target, path) for path in paths)] == []
+    assert [target for target in sorted(targets) if not any(_glob_matches(path, target) for path in paths)] == []
 
 
 def test_the_website_shows_its_cards_instead_of_the_readme_line_that_says_the_same():
@@ -95,3 +116,14 @@ def test_the_website_shows_its_cards_instead_of_the_readme_line_that_says_the_sa
     assert free not in site and build.NOT_ON_SITE not in site
     assert 'Try it without a printer' in site and '\n## Get started' in site
     assert 'class="points"' in template and '100% free' in template
+
+
+def test_anchors_are_those_github_gives(tmp_path):
+    page = tmp_path / 'page.md'
+    page.write_text('# Setup\n\n## Host names\n\n```bash\n# Not a heading\n```\n\n## Host names\n\n### `PRINTER_MODEL`\n', encoding='utf-8')
+    assert _anchors(str(page)) == {'setup', 'host-names', 'host-names-1', 'printer_model'}
+
+
+def test_path_filters_match_as_on_github():
+    assert _glob_matches('docs/**', 'docs/sub/page.md') and _glob_matches('docs/*', 'docs/page.md')
+    assert not _glob_matches('docs/*', 'docs/sub/page.md') and not _glob_matches('README.md', 'docs/README.md')

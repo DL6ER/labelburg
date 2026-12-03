@@ -17,9 +17,9 @@ sync_api = pytest.importorskip('playwright.sync_api')
 from werkzeug.serving import make_server  # noqa: E402
 
 from app import create_app  # noqa: E402
-from app.labeldesigner import print_store, printer  # noqa: E402
+from app.labeldesigner import print_store  # noqa: E402
 from app.labeldesigner.routes import restore_print_queue  # noqa: E402
-from app.labeldesigner.drivers import devices  # noqa: E402
+from tests.isolation import isolate  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -40,10 +40,7 @@ def app(tmp_path_factory):
             shutil.copy(os.path.join(REPO_ROOT, 'labels', name), repo)
     app.config['LABEL_REPOSITORY_DIR'] = str(repo)
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(printer, 'USB_PRINTER_DEVICES', [])
-        patch.setattr(devices, 'found_usb_printers', lambda: ([], []))
-        patch.setattr(printer, 'ARP_TABLE', os.devnull)
-        patch.setattr(printer, 'NETWORK_DISCOVERY', False)
+        isolate(patch.setattr, str(tmp_path_factory.mktemp('isolated')))
         # The printed labels are kept with the copy
         patch.setattr(print_store, 'ENABLED', True)
         patch.setattr(print_store, 'FOLDER', None)
