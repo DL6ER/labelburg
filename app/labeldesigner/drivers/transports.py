@@ -35,6 +35,9 @@ GIVE_WAY_WITHIN = 0.05
 # Seconds before a connection over classic Bluetooth is set up again where
 # the adapter is setting up a link to the printer already, see rfcomm()
 ALREADY_WAIT = 0.5
+# Seconds a connection on Bluetooth LE waits at most for a search of classic
+# Bluetooth beyond the end the search told, see after_classic_search()
+SEARCH_ENDS = 1
 
 
 def bt_address(device: str, channel: int) -> tuple[str, int]:
@@ -151,6 +154,31 @@ def rfcomm(device: str, channel: int) -> socket.socket:
             if e.errno != errno.EALREADY or time.monotonic() + ALREADY_WAIT >= deadline:
                 raise
         _pause(ALREADY_WAIT)
+
+
+def ready_le(device: str):
+    """Ready to connect to a printer on Bluetooth LE, as a status query gets
+    before it locks the printer, which a job waits for meanwhile: its adapter
+    searched for and no search of classic Bluetooth running, see _connected()."""
+    kept = _kept.get(devices.lock_key(device))
+    if kept is not None and not kept.broken:
+        return
+    # A search of classic Bluetooth searches Bluetooth LE too
+    if not devices.classic_search.is_set():
+        bluetooth.adapter_reaching(bt_address(device, 0)[0], devices.looked)
+    after_classic_search()
+
+
+def after_classic_search():
+    """Wait while classic Bluetooth is searched, which a connection on Bluetooth
+    LE set up meanwhile may fail as it ends, at most until that search ends."""
+    waits = time.monotonic()
+    while devices.classic_search.is_set():
+        # One that waits for another search ends at most a search later
+        ends = bluetooth.classic_ends or waits + 2 * bluetooth.search_seconds(bluetooth.CLASSIC_SEARCH, True)
+        if time.monotonic() >= ends + SEARCH_ENDS:
+            return
+        _pause(GIVE_WAY_WITHIN)
 
 
 def _pause(seconds: float):
@@ -380,17 +408,9 @@ class LeLink:
         self._open()
 
     def _open(self):
-        self.s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
-        self.s.settimeout(CONNECT_WAIT)
         self.mtu, self.unread = 23, b''
+        self.s = self._connected()
         try:
-            self.s.bind((bluetooth.adapter_for(self.mac), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
-            try:
-                connect(self.s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
-            except TimeoutError as e:
-                # Not advertising, e.g. switched off: as classic Bluetooth
-                # tells of a printer it cannot page
-                raise OSError(errno.EHOSTDOWN, 'Host is down') from e
             told = self._ask(0x02, struct.pack('<H', ATT_MTU))
             self.mtu = min(ATT_MTU, struct.unpack('<H', told[:2])[0])
             self.value, end = self._characteristic(self.characteristic)
@@ -401,6 +421,36 @@ class LeLink:
         except (OSError, self.error, self.no_answer):
             self.s.close()
             raise
+
+    def _connected(self) -> socket.socket:
+        """A connection to the printer, set up once more where the adapter
+        could not, e.g. as a search on it ended: Linux tells ENOSYS. Not
+        waiting for another search, as the printer is locked."""
+        for again in (False, True):
+            s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+            s.settimeout(CONNECT_WAIT)
+            try:
+                s.bind((bluetooth.adapter_reaching(self.mac, devices.looked, wait=0), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                after_classic_search()
+                connect(s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                return s
+            except TimeoutError as e:
+                s.close()
+                bluetooth.forget(self.mac)
+                # Not advertising, e.g. switched off: as classic Bluetooth
+                # tells of a printer it cannot page
+                raise OSError(errno.EHOSTDOWN, 'Host is down') from e
+            except devices.GaveWay:
+                s.close()
+                raise
+            except OSError as e:
+                s.close()
+                if e.errno != errno.ENOSYS or again:
+                    bluetooth.forget(self.mac)
+                    raise
+            except BaseException:
+                s.close()
+                raise
 
     def _ask(self, op: int, data: bytes) -> bytes | None:
         """The answer to an attribute request, None if the printer has no
