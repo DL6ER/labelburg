@@ -107,6 +107,7 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(devices, 'saving_energy', frozenset())
     monkeypatch.setattr(base, '_last_answers', {})
     monkeypatch.setattr(transports, '_kept', {})
+    monkeypatch.setattr(transports, '_closed', {})
     monkeypatch.setattr(devices, '_unreached', {})
     monkeypatch.setattr(devices, 'classic_search', threading.Event())
     monkeypatch.setattr(escpos_driver, '_told', {})

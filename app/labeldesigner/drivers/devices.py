@@ -119,7 +119,7 @@ ASK_AGAIN = 10
 # When the label designer last asked to look for printers. Printers that beep
 # at each connection are asked only then and when printing.
 looked = 0.0
-# The printers, by lock key, whose drivers close the connection after each
+# The printers, by lock key, whose drivers close the connection soon after each
 # print and status query instead of keeping it, as their settings say
 saving_energy: frozenset = frozenset()
 
