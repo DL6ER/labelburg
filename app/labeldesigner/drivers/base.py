@@ -6,6 +6,7 @@ drivers/__init__.py lists it. The label designer, the API and the printer
 detection use printers only through this interface."""
 
 import contextlib
+import math
 import re
 import time
 from dataclasses import dataclass
@@ -190,11 +191,12 @@ class Driver:
         position is calibrated with a calibration label, whether it is
         told how it finds its labels, see diecut.SENSINGS, whether it
         has two rolls to print on, the one chosen in its settings (side),
-        and the model it is shown as, see shown_as, empty for none."""
+        the model it is shown as, see shown_as, empty for none, and, of one
+        without a cutter here, whether it cuts as it is set up itself."""
         return {'qualities': ['fast', 'quality'], 'high_res': False, 'cutter': True, 'manual_cutter': False,
                 'half_cut': False, 'chain': False, 'feed_waste': False, 'colors': self.colors(model),
                 'never_cut': '', 'leaves_turned': False, 'lead_mm': 0, 'vendor': self.vendor, 'calibration': False,
-                'sensing': False, 'two_rolls': False, 'shown_as': self.shown_as.get(model, '')}
+                'sensing': False, 'two_rolls': False, 'shown_as': self.shown_as.get(model, ''), 'cut_on_printer': False}
 
     def keeps_connection(self, device: str, model: str) -> bool:
         """Whether the driver keeps its connection to the printer between
@@ -277,16 +279,22 @@ class Driver:
     def noted_status(self, device: str, query, fresh: bool = False) -> dict:
         """The status query() tells, noted whether the printer answered, see
         devices.note_answer(). One that did not answer is not looked for at
-        every status query. A fresh one, see bluetooth_status(), asks one on
-        Bluetooth again every devices.ASK_AGAIN seconds unless it saves
-        energy, at once where its connection dropped. A connection it sets up
-        gives way to any other use of Bluetooth, see devices.giving_way(),
-        also the first one after a look for printers."""
+        every status query, nor while classic Bluetooth is searched where it
+        did not answer before the label designer looked for printers. A fresh
+        one, see bluetooth_status(), asks one on Bluetooth again every
+        devices.ASK_AGAIN seconds unless it saves energy, at once where its
+        connection dropped. A connection it sets up gives way to any other use
+        of Bluetooth, see devices.giving_way(), also the first one after a look
+        for printers."""
         error = devices.unanswered_before(device)
+        if error is None and device.startswith('bt://') and devices.classic_search.is_set() \
+                and (before := devices.unanswered_when_looked(device)):
+            raise before.with_traceback(None)
         follows = fresh and device.startswith('bt://') and not devices.saves_energy(device)
         if error and not (follows and devices.ask_again_now(device)):
             # The traceback of the last time only, it grew at every query
             raise error.with_traceback(None)
+        started = time.monotonic()
         try:
             with devices.giving_way(device) if follows else contextlib.nullcontext():
                 state = query()
@@ -295,7 +303,9 @@ class Driver:
                 raise
             raise error.with_traceback(None) from None
         except self.errors as e:
-            devices.note_answer(device, e, follows)
+            # Looked for meanwhile, it is looked for again
+            if started >= devices.looked:
+                devices.note_answer(device, e, follows)
             raise
         devices.note_answer(device)
         return state
@@ -310,7 +320,8 @@ class Driver:
         devices.saves_energy(). Other printers are always asked."""
         asked, state = _last_answers.get(devices.lock_key(device), (-1.0, None))
         told = not fresh or devices.saves_energy(device)
-        if told and state and not state.get('errors') and asked >= devices.looked:
+        # Whatever its age while classic Bluetooth is searched, which paging it would end
+        if state and (told and not state.get('errors') and asked >= devices.looked or devices.classic_search.is_set()):
             return dict(state)
         state = query()
         # One a job holds was not asked
@@ -325,8 +336,11 @@ class Driver:
             _last_answers[devices.lock_key(device)] = (time.monotonic(), dict(state))
 
     def ask_again(self, device: str):
-        """Ask the printer at the next status query, see bluetooth_status()."""
-        _last_answers.pop(devices.lock_key(device), None)
+        """Ask the printer at the next status query, see bluetooth_status().
+        Its last answer stays for a search of classic Bluetooth."""
+        key = devices.lock_key(device)
+        if key in _last_answers:
+            _last_answers[key] = (-math.inf, _last_answers[key][1])
 
     def note_settings(self, device: str, settings: dict):
         """Take the settings of a printer as the server read them last, see
