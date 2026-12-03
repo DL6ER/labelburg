@@ -401,6 +401,28 @@ def test_printer_of_labels_stays_another_printer(fake_printer):  # noqa: F811
     assert adding.identify('tcp://127.0.0.1', 'local')['model'] == 'Other/IPP-203'
 
 
+def paper_by_size(x: int, y: int) -> bytes:
+    """media-col-ready as the Brother MFC-L3760CDW tells the paper in its
+    tray: by its size and margins, without a name, and no media-ready."""
+    def member(name, tag, value):
+        return attribute(ipp.TAG_MEMBER_NAME, '', name.encode()) + attribute(tag, '', value)
+    size = member('x-dimension', ipp.TAG_INTEGER, struct.pack('>i', x)) + member('y-dimension', ipp.TAG_INTEGER, struct.pack('>i', y))
+    margins = b''.join(member(f'media-{side}-margin', ipp.TAG_INTEGER, struct.pack('>i', 432)) for side in ('bottom', 'left', 'right', 'top'))
+    return (attribute(ipp.TAG_BEGIN_COLLECTION, 'media-col-ready', b'')
+            + attribute(ipp.TAG_MEMBER_NAME, '', b'media-size') + attribute(ipp.TAG_BEGIN_COLLECTION, '', b'')
+            + size + attribute(ipp.TAG_END_COLLECTION, '', b'')
+            + margins + member('media-source', ipp.TAG_KEYWORD, b'main')
+            + attribute(ipp.TAG_END_COLLECTION, '', b''))
+
+
+@pytest.mark.parametrize('x, y, model', [(21000, 29700, OFFICE), (29700, 21000, OFFICE), (21590, 27940, OFFICE), (21540, 27990, OFFICE),
+                                         (6200, 10000, 'Other/IPP')])
+def test_office_printer_that_tells_its_paper_by_size_alone(fake_printer, x, y, model):  # noqa: F811
+    # A4 or US Letter either way round, and not a label of the same answer
+    fake_printer['body'] = office_attributes(media=())[:-1] + paper_by_size(x, y) + b'\x03'
+    assert adding.identify(f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print', 'local')['model'] == model
+
+
 def test_queue_of_cups_of_a_label_printer_stays_another_printer(fake_printer):  # noqa: F811
     # CUPS lists A4 among the paper of a label printer, its labels are loaded
     fake_printer['body'] = printer_attributes(loaded=None, resolutions=(300,), default=300, ready=('custom_62x100mm_62x100mm',))[:-1] \

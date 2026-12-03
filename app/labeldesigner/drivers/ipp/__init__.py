@@ -55,6 +55,9 @@ OFFERED = (*ASKED, 'printer-resolution-default')
 # Of an office printer also its paper: the pages it takes, how it is asked
 # for them, its margins and whether it prints on both sides
 MARGINS = tuple(f'media-{side}-margin-supported' for side in ('top', 'bottom', 'left', 'right'))
+# Hundredths of a millimeter the size of paper told without its name may be
+# off that of A4 or US Letter, see _page()
+PAGE_SLACK = 100
 PAPER = ('media-supported', 'media-col-supported', *MARGINS, 'sides-supported')
 OFFICE_ASKED = (*ASKED, *PAPER)
 # How fast an office printer prints a page, about, in mm/s, and the seconds a
@@ -157,14 +160,31 @@ def _labels(media) -> bool:
             or isinstance(source, str) and 'roll' in source or isinstance(name, str) and _labels(name))
 
 
+def _page(media) -> str | None:
+    """The name of paper of media-ready or media-col-ready, of paper told by
+    its size alone, e.g. by a Brother MFC-L3760CDW, that of A4 or US Letter
+    where it is one, either way round, within PAGE_SLACK."""
+    if isinstance(media, str):
+        return media
+    if not isinstance(media, dict):
+        return None
+    if isinstance(media.get('media-size-name'), str):
+        return media['media-size-name']
+    size = media.get('media-size') if isinstance(media.get('media-size'), dict) else {}
+    told = (size.get('x-dimension'), size.get('y-dimension'))
+    if not all(isinstance(value, int) for value in told):
+        return None
+    return next((name for page, name in documents.PAGES.items()
+                 if any(all(abs(a - b) <= PAGE_SLACK for a, b in zip(told, way)) for way in (page, page[::-1]))), None)
+
+
 def office(attributes: dict) -> str | None:
     """OFFICE for a printer that tells no labels but A4 or US Letter paper
     loaded, among its media where it tells none loaded, and takes a format
     pages are sent in, else None. A queue of CUPS of a label printer lists A4
     among its media."""
-    ready = {media.get('media-size-name') if isinstance(media, dict) else media
-             for key in ('media-ready', 'media-col-ready') for media in _listed(attributes.get(key))}
-    told = {name for name in ready if isinstance(name, str)} or {
+    ready = [media for key in ('media-ready', 'media-col-ready') for media in _listed(attributes.get(key))]
+    told = {_page(media) for media in ready} if ready else {
         name for name in _listed(attributes.get('media-supported')) if isinstance(name, str)}
     if tells_labels(attributes) or not told & set(documents.PAGES.values()):
         return None
