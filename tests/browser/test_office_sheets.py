@@ -4,6 +4,7 @@ partly used goes on, the printer's card in the Settings. Nothing of it shows
 with a label printer."""
 import json
 import os
+import re
 import time
 from urllib.parse import parse_qs
 from urllib.request import urlopen
@@ -321,8 +322,12 @@ def test_the_card_of_an_office_printer(designer, server, app):  # noqa: F811
     designer.click('#setPrinters [data-cal-open]')
     designer.wait_for_selector('.cal-dialog')
     dialog = designer.inner_text('.cal-dialog')
-    for shown in ('Put a label sheet in the printer.', 'Print test sheet', 'Read the number where each scale crosses the cut.', 'Across', 'Down'):
+    for shown in ('Print the test sheet on a label sheet, then read it as the picture shows.', 'Print test sheet', 'Across', 'Down'):
         assert shown in dialog
+    # One hint, and a picture told without figures
+    assert designer.locator('.cal-dialog p:not(#calResult)').count() == 1
+    assert not re.search(r'[0-9]', designer.get_attribute('.cal-example', 'alt'))
+    assert 'label_size=sheet-l7160' in designer.get_attribute('.cal-example', 'src')
     assert designer.locator('#calAcross option').count() == 14
     with designer.expect_request(lambda r: r.url.endswith('/api/calibration') and r.method == 'POST') as request:
         designer.select_option('#calAcross', '-1')

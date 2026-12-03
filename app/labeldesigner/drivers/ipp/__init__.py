@@ -415,15 +415,6 @@ def page_refused(label: Label, attributes: dict) -> str:
     return NO_PAGE.format(catalog.PAGE_NAMES[catalog.of(label.identifier).page])
 
 
-def _test_sheet_for(label: Label) -> Label:
-    """The sheet a test sheet is drawn for: of a sheet of one label, the
-    first sheet of several labels of its page."""
-    if sheets.per_sheet(label) > 1:
-        return label
-    page = catalog.of(label.identifier).page
-    return next(sheet for sheet in SHEETS if sheets.per_sheet(sheet) > 1 and catalog.of(sheet.identifier).page == page)
-
-
 @functools.cache
 def _sheet_for(label_size: str) -> str:
     """The sheet of labels a label made for label_size prints on: the first
@@ -499,17 +490,18 @@ class Ipp(Driver):
                     leaves_turned=True, model_shown=self.shown_as[model].split('/')[-1])
 
     def calibration_kind(self, model, label_size):
-        return calibration.KIND if model == OFFICE else ''
+        # A sheet of one label has no cut for the scales of a test sheet to cross
+        sheet = next((size for size in SHEETS if size.identifier == label_size), None)
+        return calibration.KIND if model == OFFICE and sheet is not None and sheets.per_sheet(sheet) > 1 else ''
 
     def calibration_job(self, queue):
         sheet = next(size for size in SHEETS if size.identifier == queue.label_size)
-        drawn = _test_sheet_for(sheet)
-        return Job(sheet, [sheets.shifted(drawn, calibration.test_sheet(drawn), queue.offset)])
+        return Job(sheet, [sheets.shifted(sheet, calibration.test_sheet(sheet), queue.offset)])
 
-    def calibration_example(self, kind):
+    def calibration_example(self, kind, label_size=''):
         if kind != calibration.KIND:
             raise ValueError(calibration.KIND_MESSAGE)
-        return calibration.example(SHEETS[1])
+        return calibration.example(next((size for size in SHEETS if size.identifier == label_size and sheets.per_sheet(size) > 1), SHEETS[1]))
 
     def status(self, device, model, unconfirmed=False):
         return self.noted_status(device, lambda: _status(device, model))

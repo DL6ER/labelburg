@@ -85,6 +85,15 @@ def test_calibration_is_offered_only_where_the_printer_has_it(designer, calibrat
     assert designer.locator('.pp [data-cal-open]').is_visible()
 
 
+def test_calibration_is_not_offered_where_the_labels_cannot_be_calibrated(designer, calibration):
+    # e.g. a sheet of one label on an office printer
+    _printer(designer)
+    designer.evaluate('() => { labelEditor.S.printer.calibration_kind = ""; }')
+    designer.click('#printerChip')
+    designer.wait_for_selector('.pp .plist')
+    assert designer.locator('[data-cal-open]').count() == 0
+
+
 def test_calibrate_printer_is_named_so(designer, calibration):
     _panel(designer)
     assert designer.inner_text('.pp [data-cal-open]') == 'Calibrate printer'

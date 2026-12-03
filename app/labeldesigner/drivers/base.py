@@ -227,9 +227,10 @@ class Driver:
         the queue, moved as its offset says, as send() takes it."""
         raise NotImplementedError
 
-    def calibration_example(self, kind: str) -> bytes:
-        """A PNG of a calibration label of the kind printed off-center, which
-        shows where to read it. ValueError for an unknown kind."""
+    def calibration_example(self, kind: str, label_size: str = '') -> bytes:
+        """A PNG of a calibration label of the kind for label_size printed
+        off-center, which shows where to read it. ValueError for an unknown
+        kind."""
         raise NotImplementedError
 
     def feed_kind(self, model: str, label_size: str) -> str:

@@ -77,6 +77,7 @@ CALIBRATION_MESSAGE = ('across and along are millimeters in steps of 0.25 from -
 READINGS_DISAGREE = ('Left and right do not fit together. Look at the label again; if they still do not fit, '
                      'put the roll in again and print a new calibration label.')
 NO_CALIBRATION = 'This printer offers no calibration'
+NO_LABEL_CALIBRATION = 'This label size offers no calibration'
 OFFSET_LIMIT = 'The labels cannot be moved further than 5 mm.'
 _ROLL = re.compile(r'[A-Za-z0-9]{1,32}')
 

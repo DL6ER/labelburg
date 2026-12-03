@@ -369,7 +369,7 @@ class Niimbot(Driver):
         return [placed(page, protocol.B1_HEAD, B1_SHIFT - round(queue.offset[0] * DOTS_PER_MM),
                        B1_FEED + round(queue.offset[1] * DOTS_PER_MM))]
 
-    def calibration_example(self, kind):
+    def calibration_example(self, kind, label_size=''):
         return calibration.example(kind)
 
     def found_on_bluetooth(self, device):

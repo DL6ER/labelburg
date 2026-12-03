@@ -461,10 +461,27 @@ def test_test_sheet_is_printed_on_the_sheet_moved_as_set(tmp_path, laser):
     assert shown.point(lambda v: 255 if v < 128 else 0).getbbox()[0] == expected.point(lambda v: 255 if v < 128 else 0).getbbox()[0] + 12
 
 
-def test_a_whole_page_is_calibrated_on_a_sheet_of_labels_of_its_size():
-    queue = printer.PrinterQueue('Other/Office', 'simulation', 'sheet-a4', resolved=True)
-    [page] = other.DRIVER.calibration_job(queue).images
-    assert page.tobytes() == calibration.test_sheet(SIZES['sheet-l7160']).tobytes()
+@pytest.mark.parametrize('label_size, kind', [('sheet-l7160', 'sheet'), ('sheet-a4', ''), ('sheet-l7167', ''), ('sheet-5165', '')])
+def test_a_sheet_of_one_label_is_not_calibrated(tmp_path, laser, label_size, kind):
+    # It has no cut between labels for the scales of a test sheet to cross
+    client = client_of(tmp_path, laser)
+    assert client.post(f'{API}/settings', data={'label_size': label_size}).status_code == 200
+    [state] = [state for state in client.get(f'{API}/printer_status').get_json()['printers'] if state['path'] == laser.address]
+    assert state['calibration_kind'] == kind
+    if not kind:
+        answer = client.post(f'{API}/calibration/print', data={'label_size': label_size})
+        assert (answer.status_code, answer.get_json()['message']) == (400, printer_settings.NO_LABEL_CALIBRATION)
+        assert not laser.jobs()
+
+
+@pytest.mark.parametrize('label_size', ['sheet-5160', 'sheet-l7163'])
+def test_example_of_the_test_sheet_is_of_the_sheet_in_the_printer(tmp_path, laser, label_size):
+    client = client_of(tmp_path, laser)
+    assert client.post(f'{API}/settings', data={'label_size': label_size}).status_code == 200
+    shown = client.get(f'{API}/calibration/example.png', query_string={'kind': 'sheet'}).data
+    assert shown == calibration.example(SIZES[label_size]) != calibration.example(SIZES['sheet-l7160'])
+    asked = client.get(f'{API}/calibration/example.png', query_string={'kind': 'sheet', 'label_size': 'sheet-l7160'}).data
+    assert asked == calibration.example(SIZES['sheet-l7160'])
 
 
 def test_example_of_the_test_sheet(tmp_path, laser):

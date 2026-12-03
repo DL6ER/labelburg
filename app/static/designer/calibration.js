@@ -17,7 +17,7 @@ const tapeOf = p => (p.tape && p.tape.id) || C.default_label_size;
 // The button that opens the calibration of printer p, after another roll
 // with the hint and a button that dismisses it
 export function calibrationHTML(p) {
-    if (!p || !capsOf(p.model).calibration) return '';
+    if (!p || !capsOf(p.model).calibration || p.calibration_kind === '') return '';
     const fresh = newRoll(p);
     return `<div class="cal">${fresh ? `<p class="cal-hint">${esc(NEW_ROLL)}</p>` : ''}
         <div class="row"><button class="btn sm ${fresh ? 'attention' : 'soft'}" type="button" data-cal-open>${RULER}Calibrate printer</button>
@@ -88,12 +88,11 @@ function openSheetCalibration(p, changed) {
     const readings = ['<option value=""></option>', ...Array.from({ length: 13 }, (_, i) => -3 + i / 2)
         .map(v => `<option value="${esc(v)}">${v > 0 ? '+' : ''}${esc(v)}</option>`)].join('');
     openLayer(`<div class="dialog narrow cal-dialog" role="dialog" aria-label="Calibrate printer">
-        <div class="dialog-h"><div><h2>Calibrate printer</h2><p class="muted">Put a label sheet in the printer.</p></div><span class="sp"></span>
+        <div class="dialog-h"><div><h2>Calibrate printer</h2><p class="muted">Print the test sheet on a label sheet, then read it as the picture shows.</p></div><span class="sp"></span>
             <button class="iconbtn" type="button" data-close aria-label="Close">${icon('x', '')}</button></div>
         <button class="btn primary" type="button" data-cal-print>${icon('printer')}Print test sheet</button>
-        <img class="cal-example" alt="A test sheet printed 1 mm too far right and 0.5 mm too low: the cuts cross the scales at -1 and -0.5"
-            src="${esc(`${API}/calibration/example.png?${new URLSearchParams({ printer: p.path, model: p.model, kind: 'sheet' })}`)}">
-        <p>Read the number where each scale crosses the cut.</p>
+        <img class="cal-example" alt="A test sheet printed off its place: the number to read is marked where each scale crosses the cut"
+            src="${esc(`${API}/calibration/example.png?${new URLSearchParams({ printer: p.path, model: p.model, kind: 'sheet', label_size: tapeOf(p) })}`)}">
         <div class="row"><label class="cal-read">Across <select class="in" id="calAcross">${readings}</select></label>
             <label class="cal-read">Down <select class="in" id="calDown">${readings}</select></label></div>
         <p id="calResult" class="cal-result" aria-live="polite"></p>

@@ -667,6 +667,15 @@
               "type": "string",
               "enum": ["narrow", "wide", "round", "sheet"]
             }
+          },
+          {
+            "name": "label_size",
+            "in": "query",
+            "required": false,
+            "description": "Of a test sheet the sheet of labels it is drawn for, the one set for the printer if left out.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5192,6 +5201,10 @@
           "calibration": {
             "$ref": "#/components/schemas/Calibration",
             "description": "Of a printer that offers calibration (the Niimbot B1): how its labels are moved, see /api/calibration."
+          },
+          "calibration_kind": {
+            "type": "string",
+            "description": "Of a printer that offers calibration: its calibration label for the tape it prints on, see /api/calibration, empty where that cannot be calibrated, e.g. a sheet of one label."
           },
           "feed": {
             "type": "string",

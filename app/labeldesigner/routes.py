@@ -2136,6 +2136,9 @@ def _described(told: list[dict]):
         # Labels are shown and printed on the tape in the printer
         printed_on = _tape_of(printer, model, printer['settings'])
         printer['tape'] = tape.describe(printed_on)
+        # Empty where its labels cannot be calibrated, e.g. a sheet of one label
+        if 'calibration' in printer:
+            printer['calibration_kind'] = drivers.for_model(model).calibration_kind(model, printed_on.id)
         printer['takes'] = tape.takes(model)
         # What /api/feed does with that tape, where the model offers it
         feed = _feed_kind(printer.get('path') or '', model, printed_on.id) if model in drivers.MODELS else ''
@@ -2613,8 +2616,10 @@ def print_calibration():
     kept for it or by across and along not saved yet."""
     values = {**request.values.to_dict(), **_json_body()}
     try:
-        device, model, _ = _calibrating(values)
+        device, model, driver = _calibrating(values)
         label_size = values.get('label_size') or _loaded_tape(device, model, _settings_of(device)).id
+        if not driver.calibration_kind(model, label_size):
+            raise ValueError(printer_settings.NO_LABEL_CALIBRATION)
         queue = _queue(model, device, label_size)
         offsets = {name: _millimeters(values[name]) for name in ('across', 'along') if values.get(name) not in (None, '')}
         if offsets:
@@ -3057,8 +3062,9 @@ def calibration_example():
     """A calibration label printed off-center, which shows where to read it."""
     values = request.args.to_dict()
     try:
-        _, _, driver = _calibrating(values)
-        image = driver.calibration_example(values.get('kind', ''))
+        device, _, driver = _calibrating(values)
+        # Not asked of the printer: of a sheet as set for it
+        image = driver.calibration_example(values.get('kind', ''), values.get('label_size') or _settings_of(device).get('label_size', ''))
     except ValueError as e:
         return _refused('The example of a calibration label', e, refusals.INVALID_INPUT)
     response = make_response(image)
