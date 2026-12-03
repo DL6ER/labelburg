@@ -127,6 +127,18 @@
 
     <script>window.DESIGNER_CONFIG = {{ config|tojson }};</script>
     <script>window.DESIGNER_BUILD = {{ build|tojson }};</script>
-    <script type="module" src="{{ url_for('static', filename='designer/main.js') }}?v={{ version }}"></script>
+    <script>
+        // Loaded once more where a part of it did not load, e.g. as the
+        // network changed meanwhile; main.js forgets it once it runs
+        function designerNotLoaded() {
+            const key = window.DESIGNER_CONFIG.storage_prefix + 'reloaded';
+            try {
+                if (sessionStorage.getItem(key)) return;
+                sessionStorage.setItem(key, '1');
+            } catch (e) { return; }
+            location.reload();
+        }
+    </script>
+    <script type="module" src="{{ url_for('static', filename='designer/main.js') }}?v={{ version }}" onerror="designerNotLoaded()"></script>
 </body>
 </html>

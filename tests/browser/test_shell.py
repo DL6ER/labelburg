@@ -410,3 +410,34 @@ def test_what_the_designers_before_kept_in_the_browser_goes(designer):
     assert designer.evaluate('() => Object.keys(localStorage).sort()') == kept
     designer.wait_for_function("async () => !(await indexedDB.databases()).some(d => d.name === 'brother_ql_images')")
 
+
+
+def test_the_designer_loads_once_more_where_a_part_of_it_did_not_load(browser, server):
+    # e.g. as the network changed meanwhile, which Chrome tells as
+    # net::ERR_NETWORK_CHANGED: each time in a tab
+    context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
+    page = context.new_page()
+    asked = []
+
+    def every_other(route):
+        # The first of each two loads fails
+        asked.append(route.request.url)
+        route.abort('internetdisconnected') if len(asked) % 2 else route.continue_()
+    page.route('**/static/designer/queue.js', every_other)
+    for times in (1, 2):
+        page.goto(server + '/labeldesigner/')
+        page.wait_for_selector('#field .ln')
+        assert len(asked) == 2 * times
+    context.close()
+
+
+def test_the_designer_loads_once_more_only(browser, server):
+    context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
+    page = context.new_page()
+    loads = []
+    page.on('request', lambda request: loads.append(request.url) if request.resource_type == 'document' else None)
+    page.route('**/static/designer/queue.js', lambda route: route.abort('internetdisconnected'))
+    page.goto(server + '/labeldesigner/')
+    page.wait_for_timeout(2000)
+    assert len(loads) == 2 and page.query_selector('#field .ln') is None
+    context.close()
