@@ -435,6 +435,8 @@ async function receiveShared() {
 }
 
 (async function start() {
+    // See designerNotLoaded() in designer.html
+    window.designerStarted = true;
     forgetGoneKeys();
     bindTop();
     mountPhone();
