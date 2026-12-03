@@ -25,7 +25,7 @@ from PIL import Image
 from werkzeug.datastructures import FileStorage
 from werkzeug.exceptions import HTTPException
 from . import drivers
-from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, usbip
+from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, transports, usbip
 from .drivers.devices import flock_within, look_again, looked_within
 from .printer import BUSY, DEMO_NAME, NO_FEED, Drawn, PrinterQueue, configured_printers, device_state, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer
 from .drivers.labels import FormFactor
@@ -1979,8 +1979,17 @@ def _kept_settings(changing: bool = False) -> dict:
     if changing and (content is None or not printer_settings.readable(content)):
         raise printer_settings.Broken()
     data = printer_settings.parsed(content or '')
-    devices.saving_energy = printer_settings.saving_energy(data)
+    _note_saving_energy(data)
     return data
+
+
+def _note_saving_energy(data: dict):
+    """Which printers save energy, the connections kept to them closing soon
+    once they do, see transports.saving_changed()."""
+    saving = printer_settings.saving_energy(data)
+    if saving != devices.saving_energy:
+        devices.saving_energy = saving
+        transports.saving_changed()
 
 
 def _broken():
@@ -2074,7 +2083,7 @@ def printer_settings_route():
                 data = printer_settings.fitted(data, device, model, current_app.config['LABEL_DEFAULT_SIZE'])
             _write_atomically(os.path.join(repo, printer_settings.FILE),
                               json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
-            devices.saving_energy = printer_settings.saving_energy(data)
+            _note_saving_energy(data)
     except LabelsBusy:
         return _busy()
     except printer_settings.Broken:
