@@ -232,6 +232,22 @@ def test_b1_no_search_heard_is_searched_for_where_there_is_more_than_one_adapter
     assert (searches, le.bound) == ([False] * searched, (adapter, 0, 4, socket.BDADDR_LE_PUBLIC))
 
 
+def test_b1_no_search_heard_is_searched_for_once_until_the_label_designer_looks_again(le, monkeypatch, tmp_path):
+    # e.g. one that is off, asked again every 10 s while it is followed
+    for name in ('hci0', 'hci1'):
+        (tmp_path / 'adapters' / name).mkdir(parents=True)
+    monkeypatch.setattr(bluetooth, 'ADAPTERS', str(tmp_path / 'adapters'))
+    searches = []
+    monkeypatch.setattr(bluetooth, 'discover', lambda timeout, classic=False: searches.append(timeout) or [])
+    le.fail = errno.EHOSTDOWN
+    for looks in (False, False, True):
+        if looks:
+            devices.look_again()
+        with pytest.raises(OSError):
+            transports.kept_le(DEVICE, NIIMBOT, error=protocol.NiimbotError, no_answer=protocol.NoAnswer)
+    assert (le.tries, len(searches)) == (3, 2)
+
+
 @pytest.mark.parametrize('failures, answered', [([errno.ENOSYS], True), ([errno.ENOSYS] * 2, False)])
 def test_b1_is_connected_once_more_where_the_adapter_could_not_set_up_the_connection(b1, le, failures, answered):
     # Linux tells ENOSYS, e.g. as a search on the adapter ends

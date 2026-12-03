@@ -409,7 +409,7 @@ class LeLink:
             s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
             s.settimeout(CONNECT_WAIT)
             try:
-                s.bind((bluetooth.adapter_reaching(self.mac), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                s.bind((bluetooth.adapter_reaching(self.mac, devices.looked), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
                 connect(s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
                 return s
             except TimeoutError as e:

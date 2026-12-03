@@ -42,6 +42,8 @@ heard_by: dict[str, str] = {}
 ADAPTERS = '/sys/class/bluetooth'
 # Seconds a device on Bluetooth LE no search heard is searched for
 FIND_WAIT = 3.0
+# When adapter_reaching() searched for each device no search heard, by address
+_sought: dict[str, float] = {}
 
 
 def _command(op: int, index: int, params: bytes = b'') -> bytes:
@@ -68,11 +70,14 @@ def adapter_for(address: str) -> str:
     return heard_by.get(address.upper(), socket.BDADDR_ANY)
 
 
-def adapter_reaching(address: str) -> str:
+def adapter_reaching(address: str, looked: float = 0.0) -> str:
     """adapter_for() a device on Bluetooth LE, which is searched for first
     where no search heard it and there is more than one adapter: the kernel
-    takes any one, which may be out of its reach."""
-    if address.upper() not in heard_by and _adapters() > 1:
+    takes any one, which may be out of its reach. Not again until the label
+    designer looked for printers since, at looked, e.g. while it is off."""
+    address = address.upper()
+    if address not in heard_by and _sought.get(address, float('-inf')) < looked and _adapters() > 1:
+        _sought[address] = time.monotonic()
         discover(FIND_WAIT)
     return adapter_for(address)
 

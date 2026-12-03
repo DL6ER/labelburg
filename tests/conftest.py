@@ -116,6 +116,7 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(devices, '_unanswered', {})
     monkeypatch.setattr(devices, '_looked_for', {})
     monkeypatch.setattr(bluetooth, 'heard_by', {})
+    monkeypatch.setattr(bluetooth, '_sought', {})
 
 
 @pytest.fixture(autouse=True)
