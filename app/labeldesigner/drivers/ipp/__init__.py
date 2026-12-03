@@ -163,43 +163,49 @@ def _labels(media) -> bool:
 def _page(media) -> str | None:
     """The name of paper of media-ready or media-col-ready, of paper told by
     its size alone, e.g. by a Brother MFC-L3760CDW, that of A4 or US Letter
-    where it is one, either way round, within PAGE_SLACK."""
+    where it is one, either way round, within PAGE_SLACK, else ''. None
+    where it tells neither."""
     if isinstance(media, str):
         return media
     if not isinstance(media, dict):
         return None
     if isinstance(media.get('media-size-name'), str):
         return media['media-size-name']
-    size = media.get('media-size') if isinstance(media.get('media-size'), dict) else {}
-    told = (size.get('x-dimension'), size.get('y-dimension'))
-    if not all(isinstance(value, int) for value in told):
+    told = ipp.told_size(media)
+    if None in told:
         return None
     return next((name for page, name in documents.PAGES.items()
-                 if any(all(abs(a - b) <= PAGE_SLACK for a, b in zip(told, way)) for way in (page, page[::-1]))), None)
+                 if any(all(abs(a - b) <= PAGE_SLACK for a, b in zip(told, way)) for way in (page, page[::-1]))), '')
+
+
+def _roll(media) -> bool:
+    """Whether media of media-ready or media-col-ready are labels other than
+    a sheet of A4 or US Letter, see _labels()."""
+    return _labels(media) and _page(media) not in documents.PAGES.values()
 
 
 def office(attributes: dict) -> str | None:
-    """OFFICE for a printer that tells no labels but A4 or US Letter paper
-    loaded, among its media where it tells none loaded, and takes a format
-    pages are sent in, else None. A queue of CUPS of a label printer lists A4
-    among its media."""
+    """OFFICE for a printer of documents with A4 or US Letter paper loaded,
+    also a sheet of labels, among its media where it tells none loaded, and
+    takes a format pages are sent in, else None. A queue of CUPS of a label
+    printer lists A4 among its media, and a Brother MFC-L3760CDW label among
+    its printer-kind."""
+    kinds = set(_listed(attributes.get('printer-kind')))
     ready = [media for key in ('media-ready', 'media-col-ready') for media in _listed(attributes.get(key))]
-    told = {_page(media) for media in ready} if ready else {
+    told = {_page(media) for media in ready} - {None} or {
         name for name in _listed(attributes.get('media-supported')) if isinstance(name, str)}
-    if tells_labels(attributes) or not told & set(documents.PAGES.values()):
+    if kinds & LABEL_KINDS and 'document' not in kinds or any(map(_roll, ready)) or not told & set(documents.PAGES.values()):
         return None
     return OFFICE if documents.chosen(attributes, DPI[OFFICE], multiples=True) else None
 
 
 def tells_labels(attributes: dict) -> bool:
     """Whether a printer tells that it prints labels: by its printer-kind
-    (PWG 5100.13) without document, as an office printer that takes sheets
-    of labels tells label too, or by its media, see LABEL_SIGNS."""
+    (PWG 5100.13) or by its media, see LABEL_SIGNS."""
     def listed(name):
         value = attributes.get(name)
         return value if isinstance(value, list) else [value]
-    kinds = set(listed('printer-kind'))
-    return bool(kinds & LABEL_KINDS and 'document' not in kinds) or any(map(_labels, listed('media-ready') + listed('media-col-ready')))
+    return bool(set(listed('printer-kind')) & LABEL_KINDS) or any(map(_labels, listed('media-ready') + listed('media-col-ready')))
 
 
 def ask(device: str, attributes=ASKED) -> dict:
@@ -268,8 +274,9 @@ def _listed(value) -> list:
 
 def told_status(device: str, model: str, attributes: dict) -> dict:
     """Status of the printer of the attributes it told, kept for when it
-    does not answer. Its roll is the first of its media that are labels: a
-    queue of CUPS tells e.g. A4 for a label printer. Of an office printer
+    does not answer. Its roll is the first of its media that are a roll of
+    labels, see _roll(): a queue of CUPS tells e.g. A4 for a label printer,
+    an office printer a sheet of labels in its tray. Of an office printer
     the paper it leaves blank at its edges, see margin()."""
     state = network_status(device, model)
     if model == OFFICE:
@@ -278,7 +285,7 @@ def told_status(device: str, model: str, attributes: dict) -> dict:
     if isinstance(name, str) and name.strip():
         state['device_name'] = ' '.join(name.split())[:MAX_NAME]
     ready = attributes.get('media-col-ready')
-    labels = [media for media in (ready if isinstance(ready, list) else [ready]) if _labels(media)]
+    labels = [media for media in (ready if isinstance(ready, list) else [ready]) if _roll(media)]
     state['media_width'], state['media_length'], state['media_type'] = _loaded(labels)
     state['errors'] = printer_errors(attributes)
     printer_state = attributes.get('printer-state')

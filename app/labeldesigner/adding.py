@@ -307,7 +307,7 @@ def _other_printer(host: str, told: dict, device_id: str, elsewhere: bool) -> di
     labels and takes a format of "Other printer", or that it is an office
     printer, at the address it answered at. elsewhere: IPP answers there
     for printers at other paths only, as CUPS."""
-    model = (other.offered(told) if other.tells_labels(told) else other.office(told)) if told else None
+    model = (other.office(told) or (other.offered(told) if other.tells_labels(told) else None)) if told else None
     if model is None:
         raise ValueError(QUEUES if elsewhere else NO_PRINTER)
     port = '' if network.IPP_PORT == ipp.PORT else f':{network.IPP_PORT}'

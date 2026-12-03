@@ -173,6 +173,15 @@ def printer_at(device: str) -> Printer:
     return printer
 
 
+def told_size(media) -> tuple:
+    """x-dimension and y-dimension of the media-size of media of
+    media-col-ready in hundredths of a millimeter, each None where it is not
+    told as a number."""
+    size = media.get('media-size') if isinstance(media, dict) else None
+    size = size if isinstance(size, dict) else {}
+    return tuple(value if isinstance(value, int) else None for value in (size.get('x-dimension'), size.get('y-dimension')))
+
+
 def loaded_media(media) -> tuple:
     """Width across the print head and length of the loaded labels in mm
     (length 0 for endless rolls), and their type, from media-col-ready.
@@ -184,14 +193,13 @@ def loaded_media(media) -> tuple:
     if not isinstance(media, dict):
         return None, 0, None
     # Values of other types than asked for tell nothing
-    size, source = media.get('media-size'), media.get('media-source-properties')
-    size = size if isinstance(size, dict) else {}
-    x, y = size.get('x-dimension'), size.get('y-dimension')
-    if not isinstance(x, int) or x <= 0:
+    x, y = told_size(media)
+    if x is None or x <= 0:
         return None, 0, None
+    source = media.get('media-source-properties')
     feed = source.get('media-source-feed-direction') if isinstance(source, dict) else None
     kind = media.get('media-type')
-    endless = isinstance(kind, str) and kind in ENDLESS_MEDIA_TYPES or not isinstance(y, int) or y <= 0
+    endless = isinstance(kind, str) and kind in ENDLESS_MEDIA_TYPES or y is None or y <= 0
     if endless:
         return round(x / 100), 0, 'Continuous length tape'
     across, along = (max(x, y), min(x, y)) if feed == 'long-edge-first' else (x, y)
