@@ -1850,19 +1850,13 @@ def openapi_spec():
 _NOTED: set[str] = set()
 
 
-# Seconds after a look for printers in which look=auto does not look again
-LOOK_AUTO = 60
-
-
 @bp.route('/api/printer_status', methods=['GET'])
 def get_printer_status():
-    # Printers on Bluetooth that did not answer are looked for again only
-    # when asked, see devices.note_answer(); as the label designer or its
-    # list of printers opens (auto) only where no one looked within
-    # LOOK_AUTO, and those that save energy are left alone where they answered
+    # Printers on Bluetooth that did not answer are looked for only when asked,
+    # as the label designer loads and as its list of printers opens
     look = request.args.get('look')
-    if look in ('1', 'auto'):
-        look_again(asked=look == '1', within=LOOK_AUTO if look == 'auto' else 0.0)
+    if look in ('1', 'load', 'auto'):
+        look_again(look)
     added = _added_printers()
     kept = _kept_settings()
     # Also before the first status after a restart: a Twin Turbo is asked for
@@ -2306,8 +2300,10 @@ def remove_printer():
     except ValueError as e:
         return _refused('Removing a printer', e, refusals.INVALID_INPUT)
     # Let go, unless the configuration names it too
-    if usbip.is_address(entry['address']) and _listed_as(entry['address'], []) is None:
-        usbip.disconnect(entry['address'])
+    if _listed_as(entry['address'], []) is None:
+        devices.forget(entry['address'])
+        if usbip.is_address(entry['address']):
+            usbip.disconnect(entry['address'])
     return jsonify({'success': True})
 
 

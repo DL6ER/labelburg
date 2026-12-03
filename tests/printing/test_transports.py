@@ -1141,6 +1141,31 @@ def test_followed_printer_asked_first_gives_way():
     assert asked == [True] and devices.unanswered_before(DEVICE) is None
 
 
+@pytest.mark.parametrize('look', ['1', 'load', 'auto'])
+def test_printer_that_failed_as_it_was_looked_for_is_looked_for(monkeypatch, look):
+    # Its query began before the look
+    note = devices.note_answer
+    monkeypatch.setattr(devices, 'note_answer', lambda *args, **kwargs: (devices.look_again(look), note(*args, **kwargs))[1])
+
+    def query():
+        raise OSError(errno.EHOSTDOWN, 'Host is down')
+    with pytest.raises(OSError):
+        Driver().noted_status(DEVICE, query)
+    assert devices.unanswered_before(DEVICE) is None
+
+
+@pytest.mark.parametrize('code', [errno.ETIMEDOUT, errno.ECONNREFUSED, errno.ECONNRESET])
+def test_printer_looked_for_is_left_alone_while_classic_bluetooth_is_searched_until_it_answers(code):
+    # Paging it would end that search
+    gone = OSError(errno.EHOSTDOWN, 'Host is down')
+    devices.note_answer(DEVICE, gone)
+    devices.look_again()
+    devices.note_answer(DEVICE, OSError(code, os.strerror(code)))
+    assert devices.unanswered_when_looked(DEVICE) is gone
+    devices.note_answer(DEVICE)
+    assert devices.unanswered_when_looked(DEVICE) is None
+
+
 DROPPED = OSError(errno.ENOTCONN, 'Transport endpoint is not connected')
 
 

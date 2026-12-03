@@ -12,7 +12,7 @@ import time
 import pytest
 
 from app.labeldesigner import bluetooth, printer
-from app.labeldesigner.drivers import devices, niimbot, transports
+from app.labeldesigner.drivers import base, devices, niimbot, transports
 from app.labeldesigner.drivers.niimbot import protocol
 from tests.helpers import closed, closing_soon, connecting_meanwhile, make_client, outcome, within
 from tests.printing.test_niimbot import B1_CLOSED, B1_REPLIES, REPLIES, TEXT, FakePrinter
@@ -644,30 +644,56 @@ def test_a_b1_that_saves_energy_tells_its_last_state_between_prints(b1, le, monk
     assert len(le.addresses) == 2
 
 
-def test_a_b1_that_saves_energy_is_left_alone_by_a_look_no_one_asked_for(b1, le, monkeypatch):
+@pytest.mark.parametrize('look', ['auto', 'load'])
+def test_a_b1_that_saves_energy_is_left_alone_by_a_look_no_one_asked_for(b1, le, monkeypatch, look):
     # As the label designer or its list of printers opens: it beeps at each
     # connection
     closing_soon(monkeypatch)
-    monkeypatch.setattr(devices, 'looked', 0.0)
     b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
     b1.get(STATUS)
     assert closed(le, 1)
-    b1.get(STATUS + '?look=auto')
-    assert devices.looked and len(le.addresses) == 1
+    b1.get(STATUS + '?look=' + look)
+    assert devices.retried and len(le.addresses) == 1
     b1.get(STATUS + '?look=1')
     assert len(le.addresses) == 2
 
 
-def test_a_b1_that_answered_is_asked_again_by_a_look_no_one_asked_for(b1, le, monkeypatch):
-    # Unless it saves energy, see the test before
+def test_a_b1_that_saves_energy_is_asked_again_as_the_label_designer_loads_where_its_answer_is_old(b1, le, monkeypatch):
+    # Over LOADED_AGE: its roll may be another, or it may be off
+    closing_soon(monkeypatch)
+    b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
+    b1.get(STATUS)
+    assert closed(le, 1)
+    key = devices.lock_key(DEVICE)
+    asked, state = base._last_answers[key]
+    monkeypatch.setitem(base._last_answers, key, (asked - devices.LOADED_AGE - 1, state))
+    b1.get(STATUS + '?look=load')
+    assert len(le.addresses) == 2
+
+
+@pytest.mark.parametrize('look, asked', [('auto', 1), ('load', 2)])
+def test_a_b1_that_answered_is_asked_again_as_the_label_designer_loads(b1, le, monkeypatch, look, asked):
+    # Not as its list of printers opens, which asks only those that did not
+    # answer; one that saves energy, see the tests before
     closing_soon(monkeypatch)
     monkeypatch.setattr(transports, 'KEEP_UNUSED', 0.05)
     b1.get(STATUS)
     assert closed(le, 1)
     b1.get(STATUS)
     assert len(le.addresses) == 1
-    b1.get(STATUS + '?look=auto')
-    assert len(le.addresses) == 2
+    b1.get(STATUS + '?look=' + look)
+    assert len(le.addresses) == asked
+
+
+def test_b1_that_did_not_answer_is_asked_again_as_the_list_of_printers_opens(b1, le):
+    # Switched on meanwhile; Bluetooth is not searched for it
+    le.fail = errno.EHOSTDOWN
+    b1.get(STATUS)
+    le.fail = None
+    b1.get(STATUS)
+    assert le.tries == 1
+    printer_ = b1.get(STATUS + '?look=auto').get_json()['printers'][0]
+    assert (le.tries, printer_['errors'], devices.looked) == (2, [], 0.0)
 
 
 def test_a_b1_that_saves_energy_and_did_not_answer_since_is_asked_again_by_a_look_no_one_asked_for(b1, le, monkeypatch):

@@ -851,11 +851,16 @@ function keepShown(printers, asked) {
     }
 }
 
+// Milliseconds after which an answer of the printers counts as lost, so that
+// the next refresh does not wait for it
+const STATUS_WAIT = 20000;
+
 // look: also look for printers that did not answer before
 export async function refreshPrinters(look = false) {
     try {
         const asked = { ...settingsSaves };
-        const r = await fetch(API + '/printer_status' + (look ? `?look=${look === true ? '1' : look}` : ''));
+        const r = await fetch(API + '/printer_status' + (look ? `?look=${look === true ? '1' : look}` : ''),
+            { signal: AbortSignal.timeout ? AbortSignal.timeout(STATUS_WAIT) : undefined });
         const data = await r.json();
         const printers = printersIn(data);
         for (const p of printers) keepTape(p, S.printers.find(o => o.path === p.path && o.name === p.name));

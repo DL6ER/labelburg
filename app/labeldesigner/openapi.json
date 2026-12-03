@@ -1443,10 +1443,10 @@
             "name": "look",
             "in": "query",
             "required": false,
-            "description": "`1` also looks for printers on Bluetooth that did not answer before, and asks those that save energy again. The status queries leave them alone otherwise, as looking for one that is switched off keeps the radio busy, on a Raspberry Pi also its Wi-Fi. Printing on one looks for it too. `auto` looks the same way but asks those that save energy only where they did not answer, and only where no one looked within a minute, as the label designer does as it opens and as its list of printers opens.",
+            "description": "`1` looks for printers on Bluetooth again and asks every printer again, also those that did not answer before and those that save energy. The status queries leave printers that did not answer alone otherwise, as looking for one that is switched off keeps the radio busy, on a Raspberry Pi also its Wi-Fi. Printing on one looks for it too. `load`, as the label designer loads, looks the same way unless anyone looked so within a minute, and asks those that save energy only where their last answer is over an hour old. `auto`, as its list of printers opens, asks only those that did not answer before, unless anyone looked within a minute.",
             "schema": {
               "type": "string",
-              "enum": ["1", "auto"]
+              "enum": ["1", "load", "auto"]
             }
           },
           {

@@ -165,8 +165,8 @@ def opened(designer):
 
 
 def test_opening_the_printers_looks_for_them(designer):
-    # A printer switched on meanwhile shows without "Look for printers"; the
-    # server looks unless anyone looked within a minute
+    # One that did not answer and was switched on meanwhile shows without
+    # "Look for printers"; the server asks unless anyone looked within a minute
     looks = []
     designer.on('request', lambda request: 'look=' in request.url and looks.append(request.url.split('look=')[1]))
     for _ in range(2):
@@ -277,9 +277,34 @@ def test_refreshes_asked_for_while_one_runs_are_one(designer):
     assert len(asked) == 2 and asked[1].endswith('?look=auto')
 
 
-def test_the_label_designer_opened_looks_for_printers_as_its_list_does(browser, server):
-    # Loaded again within a minute it does not look again: a printer that
-    # saves energy is asked only where someone asks to look for printers
+def test_a_status_answer_that_never_comes_holds_no_later_look(designer):
+    # e.g. on a phone that lost its Wi-Fi: lost after 20 s, as by the status query rule
+    opened(designer)
+    designer.evaluate('() => { const timeout = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = ms => timeout(ms === 20000 ? 300 : ms); }')
+    hung = []
+    designer.route('**/api/printer_status', lambda route: hung.append(route))
+    designer.evaluate('() => { Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
+    for _ in range(100):
+        if hung:
+            break
+        designer.wait_for_timeout(50)
+    designer.click('.pp #look')
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"', timeout=5000)
+
+
+def test_a_look_whose_printers_cannot_be_shown_is_no_page_error(designer):
+    errors = []
+    designer.on('pageerror', lambda error: errors.append(str(error)))
+    opened(designer)
+    designer.evaluate('() => document.getElementById("printerChip").remove()')
+    designer.click('.pp #look')
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
+    designer.wait_for_timeout(300)
+    assert errors == []
+
+
+def test_the_label_designer_loaded_looks_for_printers(browser, server):
+    # Loaded again within a minute it does not look again, the server decides
     context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
     page = context.new_page()
     looks = []
@@ -288,7 +313,7 @@ def test_the_label_designer_opened_looks_for_printers_as_its_list_does(browser, 
     page.wait_for_selector('#field .ln')
     page.wait_for_function('() => window.labelEditor && labelEditor.S.printers.length > 0')
     context.close()
-    assert looks == ['auto']
+    assert looks == ['load']
 
 
 @pytest.mark.parametrize('ask', ['poll', 'follow'])

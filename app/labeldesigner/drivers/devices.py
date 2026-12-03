@@ -117,11 +117,18 @@ _unanswered: dict[str, tuple[Exception, float]] = {}
 # they answer: a second look during the search of the first leaves them alone
 _looked_for: dict[str, tuple[Exception, float]] = {}
 ASK_AGAIN = 10
-# When the label designer last looked for printers, and when someone last
-# asked it to: printers that save energy, which beep at each connection, are
-# asked again only then and when printing, see Driver.bluetooth_status().
+# When the label designer last looked for printers, when someone asked it to,
+# when it loaded, and when any look asked those that did not answer again
 looked = 0.0
 asked_to_look = 0.0
+loaded = 0.0
+retried = 0.0
+# Seconds after a look in which loading the label designer or opening its list
+# of printers does not look again
+LOOK_AUTO = 60
+# Seconds after which a printer that saves energy, which beeps at each
+# connection, is asked again as the label designer loads
+LOADED_AGE = 3600
 # The printers, by lock key, whose drivers close the connection soon after each
 # print and status query instead of keeping it, as their settings say
 saving_energy: frozenset = frozenset()
@@ -225,15 +232,19 @@ NOT_FOUND = (errno.EHOSTDOWN, errno.EHOSTUNREACH)
 DROPPED = (errno.ENOTCONN, errno.ECONNRESET, errno.ECONNABORTED, errno.EPIPE)
 
 
-def note_answer(device_specifier: str, error: Exception | None = None, followed: bool = False):
+def note_answer(device_specifier: str, error: Exception | None = None, followed: bool = False,
+                started: float | None = None):
     """Note that the printer answered, or that it was not found or is not
     paired, which it is not until someone pairs it. A followed one whose
     connection dropped is noted as well, to be asked again at once the first
-    time, see ask_again_now()."""
+    time, see ask_again_now(). started: when the query that failed began."""
     key = lock_key(device_specifier)
     code = getattr(error, 'errno', None)
     # Not while a look moves them, see look_again()
     with _waits:
+        # Looked for since it was asked, it is looked for again
+        if error is not None and started is not None and started < retried:
+            return
         if code in NOT_FOUND or isinstance(error, NotPaired) or (followed and code in DROPPED):
             asked = time.monotonic()
             if code in DROPPED and key not in _unanswered:
@@ -241,32 +252,41 @@ def note_answer(device_specifier: str, error: Exception | None = None, followed:
             _unanswered[key] = (error, asked)
         else:
             _unanswered.pop(key, None)
-            _looked_for.pop(key, None)
+            if error is None:
+                _looked_for.pop(key, None)
 
 
-def looked_within(seconds: float) -> bool:
-    """Whether the label designer looked for printers within seconds."""
-    return bool(looked) and time.monotonic() - looked < seconds
-
-
-def look_again(asked: bool = True, within: float = 0.0) -> bool:
-    """Look for the printers that did not answer at the next status query,
-    once classic Bluetooth is not searched, see unanswered_when_looked(),
-    unless anyone looked within seconds; then False. asked: someone asked
-    to, those that save energy are asked again too, see
-    Driver.bluetooth_status()."""
-    global looked, asked_to_look
+def forget(device_specifier: str):
+    """Forget whether a printer answered, e.g. one removed from the settings."""
+    key = lock_key(device_specifier)
     with _waits:
-        if within and looked_within(within):
+        _unanswered.pop(key, None)
+        _looked_for.pop(key, None)
+
+
+def look_again(mode: str = '1') -> bool:
+    """Ask the printers that did not answer again at the next status query,
+    False where it skips as anyone looked within LOOK_AUTO. mode: 1 and load
+    also look on Bluetooth and ask every printer again, auto does not."""
+    global looked, asked_to_look, loaded, retried
+    with _waits:
+        now = time.monotonic()
+        last = retried if mode == 'auto' else looked
+        if mode != '1' and last and now - last < LOOK_AUTO:
             return False
-        looked = time.monotonic()
-        if asked:
-            asked_to_look = looked
+        retried = now
+        if mode != 'auto':
+            looked = now
+        if mode == '1':
+            asked_to_look = now
+        if mode == 'load':
+            loaded = now
         _looked_for.update(_unanswered)
         _unanswered.clear()
-    # The search for them does not start while a printer is paged
-    with _asked_again_done:
-        _asked_again_done.wait_for(lambda: not _asked_again, timeout=GIVING_WAY)
+    # A search does not start while a printer is paged; auto does not search
+    if mode != 'auto':
+        with _asked_again_done:
+            _asked_again_done.wait_for(lambda: not _asked_again, timeout=GIVING_WAY)
     return True
 
 

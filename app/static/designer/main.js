@@ -73,22 +73,21 @@ function renderChip() {
 // The printer chosen in this browser that is not there: said once, until it
 // is back
 let goneSaid = null, searchAgain = null, refreshing = Promise.resolve(), waiting = null;
-// One at a time, each from the state the one before left, and one waiting at
-// most, which looks as far as any asked for meanwhile. look: true looks for
-// printers, auto too unless anyone looked within a minute, but leaves those
-// that save energy alone where they answered.
-const lookRank = look => look === true ? 2 : look ? 1 : 0;
+// One at a time, at most one waiting, which looks as far as any asked for.
+// look: true looks for printers, 'load' as the page loads, 'auto' as the list opens.
+const lookRank = look => look === true ? 3 : look === 'load' ? 2 : look ? 1 : 0;
 function refresh(look = false) {
     if (waiting) {
         if (lookRank(look) > lookRank(waiting.look)) waiting.look = look;
         return waiting.run;
     }
     const next = waiting = { look };
+    // Callers go on with what is shown, also where it could not be shown
     next.run = refreshing.then(() => {
         waiting = null;
         return refreshNow(next.look);
-    });
-    refreshing = next.run.catch(() => { });
+    }).catch(e => console.error(e));
+    refreshing = next.run;
     return next.run;
 }
 async function refreshNow(look) {
@@ -205,8 +204,8 @@ function openPrinters() {
         openLayer(`<div class="pp pop-card" role="dialog" aria-label="Printers" style="top:${esc(r.bottom + 8)}px;right:${esc(Math.max(8, innerWidth - r.right))}px"></div>`, 'clear');
     }
     drawPrinters();
-    // Opened, it looks for printers, e.g. one switched on meanwhile, unless
-    // anyone looked within a minute
+    // Opened, it asks printers that did not answer again, e.g. one switched on
+    // meanwhile, unless anyone looked within a minute
     refresh('auto');
 }
 
@@ -496,7 +495,7 @@ async function receiveShared() {
     mountPhone();
     mountQueue();
     renderChip();
-    await Promise.all([refresh('auto'), loadDemos(), loadSaved(), carryOverLabelSettings()]);
+    await Promise.all([refresh('load'), loadDemos(), loadSaved(), carryOverLabelSettings()]);
     await receiveShared();
     S.history.forEach(h => { if (h.state === 'printing' && !h.job) { h.state = 'failed'; h.message = 'The page was closed while printing'; } });
     resolvePending();
