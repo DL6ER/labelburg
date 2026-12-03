@@ -4,7 +4,7 @@
 
 import {
     $, $$, esc, icon, S, C, API, familyOf, chosenFamily, saveLabelSettings, toast, hideToast, own, load, storeQuiet, post, capsOf, modelOnly,
-    printerLabel, printerName, isDemo, printerState, tapeLeft, sizeName, isPtouch, isColorTape, detectTape, tapeState, CUTS, noCutter,
+    printerLabel, printerName, isDemo, printerState, tapeLeft, sizeName, asksLength, isPtouch, isColorTape, detectTape, tapeState, CUTS, noCutter, cutShort,
     neverWhy, halfOf, chainOf, baseDesign, L, runsAlong, printerCaps, printJob, browserDateFormat, dateCodeExamples, settingsSaves,
     itemDesign, demoItem, originOf, kept, printerCut, cutText, leavesFirst, announcePrint, lineBusy, followJob, QUEUE, UNREACHABLE, SOURCE,
     openLayer, closeLayer, loadPrinted, keptSub, printKeptAgain, IMAGE_GONE, keptLabel, withColors
@@ -112,26 +112,30 @@ function tapeHTML(p) {
     const t = tapeOf(p);
     if (t.known && !t.manual) return `<div class="row"><span class="set-val">${esc(withColors(sizeName(t.id), p))}</span><small class="set-ok">${icon('check')}read from the printer</small></div>`;
     const chosen = tapesSaving[p.path] > 0 ? kept(p).label_size || '' : t.manual ? t.id : '';
+    const asks = !isDemo(p) && asksLength(p);
     const note = isDemo(p) ? 'Any roll this model takes.' : t.manual ? 'Set by hand, the printer does not report its tape.'
+        : asks ? 'On a continuous roll, choose how long the labels are.'
         : !t.known && (t.candidates || []).length ? `The printer measures labels ${t.unknown}, choose which ones.`
         : t.unknown ? `The printer reports ${t.unknown} tape, which is not offered here.`
         : `This printer does not report its tape, new labels are ${sizeName(t.id)}.`;
     return `<div class="set-stack"><select class="in set-sel" data-k="label_size" aria-label="Tape in ${esc(printerLabel(p))}">
             <option value="">Automatic${t.manual ? '' : `: ${esc(sizeName(t.id))}`}</option>${sizeOptions(p, chosen)}</select>
-        <small class="${t.manual || isDemo(p) ? 'muted' : 'set-warn'}">${esc(note)}</small></div>`;
+        <small class="${t.manual || isDemo(p) || asks ? 'muted' : 'set-warn'}">${esc(note)}</small></div>`;
 }
 
 // The demo printer prints as any model, grouped by maker, e.g. QL-500 before QL-1100
 function modelHTML(p) {
     const groups = new Map();
     const chosen = kept(p).demo_model || p.model;
-    // A model shown as another one, e.g. ZPL-300 as ZPL, only while chosen
-    const listed = m => m === chosen || modelOnly(m) === m.split('/').pop();
+    // A model shown as another one, e.g. ZPL-300 as ZPL, only while chosen,
+    // by its id where it has the name of that one
+    const listed = m => m === chosen || !C.models[m].shown_as;
+    const named = m => C.models[m].shown_as && modelOnly(m) === modelOnly(C.models[m].shown_as) ? m.split('/').pop() : modelOnly(m);
     Object.keys(C.models).filter(listed).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
         .forEach(m => groups.set(C.models[m].vendor, [...(groups.get(C.models[m].vendor) || []), m]));
     return `<div class="set-stack"><select class="in set-sel" data-k="demo_model" aria-label="Model of ${esc(printerLabel(p))}">${[...groups]
         .sort(([a], [b]) => a.localeCompare(b, 'en')).map(([vendor, models]) => `<optgroup label="${esc(vendor)}">${models.map(m =>
-            `<option value="${esc(m)}"${m === chosen ? ' selected' : ''}>${esc(m.split('/').pop())}</option>`).join('')}</optgroup>`).join('')}</select>
+            `<option value="${esc(m)}"${m === chosen ? ' selected' : ''}>${esc(named(m))}</option>`).join('')}</optgroup>`).join('')}</select>
         <small class="muted">Try the label designer as with this printer: labels are made for it, nothing is printed.</small></div>`;
 }
 
@@ -148,6 +152,20 @@ function qualityHTML(p) {
     const about = caps.colors === 'color' ? 'Fast is a few seconds quicker, colors come out lighter.'
         : 'Fast is quicker, the print a little less sharp.' + (dense ? ' Dense prints twice the lines along the label, slower and often darker.' : '');
     return `<div class="set-stack">${seg('quality', opts, on, 'Quality')}<small class="muted">${esc(about)} The same for all printers.</small></div>`;
+}
+
+// How the printer finds the start of each label, for printers whose driver
+// tells them; none is shown as chosen while none is set, so that any is sent
+function sensingHTML(p) {
+    const on = kept(p).sensing || '';
+    const about = !on ? 'Choose what is on the roll.'
+        : on === 'endless' ? 'Each label is as long as the tape chosen above.' : 'How the printer finds where each label starts.';
+    return `<div class="set-stack">${seg('sensing', C.rolls, on, 'Roll')}<small class="muted">${esc(about)}</small></div>`;
+}
+
+// The roll of a printer of two, the left one until another is chosen
+function sideHTML(p) {
+    return `<div class="set-stack">${seg('side', [['left', 'Left roll'], ['right', 'Right roll']], kept(p).side || 'left', 'Roll')}</div>`;
 }
 
 // What feeding the paper does with the tape in the printer, as the server
@@ -200,7 +218,8 @@ async function feed(p) {
 
 function cuttingHTML(p) {
     const caps = printerCaps(p), c = printerCut(p);
-    if (noCutter(caps)) return `<div class="set-stack"><span class="set-val">${caps.manual_cutter ? 'Cut by hand' : 'Torn off'}</span><small class="muted">${esc(cutText(c, caps))}</small>${feedHTML(p)}</div>`;
+    // One that cuts as it is set up says so in its value alone
+    if (noCutter(caps)) return `<div class="set-stack"><span class="set-val">${esc(cutShort(c, caps))}</span>${caps.cut_on_printer ? '' : `<small class="muted">${esc(cutText(c, caps))}</small>`}${feedHTML(p)}</div>`;
     const cuts = CUTS.map(([v, n]) => [v, v === 'last' ? 'After the last' : n, v === 'none' ? neverWhy(caps) : '']);
     const chainWhy = c.cut === 'none' ? 'Always on when not cutting, else the printer cuts after the last label' : '';
     const checks = (caps.half_cut ? `<label class="set-check"><input type="checkbox" data-k="half_cut"${halfOf(c, caps) ? ' checked' : ''}>Half cut between labels</label>` : '')
@@ -230,6 +249,8 @@ function cardHTML(p, i) {
         <div class="set-grid">
             ${isDemo(p) ? `<span class="k">Model</span>${modelHTML(p)}` : ''}
             <span class="k">Tape</span>${tapeHTML(p)}
+            ${capsOf(p.model).sensing ? `<span class="k">Roll</span>${sensingHTML(p)}` : ''}
+            ${capsOf(p.model).two_rolls ? `<span class="k">Roll</span>${sideHTML(p)}` : ''}
             <span class="k">Quality</span>${qualityHTML(p)}
             <span class="k">Cutting</span>${cuttingHTML(p)}
             <span class="k">Leaves first</span><div class="set-stack">${seg('leaves_first', [['top', 'Top'], ['bottom', 'Bottom']], leavesFirst(printerCaps(p), p), 'Leaves the printer first')}
@@ -316,6 +337,11 @@ async function loadAdded() {
     drawAdd();
 }
 
+// The model it is added as, with the name it tells
+const foundName = f => {
+    const model = printerName({ model: f.model }) || f.model;
+    return f.device_name && f.device_name !== model ? `${model} (${f.device_name})` : model;
+};
 const foundText = f => f.errors.length ? f.errors[0]
     : f.tape && f.tape.known ? withColors(`${sizeName(f.tape.id)} in the printer`, f) : 'It does not say which tape it has';
 
@@ -330,7 +356,7 @@ function addHTML() {
     }
     const f = adding.found;
     const found = !f ? '' : `<div class="set-found"><span class="d ${f.errors.length ? 'bad' : ''}"></span>
-            <div class="grow"><b>${esc(printerName(f) || f.model)}</b><small class="muted">${esc(foundText(f))}, ${esc(f.address)}</small></div></div>`
+            <div class="grow"><b>${esc(foundName(f))}</b><small class="muted">${esc(foundText(f))}, ${esc(f.address)}</small></div></div>`
         + (f.listed ? `<small class="muted">It is in the list already as ${esc(f.listed)}.</small>`
             : `<label class="k" for="addName">Name, if you like</label>
             <div class="row"><input class="in set-name" id="addName" maxlength="40" autocomplete="off" placeholder="${esc(printerName(f) || 'e.g. Garage')}" value="${esc(adding.name)}">
@@ -465,7 +491,7 @@ function saveSettings(p, changes) {
         answered();
         if (!r.ok) throw new Error(answer.message || 'The settings could not be saved');
         const model = 'demo_model' in changes;
-        if (!tape && !model) return;
+        if (!tape && !model && !('sensing' in changes)) return;
         // The tape the server finds now, the status of all printers follows.
         // Another model comes with a roll and cutting it takes.
         settingsSaves.tapes++;

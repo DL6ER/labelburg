@@ -763,11 +763,11 @@
                     "properties": {
                       "printer": {
                         "type": "string",
-                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>` or a VC-500W as `vc500w://<host>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
+                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>`, a VC-500W as `vc500w://<host>` or another printer on IPP as `ipp://<host>[:<port>][/<path>]`, `ipps://` alike or `cups://<queue>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
                       },
                       "model": {
                         "type": "string",
-                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. `Unknown`, as the printer status names a printer that has not told its model yet, asks the printer. Default: `PRINTER_MODEL`."
+                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. `Unknown`, as the printer status names a printer that has not told its model yet, asks the printer. A printer whose device ID names its model is that model, the one named here only where its driver also takes the printer, e.g. `Zebra/ZPL` for one that also names TSPL, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`. Default: the model the search found of a printer it found, else `PRINTER_MODEL`."
                       },
                       "print_count": {
                         "type": "integer",
@@ -827,11 +827,11 @@
                     "properties": {
                       "printer": {
                         "type": "string",
-                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>` or a VC-500W as `vc500w://<host>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
+                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>`, a VC-500W as `vc500w://<host>` or another printer on IPP as `ipp://<host>[:<port>][/<path>]`, `ipps://` alike or `cups://<queue>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
                       },
                       "model": {
                         "type": "string",
-                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. `Unknown`, as the printer status names a printer that has not told its model yet, asks the printer. Default: `PRINTER_MODEL`."
+                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. `Unknown`, as the printer status names a printer that has not told its model yet, asks the printer. A printer whose device ID names its model is that model, the one named here only where its driver also takes the printer, e.g. `Zebra/ZPL` for one that also names TSPL, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`. Default: the model the search found of a printer it found, else `PRINTER_MODEL`."
                       },
                       "print_count": {
                         "type": "integer",
@@ -1534,7 +1534,7 @@
     "/labeldesigner/api/settings": {
       "get": {
         "summary": "Settings of a printer",
-        "description": "The settings made in the printer settings of the label designer, kept on the server for every browser: the label size set by hand, the cutting and which end of the labels leaves first of the printer, the quality of all printers. Print requests and previews take what they leave out from them. A label size left out is that of the tape the printer reports, else the one set in its printer settings, else `LABEL_DEFAULT_SIZE`. A setting not made is left out.",
+        "description": "The settings made in the printer settings of the label designer, kept on the server for every browser: the label size set by hand, the cutting, which end of the labels leaves first and how it finds its labels of the printer, the quality of all printers. Print requests and previews take what they leave out from them. A label size left out is that of the tape the printer reports, else the one set in its printer settings, else `LABEL_DEFAULT_SIZE`. A setting not made is left out.",
         "operationId": "getSettings",
         "parameters": [
           {
@@ -1690,7 +1690,7 @@
     "/labeldesigner/api/printers/identify": {
       "post": {
         "summary": "Ask what answers at an address",
-        "description": "Asks the device at an address what it is, without adding it: a printer shared over USB/IP for its IEEE 1284 device ID, a network printer over SNMP and IPP, a host alone over USB/IP first. Nothing is sent to the port a printer takes jobs on before it is known as a printer of a model this server prints on; then its status is read, e.g. the tape in it. Where the address may be is set by `ADD_PRINTERS` of the server: `local` (the default) only in the local network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), `any` also elsewhere, `off` not at all. Every address a host name resolves to must be allowed, link-local, multicast, broadcast and reserved ones never are.",
+        "description": "Asks the device at an address what it is, without adding it: a printer shared over USB/IP for its IEEE 1284 device ID, a network printer over SNMP and IPP, e.g. a TSC printer by the maker its SNMP system description names, a host alone over USB/IP first. Nothing is sent to the port a printer takes jobs on before it is known as a printer of a model this server prints on; then its status is read, e.g. the tape in it. A network printer no driver prints on that takes PWG raster, PNG or PDF over IPP is offered as \"Other printer\" (`Other/IPP`, `Other/IPP-203` for one of 203 dpi) at `ipp://<host>/ipp/print`, printed on over IPP; one at an `ipp://`, `ipps://` or `cups://` address always is. Where the address may be is set by `ADD_PRINTERS` of the server: `local` (the default) only in the local network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), `any` also elsewhere, `off` not at all. Every address a host name resolves to must be allowed, link-local, multicast, broadcast and reserved ones never are.",
         "operationId": "identifyPrinter",
         "requestBody": {
           "content": {
@@ -2868,11 +2868,11 @@
                       },
                       "printer": {
                         "type": "string",
-                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>` or `tcp://<host>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
+                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>` or another printer on IPP as `ipp://<host>[:<port>][/<path>]`, `ipps://` alike or `cups://<queue>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
                       },
                       "model": {
                         "type": "string",
-                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. Default: `PRINTER_MODEL`."
+                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. A printer whose device ID names its model is that model, the one named here only where its driver also takes the printer, e.g. `Zebra/ZPL` for one that also names TSPL, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`. Default: the model the search found of a printer it found, else `PRINTER_MODEL`."
                       },
                       "print_count": {
                         "type": "integer",
@@ -3403,11 +3403,11 @@
                       },
                       "printer": {
                         "type": "string",
-                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>` or `tcp://<host>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
+                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>` or another printer on IPP as `ipp://<host>[:<port>][/<path>]`, `ipps://` alike or `cups://<queue>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
                       },
                       "model": {
                         "type": "string",
-                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. Default: `PRINTER_MODEL`."
+                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. A printer whose device ID names its model is that model, the one named here only where its driver also takes the printer, e.g. `Zebra/ZPL` for one that also names TSPL, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`. Default: the model the search found of a printer it found, else `PRINTER_MODEL`."
                       },
                       "print_count": {
                         "type": "integer",
@@ -4353,6 +4353,16 @@
             "enum": ["top", "bottom"],
             "description": "The end of the labels that leaves the printer first, else as the driver prints them."
           },
+          "sensing": {
+            "type": "string",
+            "enum": ["gap", "mark", "endless"],
+            "description": "How the printer finds the start of each label: by the gaps between them, by black marks on their back, or not at all on a continuous roll. Only of ZPL and TSPL printers, the others find their labels by themselves and refuse it. Not set, the printer finds them as last told or as set up on the printer."
+          },
+          "side": {
+            "type": "string",
+            "enum": ["left", "right"],
+            "description": "The roll a printer of two prints on, a DYMO LabelWriter 450 Twin Turbo; printers of one roll refuse it. Not set, the left one."
+          },
           "save_energy": {
             "type": "string",
             "enum": ["0", "1"],
@@ -4878,7 +4888,7 @@
       },
       "Tape": {
         "type": "object",
-        "description": "The tape in the printer: the one it reports, else the label size set by hand in its settings, else an assumed one. A tape the model cannot print counts as none, e.g., one set by hand for another printer at the same address. One set by hand for the same paper of another model is the model's size of it, e.g. `escpos80-180` for `escpos80` on a 180 dpi receipt printer. Of a printer that measures only the length of its labels, e.g. a ZPL printer, one set by hand counts only if it has that length; with none set by hand, the only label size of that length is the one it reports.",
+        "description": "The tape in the printer: the one it reports, else the label size set by hand in its settings, else an assumed one. A tape the model cannot print counts as none, e.g., one set by hand for another printer at the same address. One set by hand for the same paper of another model is the model's size of it, e.g. `escpos80-180` for `escpos80` on a 180 dpi receipt printer, or `dymo102x152` for `zpl102x152` on a DYMO LabelWriter 4XL. Of a printer that measures only the length of its labels, e.g. a ZPL printer, one set by hand counts only if it has that length; with none set by hand, the only label size of that length is the one it reports.",
         "properties": {
           "id": {
             "type": "string",
@@ -4903,6 +4913,10 @@
           "red_unknown": {
             "type": "boolean",
             "description": "The printer cannot tell whether the roll is a black and red one."
+          },
+          "roll": {
+            "type": "string",
+            "description": "Of a printer told how it finds its labels (`sensing` in its settings), e.g. a ZPL printer: `Labels with gaps`, `Black marks on the back` or `Continuous roll`, as set. Empty for other printers and while `sensing` is not set."
           },
           "candidates": {
             "type": "array",
@@ -4988,11 +5002,11 @@
         },
           "model": {
             "type": "string",
-            "description": "Model reported by the printer, `Unknown` if it has not answered yet. Other makers than Brother with the maker, e.g. `PUQU/Q00`."
+            "description": "Model reported by the printer, `Unknown` if it has not answered yet. Other makers than Brother with the maker, e.g. `PUQU/Q00`. The configured model where its driver also takes the printer, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`."
           },
           "device_name": {
             "type": "string",
-            "description": "Maker and model a printer on USB names in its device ID, e.g. `Xprinter XP-58IIH` for an `Epson/ESC-POS` or `Zebra GX420t` for a `Zebra/ZPL`, where its model is one for printers of many makers. The label designer shows it instead of the model. Missing where the printer names none."
+            "description": "Maker and model a printer on USB names in its device ID, e.g. `Xprinter XP-58IIH` for an `Epson/ESC-POS`, `Zebra GX420t` for a `Zebra/ZPL` or `DYMO LabelWriter 450 Turbo` for a `DYMO/LabelWriter-450`, where its model is one for printers of many makers or for several printers; a `TSC/TSPL` printer that names none there, e.g. on the network, by the model it answers `~!T` with; a printer on IPP by its `printer-make-and-model`, e.g. for an `Other/IPP`. The label designer shows it instead of the model. Missing where the printer names none."
           },
           "errors": {
             "type": "array",
@@ -5005,7 +5019,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The kind of roll, e.g. `Continuous length tape`. Of a printer told how it finds its labels (`sensing` in its settings) `Die-cut labels`, else `Black marks on the back` or `Continuous roll` as set; on a continuous roll it then tells no `media_width` and `media_length`."
           },
           "media_width": {
             "type": [
@@ -5164,7 +5179,7 @@
         "properties": {
           "address": {
             "type": "string",
-            "description": "The address of the printer, as for `PRINTERS`: `usbip://<host>[:<port>][/<bus ID>]`, `tcp://<host>`, `vc500w://<host>`, `usb://<vendor>:<product>[/<serial number>]` or `file:///dev/usb/lp<N>`. A host alone, e.g. `192.168.1.50`, is asked over USB/IP first, then on the network."
+            "description": "The address of the printer, as for `PRINTERS`: `usbip://<host>[:<port>][/<bus ID>]`, `tcp://<host>`, `vc500w://<host>`, `ipp://<host>[:<port>][/<path>]`, `ipps://` alike, `cups://<queue>`, `usb://<vendor>:<product>[/<serial number>]` or `file:///dev/usb/lp<N>`. A host alone, e.g. `192.168.1.50`, is asked over USB/IP first, then on the network."
           }
         },
         "required": ["address"]
@@ -5174,7 +5189,7 @@
         "properties": {
           "address": {
             "type": "string",
-            "description": "The address of the printer, as for `PRINTERS`: `usbip://<host>[:<port>][/<bus ID>]`, `tcp://<host>`, `vc500w://<host>`, `usb://<vendor>:<product>[/<serial number>]` or `file:///dev/usb/lp<N>`. A host alone, e.g. `192.168.1.50`, is asked over USB/IP first, then on the network."
+            "description": "The address of the printer, as for `PRINTERS`: `usbip://<host>[:<port>][/<bus ID>]`, `tcp://<host>`, `vc500w://<host>`, `ipp://<host>[:<port>][/<path>]`, `ipps://` alike, `cups://<queue>`, `usb://<vendor>:<product>[/<serial number>]` or `file:///dev/usb/lp<N>`. A host alone, e.g. `192.168.1.50`, is asked over USB/IP first, then on the network."
           },
           "name": {
             "type": "string",
@@ -5254,6 +5269,10 @@
           "listed": {
             "type": ["string", "null"],
             "description": "The name, else the address, it is listed with already, `null` if it is not."
+          },
+          "device_name": {
+            "type": "string",
+            "description": "Maker and model it names where its model is one for printers of many makers, e.g. `Zebra ZD421` for an `Other/IPP-203`, else empty."
           }
         }
       },
@@ -5354,11 +5373,11 @@
           },
           "printer": {
             "type": "string",
-            "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>` or `tcp://<host>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
+            "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>` or another printer on IPP as `ipp://<host>[:<port>][/<path>]`, `ipps://` alike or `cups://<queue>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
           },
           "model": {
             "type": "string",
-            "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. Default: `PRINTER_MODEL`."
+            "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. A printer whose device ID names its model is that model, the one named here only where its driver also takes the printer, e.g. `Zebra/ZPL` for one that also names TSPL, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`. Default: the model the search found of a printer it found, else `PRINTER_MODEL`."
           }
         }
       },

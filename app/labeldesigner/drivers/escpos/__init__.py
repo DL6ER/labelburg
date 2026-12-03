@@ -9,7 +9,7 @@ import re
 from PIL import Image
 
 from .. import bitmap, devices, progress
-from ..base import Driver, network_status, shown
+from ..base import Driver, Told, network_status, shown
 from ..labels import FormFactor, Label
 from . import protocol
 
@@ -19,6 +19,8 @@ MODELS = ('Epson/ESC-POS', 'Epson/ESC-POS-180')
 # Most heads print 203 dpi, Epson's TM-T88, TM-T90, TM-T70, TM-T81 and
 # TM-T83(II) 180 dpi, by the model in the device ID; a TM-T81III prints 203
 HEADS_180 = re.compile(r'TM-T(88|90|70)|TM-T81$|TM-T83(II)?$')
+# Epson's own models, whose head HEADS_180 tells
+EPSON_TM = re.compile(r'TM-')
 # ESC/POS in the command sets of a device ID, also as other makers spell it
 COMMAND_SET = re.compile(r'ESC/?POS|ESC/POS-.*', re.IGNORECASE)
 # Epson's impact printers, e.g. the TM-U220, print no raster images
@@ -68,6 +70,13 @@ BESIDES = 0.5
 # Below the cutter, inside the printer
 NEVER_WHY = 'The paper would stay inside the printer until it is cut'
 NAMES = {label.identifier: f'{label.tape_size[0]} mm receipt paper' for label in LABELS}
+# Epson's names on classic Bluetooth after the Technical Reference Guides (https://files.support.epson.com/pdf/pos/bulk/):
+# model, "_" ("-" too on a TM-P20II or TM-P80II) and the last 6 digits of the serial number, "-L" added on LE
+BLUETOOTH_NAMES = {
+    **{rf'{model}_[0-9]{{6}}': MODELS[0] for model in ('TM-P20', 'TM-P60II', 'TM-P80', 'TM-m10', 'TM-m30', 'TM-m30II', 'TM-m50')},
+    **{rf'{model}[_-][0-9]{{6}}(-L)?': MODELS[0] for model in ('TM-P20II', 'TM-P80II')},
+    r'TM-m30III_[0-9]{6}(-L)?': MODELS[0],
+}
 
 
 # What each printer told of itself, by _answer_key(): its model name and
@@ -114,16 +123,20 @@ class Escpos(Driver):
     # Both models are shown alike
     shown_as = {MODELS[1]: MODELS[0]}
     # usblp's device, also a name a udev rule gives it, e.g. /dev/usb/lp_epson,
-    # on Linux only, the printer through PyUSB, e.g. usb://0x04b8:0x0e15, or
-    # on the network on the port of raw printing, as the other drivers
+    # on Linux only, the printer through PyUSB, e.g. usb://0x04b8:0x0e15, on
+    # the network on the port of raw printing, as the other drivers, or on
+    # classic Bluetooth, bt://<MAC>[/<RFCOMM channel>]
     device_patterns = (re.compile(r'(file://)?/dev/usb/lp\w+'),
                        re.compile(r'usb://0x[0-9a-fA-F]{4}:0x[0-9a-fA-F]{4}(/[A-Za-z0-9_-]+)?'),
                        re.compile(r'tcp://[A-Za-z0-9.-]+(:9100)?'),
-                       re.compile(r'tcp://\[[0-9A-Fa-f:.]+\](:9100)?'))
+                       re.compile(r'tcp://\[[0-9A-Fa-f:.]+\](:9100)?'),
+                       re.compile(r'bt://([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(/\d+)?'))
     errors = (OSError, protocol.EscposError)
     reports_tape = False
     # Its models are those of many makers
     names_devices = True
+    bluetooth_names = BLUETOOTH_NAMES
+    bluetooth_kind = 'classic'
 
     def model_of(self, device, device_id=None):
         # By the device ID on USB, e.g. MFG:EPSON;CMD:ESC/POS;MDL:TM-T20II;...
@@ -132,12 +145,17 @@ class Escpos(Driver):
         return self.model_in(devices.usb_device_id(device) if device_id is None else device_id)
 
     def model_in(self, device_id):
+        told = self.told(device_id)
+        return told.model if told else None
+
+    def told(self, device_id):
         fields = devices.device_id_fields(device_id)
         if not any(COMMAND_SET.fullmatch(command.strip()) for command in fields.get('CMD', '').split(',')):
             return None
-        if IMPACT.match(fields.get('MDL', '')):
+        model = fields.get('MDL', '')
+        if IMPACT.match(model):
             return None
-        return MODELS[1] if HEADS_180.match(fields.get('MDL', '')) else MODELS[0]
+        return Told(MODELS[1] if HEADS_180.match(model) else MODELS[0], resolution=bool(EPSON_TM.match(model)))
 
     def fits(self, label, model):
         return label in LABELS and model in label.models
@@ -185,7 +203,20 @@ class Escpos(Driver):
         # A label of no rows: only the cut after it, which feeds the paper to the cutter
         return [(True, [], 0, DPI[queue.model])]
 
-    def status(self, device, model, unconfirmed=False):
+    def keeps_connection(self, device, model):
+        # On classic Bluetooth over transports.kept_rfcomm(), see RfcommPrinter
+        return device.startswith('bt://')
+
+    def followed_status(self, device, model):
+        return self.status(device, model, fresh=True)
+
+    def status(self, device, model, unconfirmed=False, fresh=False):
+        if device.startswith('bt://'):
+            # One switched off is not paged at every status query, it takes the radio
+            return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh), fresh)
+        return self._status(device, model)
+
+    def _status(self, device, model):
         state = network_status(device, model)
         state.update({'media_type': 'Receipt paper', 'phase_type': 'Waiting to receive'})
         if name := self.device_name(device):
@@ -225,6 +256,7 @@ class Escpos(Driver):
 
     def send(self, queue, job) -> str:
         device = queue.device_specifier
+        self.ask_again(device)
         try:
             with protocol.connect(device) as c:
                 problems = _problems(c, _answer_key(device))
@@ -237,6 +269,8 @@ class Escpos(Driver):
         except OSError as e:
             logger.warning('Printing on %s failed: %s', device, e)
             return devices.not_sent(e)
+        # Asked again at the next status query, see noted_status()
+        devices.note_answer(device)
         return ''
 
 
