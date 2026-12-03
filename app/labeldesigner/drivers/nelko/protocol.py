@@ -16,6 +16,8 @@ ANSWER_WAIT = 2
 # Seconds between status requests while it prints, and how long it may print
 POLL = 0.5
 PRINT_WAIT = 120
+# Seconds after a label arrived until it tells that it prints, about 0.3 s
+START_WAIT = 2
 STATUS = b'\x1b!?\r\n'
 ROLL = b'\x1b!o\r\n'
 BATTERY = b'BATTERY?\r\n'
@@ -77,6 +79,18 @@ def idle(link) -> int:
             raise NoAnswer(f'still printing after {PRINT_WAIT} s')
         time.sleep(POLL)
     return state
+
+
+def printed(link) -> int:
+    """The status byte once the printer printed the label just sent: until
+    it tells that it prints, it still tells the state before."""
+    deadline = time.monotonic() + START_WAIT
+    while not (state := status(link)) & PRINTING:
+        # E.g. no labels left
+        if state or time.monotonic() > deadline:
+            return state
+        time.sleep(min(POLL, START_WAIT / 10))
+    return idle(link)
 
 
 def crc16(data: bytes) -> int:

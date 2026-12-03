@@ -144,6 +144,9 @@ class Nelko(Driver):
                 except OSError as e:
                     # Not sent again, it may have printed a part
                     raise protocol.Dropped(e.errno, e.strerror) from e
+                errors = tspl.errors(protocol.printed(link))
+                if errors:
+                    return errors
             return []
 
         try:

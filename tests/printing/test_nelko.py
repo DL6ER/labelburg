@@ -25,24 +25,28 @@ TAG = bytes.fromhex('000c011203000301121215280f0eed03')
 class FakeP21:
     """What a P21 answers its requests with; a status byte, its tag and its
     battery level as two BCD digits. After each PRINT it tells for
-    printing_for status requests that it prints; a label sent meanwhile
-    stalls it."""
+    printing_for status requests that it prints, as the real one after one
+    more request that tells the state before; a label sent meanwhile stalls
+    it."""
 
     def __init__(self, status=0, tag=TAG, battery=b'\x75'):
         self.status, self.tag, self.battery = status, tag, battery
-        self.asked, self.printing_for, self.printing, self.stalled = 0, 0, 0, False
+        self.asked, self.printing_for, self.starting, self.printing, self.stalled = 0, 0, 0, 0, False
 
     def heard(self, data: bytes) -> bytes:
         if data == protocol.STATUS:
             self.asked += 1
+            if self.starting:
+                self.starting -= 1
+                return bytes([self.status])
             state = self.status | (tspl.PRINTING if self.printing else 0)
             self.printing = max(self.printing - 1, 0)
             return bytes([state])
         for word in re.findall(rb'SIZE|PRINT ', data):
             if word == b'SIZE':
-                self.stalled |= self.printing > 0
-            else:
-                self.printing = self.printing_for
+                self.stalled |= self.starting + self.printing > 0
+            elif self.printing_for:
+                self.starting, self.printing = 1, self.printing_for
         return {protocol.ROLL: self.tag, protocol.BATTERY: b'BATTERY ' + self.battery + b'\x00\r\n'}.get(data, b'')
 
 
@@ -52,6 +56,7 @@ def afresh(monkeypatch):
     monkeypatch.setattr(devices, '_unanswered', {})
     monkeypatch.setattr(protocol, 'ANSWER_WAIT', 0.3)
     monkeypatch.setattr(protocol, 'POLL', 0.01)
+    monkeypatch.setattr(protocol, 'START_WAIT', 0.1)
     monkeypatch.setattr(progress, '_factors', {})
     yield
     for link in transports._kept.values():
@@ -66,9 +71,9 @@ def p21(monkeypatch):
 
 
 def received(fake, ending: bytes) -> bytes:
-    """What the kept connection received, once it ends with ending."""
+    """What the kept connection received, once it holds ending."""
     deadline = time.monotonic() + 5
-    while not (fake.received and bytes(fake.received[-1]).endswith(ending)) and time.monotonic() < deadline:
+    while not (fake.received and ending in bytes(fake.received[-1])) and time.monotonic() < deadline:
         time.sleep(0.01)
     return bytes(fake.received[-1])
 
@@ -134,17 +139,30 @@ def test_p21_different_labels_are_sent_once_it_printed_the_one_before(p21):
     assert nelko.DRIVER.send(queue, different_labels()) == ''
     job = received(p21, b'PRINT 1,1\r\n')
     assert job.count(b'SIZE') == 2 and job.count(b'PRINT 1,1\r\n') == 2
-    # Once before each label, then until it no longer prints
-    assert p21.printer.asked == 5 and not p21.printer.stalled
+    assert not p21.printer.stalled
 
 
-def test_p21_job_right_after_another_waits_until_it_printed(p21):
+def test_p21_job_ends_once_its_last_label_is_printed(p21):
     p21.printer.printing_for = 3
     queue = types.SimpleNamespace(device_specifier=DEVICE)
     for _ in range(2):
         assert nelko.DRIVER.send(queue, different_labels()[:1]) == ''
+        assert (p21.printer.starting, p21.printer.printing) == (0, 0)
     assert received(p21, b'PRINT 1,1\r\n').count(b'SIZE') == 2
     assert not p21.printer.stalled
+
+
+def test_p21_that_runs_out_of_labels_is_sent_no_further_label(p21):
+    queue = types.SimpleNamespace(device_specifier=DEVICE)
+    heard = p21.printer.heard
+
+    def ran_out(data):
+        if b'PRINT ' in data:
+            p21.printer.status = 0x04
+        return heard(data)
+    p21.printer.heard = ran_out
+    assert nelko.DRIVER.send(queue, different_labels()) == 'No labels are in the printer'
+    assert received(p21, b'PRINT 1,1\r\n').count(b'SIZE') == 1
 
 
 def test_p21_that_keeps_printing_is_sent_no_further_label(p21, monkeypatch):
@@ -161,7 +179,7 @@ def test_p21_job_is_tspl_on_its_label(tmp_path, p21):
     response = client.post('/labeldesigner/api/print', data=dict(LABEL, print_count='1'))
     assert outcome(client, response) == ('printed', '')
     job = received(p21, b'PRINT 1,1\r\n')
-    label = job[job.index(b'\r\nSIZE'):]
+    label = job[job.index(b'\r\nSIZE'):job.index(b'\r\nPRINT 1,1\r\n') + len(b'\r\nPRINT 1,1\r\n')]
     # 14 x 40 mm with gaps of 5 mm, printed on 96 x 284 dots
     assert label.startswith(b'\r\nSIZE 14 mm,40 mm\r\nGAP 5 mm,0 mm\r\nDIRECTION 0,0\r\n')
     head = b'BITMAP 0,0,12,284,0,'
@@ -186,8 +204,8 @@ def test_p21_answers_its_status_before_any_label_byte(tmp_path, p21, monkeypatch
     client = make_client(tmp_path, model=MODEL, printer=DEVICE)
     response = client.post('/labeldesigner/api/print', data=dict(LABEL, print_count='1'))
     assert outcome(client, response) == ('printed', '')
-    assert [name for name, _ in events][-2:] == ['answered', 'label']
-    assert events[-2][1] == 0
+    first = [name for name, _ in events].index('label')
+    assert events[first - 1] == ('answered', 0)
 
 
 def test_p21_that_does_not_answer_its_status_is_sent_no_label(tmp_path, p21):
