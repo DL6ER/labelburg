@@ -18,6 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from app import create_app  # noqa: E402
+from config import Config  # noqa: E402
 from tests.isolation import isolate  # noqa: E402
 
 VIEWPORT = {'width': 1100, 'height': 660}
@@ -93,7 +94,9 @@ def make_app(folder: str, patch=setattr):
     """The label designer of the recording, isolated as the tests are, see
     tests/isolation.py, with its labels in folder."""
     app = create_app()
-    # Only the demo printer, also where PRINTERS of the environment names others
+    # The defaults, not instance/application.py or the variables of this machine
+    app.config.from_object(Config)
+    # Only the demo printer
     app.config['PRINTER_PRINTER'] = 'simulation'
     app.config['PRINTERS'] = []
     app.config['PRINTER_MODEL'] = 'QL-800'

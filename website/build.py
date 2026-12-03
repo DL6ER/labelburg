@@ -49,13 +49,21 @@ NOT_ON_SITE = '<!-- not on the website -->'
 
 
 def for_site(readme: str) -> str:
-    """The README without the paragraphs marked as not on the website."""
-    return re.sub(rf'^{re.escape(NOT_ON_SITE)}\n.*?(?:\n\n|\Z)', '', readme, flags=re.S | re.M)
+    """The README without the paragraphs marked as not on the website,
+    ValueError for a mark without one after it."""
+    marked = r'^[ \t]*<!--[ \t]*not on the website[ \t]*-->[ \t]*\r?\n'
+    site = re.sub(marked + r'[ \t]*\S.*?(?:\r?\n[ \t]*\r?\n|\Z)', '', readme, flags=re.S | re.M)
+    if re.search(marked.removesuffix(r'\r?\n'), site, flags=re.M):
+        raise ValueError(f'{NOT_ON_SITE} has no paragraph after it')
+    return site
 
 
 def build(out: Path):
     import markdown
-    readme = for_site((ROOT / 'README.md').read_text(encoding='utf-8'))
+    try:
+        readme = for_site((ROOT / 'README.md').read_text(encoding='utf-8'))
+    except ValueError as e:
+        sys.exit(f'README.md: {e}')
     head, _, body = readme.partition('\n## ')
     # The title and the badges are in the template, the rest of the head
     # (what it is and the screenshot) leads the page

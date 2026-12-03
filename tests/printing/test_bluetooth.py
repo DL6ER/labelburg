@@ -207,7 +207,6 @@ def detecting(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
-    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
     monkeypatch.setattr(devices, 'looked', 0.0)
     monkeypatch.setattr(niimbot.DRIVER, 'status', lambda device, model, unconfirmed=False: {
