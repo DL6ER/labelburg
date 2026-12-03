@@ -64,10 +64,8 @@ class Layout(NamedTuple):
     corner: float = 0
 
 
-# Avery gives no margins for its A4 sheets: as in its Word templates, the
-# labels are centered across. It gives no corners either, those are as in
-# gLabels where it has the sheet, else square. Avery's US corners are as in
-# its PDF templates.
+# Avery's A4 sheets centered across as in its Word templates, their corners as
+# in gLabels or square; its US corners as in its PDF templates
 LAYOUTS = (
     Layout('', ('A4',), 'A4', (210, 297), 1, 1, (0, 0), (210, 297)),
     Layout('Avery', ('L7160', 'J8160'), 'A4', (63.5, 38.1), 3, 7, (7.23, 15.15), (66.02, 38.1), 1.76),

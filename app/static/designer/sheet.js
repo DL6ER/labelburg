@@ -1,7 +1,5 @@
-// Sheets of labels on office printers: the line under the label, the dialog
-// "Label sheet" and the question where a partly used sheet goes on. The
-// server lays out the labels and tells how a print fills them; nothing of
-// this shows for other printers.
+// Sheets of labels on office printers: the line under the label, the "Label
+// sheet" dialog and where a partly used sheet goes on, as the server tells it
 
 import { $, $$, esc, icon, S, SIZES, kept, isDemo, isPaper, perSheet, takesSheets, keptStart, sheetStartOf, printHooks, refreshPrinters } from './core.js';
 
