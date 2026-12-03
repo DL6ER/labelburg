@@ -143,9 +143,18 @@ function drawPrinters() {
         followQueue();
         if (tapeState() !== before) printerChanged();
     });
-    $('#look').onclick = async () => { $('#look').disabled = true; await refresh(true); };
+    $('#look').onclick = look;
     $('#toSettings').onclick = () => closeLayer(true);
     if (S.printer) bindCalibration(box, S.printer, () => shown(tapeState()));
+}
+// Opening the printers also looks for them, at most once a minute: a printer
+// on Bluetooth that was off is paged again each time
+const LOOK_ON_OPEN = 60000;
+let lookedAt = null;
+function look() {
+    lookedAt = Date.now();
+    $('#look').disabled = true;
+    return refresh(true);
 }
 function openPrinters() {
     if (phone()) openLayer('<div class="pp pop-card" role="dialog" aria-label="Printers"></div>', 'sheet');
@@ -154,6 +163,7 @@ function openPrinters() {
         openLayer(`<div class="pp pop-card" role="dialog" aria-label="Printers" style="top:${esc(r.bottom + 8)}px;right:${esc(Math.max(8, innerWidth - r.right))}px"></div>`, 'clear');
     }
     drawPrinters();
+    if (lookedAt === null || Date.now() - lookedAt >= LOOK_ON_OPEN) look();
 }
 
 // --- Search -----------------------------------------------------------------------------

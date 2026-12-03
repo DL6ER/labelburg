@@ -58,6 +58,8 @@ def _printer(designer, model='Niimbot/B1', roll='PZ1TEST00002', path='simulation
                          'roll': roll, 'calibration': {'across': 0, 'along': 0, 'roll': 'PZ1TEST00001'},
                          'media_width': width, 'media_length': length, 'follow': follow})
     designer.evaluate('p => { labelEditor.S.printers = [p]; labelEditor.S.printer = p; }', printer)
+    # Also as the look for printers at opening them tells it
+    designer.route('**/api/printer_status?look=1', lambda route: route.fulfill(json={**printer, 'printers': [printer], 'selected': path}))
 
 
 def _panel(designer, **printer):

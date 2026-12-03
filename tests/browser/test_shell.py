@@ -156,6 +156,33 @@ def test_printers_are_asked_again_while_bluetooth_is_searched(designer):
     assert len(asked) == 2
 
 
+def test_opening_the_printers_looks_for_them_once_a_minute(designer):
+    # A printer switched on meanwhile shows without "Look for printers"
+    looked = []
+    designer.on('request', lambda request: '/api/printer_status?look=1' in request.url and looked.append(request.url))
+
+    def looks(count):
+        for _ in range(50):
+            if len(looked) >= count:
+                break
+            designer.wait_for_timeout(100)
+        designer.wait_for_timeout(300)
+        return len(looked) == count
+    for _ in range(2):
+        designer.click('#printerChip')
+        designer.wait_for_selector('.pp #look')
+        designer.keyboard.press('Escape')
+    assert looks(1)
+    # The button looks at any time
+    designer.click('#printerChip')
+    designer.click('.pp #look')
+    assert looks(2)
+    designer.keyboard.press('Escape')
+    designer.evaluate('() => { const now = Date.now; Date.now = () => now() + 60000; }')
+    designer.click('#printerChip')
+    assert looks(3)
+
+
 @pytest.mark.parametrize('ask', ['poll', 'follow'])
 @pytest.mark.parametrize('hidden', [True, False])
 def test_printers_are_asked_only_from_a_tab_that_is_shown(designer, hidden, ask):
@@ -197,10 +224,12 @@ def test_the_printer_followed_is_asked_at_once_in_focus_again(designer, back):
 
 def test_an_unchanged_status_of_the_printer_followed_leaves_the_printers_as_they_are(designer):
     # Drawn anew every 2 s, the list would lose what is focused or hovered
+    designer.click('#printerChip')
+    # Once the look for printers at opening them answered
+    designer.wait_for_selector('.pp #look:not([disabled])')
     told = designer.evaluate('() => { labelEditor.S.printer.follow = true; return JSON.parse(JSON.stringify(labelEditor.S.printer)); }')
     asked = []
     designer.route('**/api/printer_status?printer=*', lambda route: (asked.append(route.request.url), route.fulfill(json={'printers': [told]})))
-    designer.click('#printerChip')
     designer.eval_on_selector('.pp .plist', 'list => { list.dataset.kept = "1"; }')
     for _ in range(3):
         designer.evaluate('() => labelEditor.follow()')
