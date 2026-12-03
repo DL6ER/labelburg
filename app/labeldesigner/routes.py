@@ -1686,10 +1686,11 @@ def _on_sheet(printer: PrinterQueue, get, settings: dict):
 _SHEET_JOBS: dict[str, dict] = {}
 # Those of them being added to a queue, which does not know them yet
 _ADDING: set[str] = set()
-# Where the next print on a sheet goes on, by printer and sheet, and when it
-# was saved in the printer settings, inf until then: those read before do not
-# tell it, see _continuing()
-_GOES_ON_AT: dict[tuple[str, str], tuple[int, float]] = {}
+# Where the next print on a sheet goes on, by printer and sheet, until it is
+# saved in the printer settings, see _keep_continue(); how often one was
+# saved, settings read before are read again, see _under_going_on()
+_GOES_ON_AT: dict[tuple[str, str], int] = {}
+_saves = 0
 # Held while where a sheet goes on is noted and a job on a sheet starts or
 # ends, and while _going_on() reads both, so that no job counts twice
 _GOING_ON = threading.Lock()
@@ -1730,12 +1731,17 @@ def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None)
     per = sheets.per_sheet(label)
     device = printer.device_specifier
 
+    def started(at: dict | None = None):
+        if at is not None:
+            printer.start = _sheet_start('next', label, {printer_settings.CONTINUE_AT: at})
+        run.sheet['start'] = printer.start
+
     def run():
-        read = _settings_read()
-        with _GOING_ON:
-            if printer.goes_on:
-                printer.start = _sheet_start('next', label, {printer_settings.CONTINUE_AT: _continuing(device, read)})
-            run.sheet['start'] = printer.start
+        if printer.goes_on:
+            _under_going_on(device, started)
+        else:
+            with _GOING_ON:
+                started()
         # Its sheets, the first one from its start on; each the printer took
         # before the last one is used up
         pages = 1 + -(-max(0, labels - (per - printer.start + 1)) // per)
@@ -1761,31 +1767,36 @@ def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None)
     return run
 
 
-def _settings_read() -> tuple[dict, float]:
-    """The printer settings, see _kept_settings(), and when they were read."""
-    began = time.monotonic()
-    return _kept_settings(), began
+def _settings_read() -> tuple[dict, int]:
+    """The printer settings, see _kept_settings(), and how often where a sheet
+    goes on was saved before they were read."""
+    saves = _saves
+    return _kept_settings(), saves
 
 
-def _continuing(device: str, read: tuple[dict, float]) -> dict:
-    """Where sheets of labels go on on device as the settings read keep it,
-    see _settings_read(), and as noted since; held under _GOING_ON."""
-    kept, began = read
-    at = dict(printer_settings.of_printer(kept, device).get(printer_settings.CONTINUE_AT, {}))
-    at.update((size, label) for (noted_on, size), (label, saved) in _GOES_ON_AT.items() if noted_on == device and saved >= began)
-    return at
+def _under_going_on(device: str, then, read: tuple[dict, int] | None = None):
+    """then(at) under _GOING_ON, at where sheets of labels go on on device as
+    the settings read keep it, see _settings_read(), read again where one
+    was saved since, and as noted but not saved yet."""
+    while True:
+        kept, saves = read or _settings_read()
+        with _GOING_ON:
+            if saves == _saves:
+                at = dict(printer_settings.of_printer(kept, device).get(printer_settings.CONTINUE_AT, {}))
+                at.update((size, label) for (noted_on, size), label in _GOES_ON_AT.items() if noted_on == device)
+                return then(at)
+        read = None
 
 
-def _going_on(device: str, read: tuple[dict, float] | None = None) -> dict:
+def _going_on(device: str, read: tuple[dict, int] | None = None) -> dict:
     """Where the next print on each sheet of labels goes on, as kept for the
-    printer in the settings read, see _settings_read(), after the jobs on
-    sheets waiting in its queue and printing."""
-    read = read or _settings_read()
-    with _GOING_ON:
-        at = _continuing(device, read)
+    printer, see _under_going_on(), after the jobs on sheets waiting in its
+    queue and printing."""
+    def with_jobs(at: dict) -> tuple[dict, list]:
         told = print_queue.line(device)
-        jobs = [dict(_SHEET_JOBS[job['id']]) for job in ([told['printing']] if told['printing'] else []) + told['waiting']
-                if job['id'] in _SHEET_JOBS]
+        return at, [dict(_SHEET_JOBS[job['id']]) for job in ([told['printing']] if told['printing'] else []) + told['waiting']
+                    if job['id'] in _SHEET_JOBS]
+    at, jobs = _under_going_on(device, with_jobs, read)
     for sheet in jobs:
         if sheet['ended']:
             continue
@@ -1796,26 +1807,44 @@ def _going_on(device: str, read: tuple[dict, float] | None = None) -> dict:
 
 def _note_continue(device: str, label_size: str, at: int, then=None):
     """Note where the next print on the sheet goes on, and then() with it,
-    then keep it, see printer_settings.continued(). _going_on() tells it
-    while it is written, which may wait for other settings being saved, and
-    where it cannot be. The job printed whether it is kept or not."""
-    key = (device, label_size)
+    then keep it, see _keep_continue(). _going_on() tells it while it is
+    written, which may wait for other settings being saved, and where it
+    cannot be. The job printed whether it is kept or not."""
     with _GOING_ON:
-        _GOES_ON_AT[key] = (at, math.inf)
+        _GOES_ON_AT[(device, label_size)] = at
         if then:
             then()
-    repo = _get_repo_dir()
-    try:
-        with _saving(repo):
-            data = printer_settings.continued(_kept_settings(changing=True), device, label_size, at)
-            _write_atomically(os.path.join(repo, printer_settings.FILE), json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
-    except (LabelsBusy, printer_settings.Broken, OSError, ValueError) as e:
-        current_app.logger.warning('Cannot keep where the sheet of labels goes on: %s', e)
-        return
+    _keep_continue(device)
+
+
+def _keep_continue(device: str, retried: bool = False):
+    """Save where the sheets of device go on as noted, see
+    printer_settings.continued(), and forget it then. What cannot be saved
+    is tried again with the next job or status of the printer, retried not
+    while other settings are saved."""
+    global _saves
     with _GOING_ON:
-        # Unless noted again meanwhile
-        if _GOES_ON_AT.get(key) == (at, math.inf):
-            _GOES_ON_AT[key] = (at, time.monotonic())
+        keys = [key for key in _GOES_ON_AT if key[0] == device]
+    for key in keys:
+        if retried and _SAVING.locked():
+            return
+        repo = _get_repo_dir()
+        try:
+            with _saving(repo):
+                with _GOING_ON:
+                    at = _GOES_ON_AT.get(key)
+                if at is None:
+                    continue
+                data = printer_settings.continued(_kept_settings(changing=True), device, key[1], at)
+                _write_atomically(os.path.join(repo, printer_settings.FILE), json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
+        except (LabelsBusy, printer_settings.Broken, OSError, ValueError) as e:
+            (current_app.logger.debug if retried else current_app.logger.warning)('Cannot keep where the sheet of labels goes on: %s', e)
+            continue
+        with _GOING_ON:
+            _saves += 1
+            # Unless noted again meanwhile
+            if _GOES_ON_AT.get(key) == at:
+                del _GOES_ON_AT[key]
 
 
 def _code_kinds() -> list:
@@ -2121,8 +2150,10 @@ def _described(told: list[dict]):
         printer['can_save_energy'] = drivers.for_model(model).keeps_connection(printer.get('path') or '', model)
         printer['settings'] = printer_settings.of_printer(kept, printer.get('path', ''), model)
         # Where sheets of labels go on once the jobs in the queue printed
-        if (printer.get('path') and model in drivers.MODELS and drivers.for_model(model).capabilities(model)['sheets']
-                and (going_on := _going_on(printer['path'], read))):
+        on_sheets = printer.get('path') and model in drivers.MODELS and drivers.for_model(model).capabilities(model)['sheets']
+        if on_sheets:
+            _keep_continue(printer['path'], retried=True)
+        if on_sheets and (going_on := _going_on(printer['path'], read)):
             printer['settings'][printer_settings.CONTINUE_AT] = going_on
         else:
             printer['settings'].pop(printer_settings.CONTINUE_AT, None)
@@ -2530,6 +2561,10 @@ def remove_printer():
         return _fail(refusals.SETTINGS_NOT_SAVED, 500)
     except ValueError as e:
         return _refused('Removing a printer', e, refusals.INVALID_INPUT)
+    # Where its sheets go on goes with it, also where that was not saved
+    with _GOING_ON:
+        for key in [key for key in _GOES_ON_AT if key[0] == entry['address']]:
+            del _GOES_ON_AT[key]
     # Let go, unless the configuration names it too
     if usbip.is_address(entry['address']) and _listed_as(entry['address'], []) is None:
         usbip.disconnect(entry['address'])

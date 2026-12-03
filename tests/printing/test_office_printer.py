@@ -322,6 +322,66 @@ def test_where_a_sheet_goes_on_is_kept_until_it_can_be_saved(tmp_path, laser, mo
     assert client.get(f'{API}/settings').get_json()['continue_at'] == {'sheet-l7160': 5}
 
 
+def failing_sheets(monkeypatch) -> list:
+    """Where sheets go on cannot be written while failing[0] is true."""
+    write, failing = routes._write_atomically, [True]
+
+    def written(path, data):
+        if failing[0] and b'continue_at' in data:
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        write(path, data)
+    monkeypatch.setattr(routes, '_write_atomically', written)
+    return failing
+
+
+def kept_on_disk(tmp_path) -> dict:
+    return json.loads((tmp_path / 'label_repo' / printer_settings.FILE).read_text(encoding='utf-8'))
+
+
+def test_where_a_sheet_goes_on_not_saved_is_saved_at_the_next_status(tmp_path, laser, monkeypatch):
+    client = client_of(tmp_path, laser)
+    failing = failing_sheets(monkeypatch)
+    printed(client, laser, print_count=2)
+    failing[0] = False
+    client.get(f'{API}/printer_status')
+    assert kept_on_disk(tmp_path)['printers'][laser.address]['continue_at'] == {'sheet-l7160': 3}
+    assert routes._GOES_ON_AT == {}
+
+
+def test_where_a_sheet_goes_on_not_saved_is_saved_with_the_next_job(tmp_path, laser, monkeypatch):
+    client = client_of(tmp_path, laser)
+    failing = failing_sheets(monkeypatch)
+    printed(client, laser, print_count=2)
+    failing[0] = False
+    laser.requests.clear()
+    printed(client, laser, 'sheet-l7163', print_count=1, sheet_start=1)
+    assert kept_on_disk(tmp_path)['printers'][laser.address]['continue_at'] == {'sheet-l7160': 3, 'sheet-l7163': 2}
+    assert routes._GOES_ON_AT == {}
+
+
+def test_where_a_sheet_goes_on_not_saved_goes_with_its_printer(tmp_path, laser, monkeypatch):
+    client = make_client(tmp_path, empty_repo=True)
+    failing_sheets(monkeypatch)
+    assert client.post(f'{API}/printers/add', json={'address': laser.address}).get_json()['printer']['model'] == OFFICE
+    assert outcome(client, print_sheet(client, printer=laser.address, print_count=2)) == ('printed', '')
+    assert client.post(f'{API}/printers/remove', json={'printer': laser.address}).status_code == 200
+    client.post(f'{API}/printers/add', json={'address': laser.address})
+    [state] = [state for state in client.get(f'{API}/printer_status').get_json()['printers'] if state['path'] == laser.address]
+    assert 'continue_at' not in state['settings']
+
+
+def test_a_job_that_starts_where_asked_reads_no_settings_for_it(tmp_path, laser, monkeypatch):
+    # Only one that goes on where the sheet does
+    client = client_of(tmp_path, laser)
+    reads, read = [], routes._settings_read
+    monkeypatch.setattr(routes, '_settings_read', lambda *a: reads.append(printing()) or read(*a))
+    printed(client, laser, print_count=2, sheet_start=1)
+    assert not any(reads)
+    laser.requests.clear()
+    printed(client, laser, print_count=2, sheet_start='next')
+    assert any(reads)
+
+
 class Owned:
     """A lock that tells which thread holds it."""
 
