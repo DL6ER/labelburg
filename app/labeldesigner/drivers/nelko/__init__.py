@@ -49,6 +49,8 @@ class Nelko(Driver):
     label_names = NAMES
     device_patterns = (re.compile(r'bt://([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(/\d+)?'),)
     takes_usbip = False
+    # A job asks the status first, see send()
+    answers_first = True
     # It advertises its name on Bluetooth LE only, it prints over classic
     # Bluetooth at the same address
     bluetooth_names = {re.compile(r'P21([ _-].*)?', re.DOTALL): MODELS[0]}
@@ -129,7 +131,8 @@ class Nelko(Driver):
             return errors
 
         try:
-            errors = protocol.using(device, printed)
+            # Sent again by the printer queue if it dropped before an answer, see answers_first
+            errors = protocol.using(device, printed, again=False)
             if errors:
                 return errors[0]
         except protocol.NoAnswer as e:

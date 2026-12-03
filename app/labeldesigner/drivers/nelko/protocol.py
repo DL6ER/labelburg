@@ -94,10 +94,10 @@ def battery(link) -> int | None:
     return tens * 10 + ones if tens < 10 and ones < 10 else None
 
 
-def using(device: str, use):
+def using(device: str, use, again=True):
     """What use(link) tells over the kept connection: the P21 beeps each
     time one opens and closes. Over a new one where the kept one dropped
-    meanwhile, e.g. as the printer switched itself off."""
+    meanwhile, e.g. as the printer switched itself off, unless not again."""
     for _ in range(2):
         link = transports.kept_rfcomm(device, CHANNEL)
         # Given back before at least once
@@ -107,7 +107,7 @@ def using(device: str, use):
         except (NoAnswer, Dropped):
             raise
         except OSError:
-            if not (kept and link.broken):
+            if not (again and kept and link.broken):
                 raise
         finally:
             transports.release(device, link)

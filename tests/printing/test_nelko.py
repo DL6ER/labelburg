@@ -170,6 +170,49 @@ def test_p21_job_after_the_connection_dropped_is_printed_over_a_new_one(tmp_path
     assert p21.addresses == [(MAC, 1), (MAC, 1)]
 
 
+def dropping_before_the_answer(monkeypatch):
+    """The kept connection drops once as the job reads, as where the P21 was
+    switched off and on and the kernel tells so only then."""
+    recv, drops = transports.RfcommLink.recv, [True]
+
+    def dropped(self, size):
+        if drops:
+            drops.pop()
+            self.broken = True
+            raise ConnectionResetError(errno.ECONNRESET, 'Connection reset by peer')
+        return recv(self, size)
+    monkeypatch.setattr(transports.RfcommLink, 'recv', dropped)
+
+
+def test_p21_job_whose_connection_dropped_before_the_answer_is_printed_once(tmp_path, p21, monkeypatch):
+    client = make_client(tmp_path, model=MODEL, printer=DEVICE)
+    assert client.get(STATUS).get_json()['printers'][0]['errors'] == []
+    dropping_before_the_answer(monkeypatch)
+    response = client.post('/labeldesigner/api/print', data=dict(LABEL, print_count='1'))
+    assert outcome(client, response) == ('printed', '')
+    assert received(p21, b'PRINT 1,1\r\n').count(b'PRINT 1,1\r\n') == 1
+    assert len(p21.addresses) == 2
+
+
+def test_p21_job_that_dropped_midway_over_a_new_connection_is_not_sent_again(tmp_path, p21, monkeypatch):
+    sendall, labels = transports.RfcommLink.sendall, []
+
+    def dropping(self, data):
+        if b'SIZE' in data:
+            labels.append(data)
+            self.broken = True
+            raise ConnectionResetError(errno.ECONNRESET, 'Connection reset by peer')
+        sendall(self, data)
+    client = make_client(tmp_path, model=MODEL, printer=DEVICE)
+    assert client.get(STATUS).get_json()['printers'][0]['errors'] == []
+    dropping_before_the_answer(monkeypatch)
+    monkeypatch.setattr(transports.RfcommLink, 'sendall', dropping)
+    response = client.post('/labeldesigner/api/print', data=LABEL)
+    state, message = outcome(client, response)
+    assert state == 'failed' and message.startswith(devices.NOT_SENT)
+    assert len(labels) == 1
+
+
 def test_p21_that_is_off_is_not_paged_again(tmp_path, p21):
     p21.error = errno.EHOSTDOWN
     client = make_client(tmp_path, model=MODEL, printer=DEVICE)
