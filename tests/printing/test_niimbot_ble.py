@@ -671,6 +671,34 @@ def test_a_b1_that_saves_energy_is_asked_again_as_the_label_designer_loads_where
     assert len(le.addresses) == 2
 
 
+def test_a_b1_that_saves_energy_and_fails_as_the_label_designer_loads_is_left_alone_by_the_polls(b1, le, monkeypatch):
+    # e.g. busy with the phone app: told so until the next look, load or print
+    closing_soon(monkeypatch)
+    b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
+    b1.get(STATUS)
+    assert closed(le, 1)
+    key = devices.lock_key(DEVICE)
+    asked, state = base._last_answers[key]
+    monkeypatch.setitem(base._last_answers, key, (asked - 2 * 3600, state))
+    le.fail = errno.ECONNREFUSED
+    assert b1.get(STATUS + '?look=load').get_json()['printers'][0]['errors']
+    tries = le.tries
+    for _ in range(2):
+        assert b1.get(STATUS).get_json()['printers'][0]['errors']
+    assert le.tries == tries
+
+
+def test_a_b1_forgotten_is_asked_anew(b1, le):
+    # As one removed from the settings, see devices.forget()
+    b1.get(STATUS)
+    key = devices.lock_key(DEVICE)
+    # As one that told its model ID
+    niimbot._told_models[key], niimbot._told_ids[key] = (None, 0.0), 1
+    assert key in base._last_answers
+    devices.forget(DEVICE)
+    assert not ({key} & (base._last_answers.keys() | niimbot._told_models.keys() | niimbot._told_ids.keys()))
+
+
 @pytest.mark.parametrize('look, asked', [('auto', 1), ('load', 2)])
 def test_a_b1_that_answered_is_asked_again_as_the_label_designer_loads(b1, le, monkeypatch, look, asked):
     # Not as its list of printers opens, which asks only those that did not

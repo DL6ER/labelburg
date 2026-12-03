@@ -18,6 +18,7 @@ _USB = re.compile(r'(usb|usbip|file)://|/dev/')
 # The last answer of each printer on Bluetooth and when it was asked, by
 # devices.lock_key(), see Driver.bluetooth_status()
 _last_answers: dict[str, tuple[float, dict]] = {}
+devices.forgetting.append(lambda key: _last_answers.pop(key, None))
 
 
 def network_status(device: str, model: str, red_support: bool = False) -> dict:
@@ -323,8 +324,9 @@ class Driver:
         devices.saves_energy(). Other printers are always asked. le: one
         reached on Bluetooth LE, see transports.ready_le()."""
         asked, state = _last_answers.get(devices.lock_key(device), (-1.0, None))
-        told = not fresh or devices.saves_energy(device)
-        since = max(devices.asked_to_look, devices.loaded - devices.LOADED_AGE) if devices.saves_energy(device) else devices.looked
+        saves = devices.saves_energy(device)
+        told = not fresh or saves
+        since = max(devices.asked_to_look, devices.loaded - devices.LOADED_AGE) if saves else devices.looked
         # Whatever its age while classic Bluetooth is searched, which paging it would end
         if state and (told and not state.get('errors') and asked >= since and not devices.unanswered_when_looked(device)
                       or devices.classic_search.is_set()):

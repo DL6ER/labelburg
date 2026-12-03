@@ -277,10 +277,15 @@ def test_refreshes_asked_for_while_one_runs_are_one(designer):
     assert len(asked) == 2 and asked[1].endswith('?look=auto')
 
 
+def shorter_waits(page):
+    """Waits for answers 40 times shorter than in the label designer."""
+    page.evaluate('() => { const timeout = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = ms => timeout(ms / 40); }')
+
+
 def test_a_status_answer_that_never_comes_holds_no_later_look(designer):
-    # e.g. on a phone that lost its Wi-Fi: lost after 20 s, as by the status query rule
+    # e.g. on a phone that lost its Wi-Fi
     opened(designer)
-    designer.evaluate('() => { const timeout = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = ms => timeout(ms === 20000 ? 300 : ms); }')
+    shorter_waits(designer)
     hung = []
     designer.route('**/api/printer_status', lambda route: hung.append(route))
     designer.evaluate('() => { Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
@@ -292,15 +297,39 @@ def test_a_status_answer_that_never_comes_holds_no_later_look(designer):
     designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"', timeout=5000)
 
 
-def test_a_look_whose_printers_cannot_be_shown_is_no_page_error(designer):
-    errors = []
-    designer.on('pageerror', lambda error: errors.append(str(error)))
+def test_a_look_that_takes_long_on_a_busy_host_is_waited_for(designer):
+    # 24 s, twice what the server takes at most, here 40 times shorter
     opened(designer)
-    designer.evaluate('() => document.getElementById("printerChip").remove()')
+    shorter_waits(designer)
+
+    def slow(route):
+        response = route.fetch()
+        told = response.json()
+        told['printers'][0]['name'] = 'Answered late'
+        time.sleep(0.6)
+        route.fulfill(response=response, json=told)
+    designer.route('**/api/printer_status?look=1', slow)
     designer.click('.pp #look')
-    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
-    designer.wait_for_timeout(300)
-    assert errors == []
+    designer.wait_for_function('() => labelEditor.S.printers.some(p => p.name === "Answered late")', timeout=5000)
+
+
+def test_printers_that_cannot_be_shown_are_told_as_an_error_not_to_who_asked(browser, server):
+    # The tests that watch for errors see it, the look goes on
+    context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
+    page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(server + '/labeldesigner/')
+    page.wait_for_function('() => window.labelEditor && labelEditor.S.printers.length > 0')
+    page.evaluate('() => { window.rejected = 0; addEventListener("unhandledrejection", () => window.rejected++); }')
+    opened(page)
+    page.evaluate('() => document.getElementById("printerChip").remove()')
+    page.click('.pp #look')
+    page.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
+    page.wait_for_timeout(300)
+    rejected = page.evaluate('() => window.rejected')
+    context.close()
+    assert rejected == 0 and any('innerHTML' in error for error in errors)
 
 
 def test_the_label_designer_loaded_looks_for_printers(browser, server):

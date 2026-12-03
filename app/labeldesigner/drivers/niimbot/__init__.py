@@ -67,6 +67,7 @@ _no_serial: set[str] = set()
 _told_models: dict[str, tuple[models.Model | None, float]] = {}
 # The model IDs they told, by device, their lid is read by
 _told_ids: dict[str, int] = {}
+devices.forgetting.append(lambda key: (_told_models.pop(key, None), _told_ids.pop(key, None)))
 # Printers found on Bluetooth LE whose name is no B1's, e.g. by Niimbot's
 # service alone without a name: their model is the one they tell, the one
 # found while they tell none

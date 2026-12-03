@@ -119,6 +119,7 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(devices, 'asked_to_look', 0.0)
     monkeypatch.setattr(devices, 'loaded', 0.0)
     monkeypatch.setattr(devices, 'retried', 0.0)
+    monkeypatch.setattr(devices, '_forgotten', {})
     monkeypatch.setattr(bluetooth, 'heard_by', {})
     monkeypatch.setattr(bluetooth, '_sought', {})
     monkeypatch.setattr(bluetooth, '_refused', {})

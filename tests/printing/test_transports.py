@@ -1156,14 +1156,32 @@ def test_printer_that_failed_as_it_was_looked_for_is_looked_for(monkeypatch, loo
 
 @pytest.mark.parametrize('code', [errno.ETIMEDOUT, errno.ECONNREFUSED, errno.ECONNRESET])
 def test_printer_looked_for_is_left_alone_while_classic_bluetooth_is_searched_until_it_answers(code):
-    # Paging it would end that search
-    gone = OSError(errno.EHOSTDOWN, 'Host is down')
+    # Paging it would end that search; meanwhile it tells the error it told last
+    gone, failed = OSError(errno.EHOSTDOWN, 'Host is down'), OSError(code, os.strerror(code))
     devices.note_answer(DEVICE, gone)
     devices.look_again()
-    devices.note_answer(DEVICE, OSError(code, os.strerror(code)))
-    assert devices.unanswered_when_looked(DEVICE) is gone
+    devices.note_answer(DEVICE, failed)
+    assert devices.unanswered_when_looked(DEVICE) is failed
     devices.note_answer(DEVICE)
     assert devices.unanswered_when_looked(DEVICE) is None
+
+
+def test_printer_forgotten_while_it_was_asked_stays_forgotten(monkeypatch):
+    # e.g. removed from the settings meanwhile
+    note = devices.note_answer
+    monkeypatch.setattr(devices, 'note_answer', lambda *args, **kwargs: (devices.forget(DEVICE), note(*args, **kwargs))[1])
+
+    def query():
+        raise OSError(errno.EHOSTDOWN, 'Host is down')
+    with pytest.raises(OSError):
+        Driver().noted_status(DEVICE, query)
+    assert devices.unanswered_before(DEVICE) is None
+
+
+def test_a_look_of_no_known_kind_is_refused():
+    with pytest.raises(ValueError):
+        devices.look_again('Load')
+    assert (devices.looked, devices.retried) == (0.0, 0.0)
 
 
 DROPPED = OSError(errno.ENOTCONN, 'Transport endpoint is not connected')
@@ -1190,7 +1208,7 @@ def test_followed_printer_whose_connection_dropped_is_asked_again_giving_way():
 
 
 @pytest.mark.parametrize('fresh, device, saves', [(False, DEVICE, False), (True, DEVICE, True), (True, 'tcp://192.0.2.9', False)])
-def test_printer_whose_connection_dropped_is_asked_as_before_unless_followed_on_bluetooth(fresh, device, saves, monkeypatch):
+def test_printer_whose_connection_dropped_is_asked_as_before_unless_followed_or_saving_energy_on_bluetooth(fresh, device, saves, monkeypatch):
     if saves:
         monkeypatch.setattr(devices, 'saving_energy', frozenset([devices.lock_key(device)]))
 
@@ -1198,7 +1216,8 @@ def test_printer_whose_connection_dropped_is_asked_as_before_unless_followed_on_
         raise DROPPED
     with pytest.raises(OSError):
         Driver().noted_status(device, query, fresh)
-    assert devices.unanswered_before(device) is None
+    # One that saves energy is asked again on a look and a print anyway
+    assert devices.unanswered_before(device) is (DROPPED if saves else None)
 
 
 @pytest.mark.parametrize('code', devices.DROPPED)

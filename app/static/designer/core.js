@@ -851,9 +851,10 @@ function keepShown(printers, asked) {
     }
 }
 
-// Milliseconds after which an answer of the printers counts as lost, so that
-// the next refresh does not wait for it
-const STATUS_WAIT = 20000;
+// Milliseconds after which an answer of the printers counts as lost: over twice
+// the 12 s the server takes at most (a look 1 s, the network 1 s, 4 s each for the
+// configured and the added printers, a slow USB search), for a busy host
+const STATUS_WAIT = 30000;
 
 // look: also look for printers that did not answer before
 export async function refreshPrinters(look = false) {

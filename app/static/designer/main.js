@@ -82,11 +82,11 @@ function refresh(look = false) {
         return waiting.run;
     }
     const next = waiting = { look };
-    // Callers go on with what is shown, also where it could not be shown
+    // Callers go on with what is shown; an error is told as one not caught
     next.run = refreshing.then(() => {
         waiting = null;
         return refreshNow(next.look);
-    }).catch(e => console.error(e));
+    }).catch(e => window.reportError ? reportError(e) : console.error(e));
     refreshing = next.run;
     return next.run;
 }

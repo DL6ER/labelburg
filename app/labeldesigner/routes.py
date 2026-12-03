@@ -1855,7 +1855,7 @@ def get_printer_status():
     # Printers on Bluetooth that did not answer are looked for only when asked,
     # as the label designer loads and as its list of printers opens
     look = request.args.get('look')
-    if look in ('1', 'load', 'auto'):
+    if look in devices.LOOKS:
         look_again(look)
     added = _added_printers()
     kept = _kept_settings()
