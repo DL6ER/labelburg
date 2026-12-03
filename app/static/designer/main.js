@@ -75,7 +75,8 @@ function renderChip() {
 let goneSaid = null, searchAgain = null, refreshing = Promise.resolve(), waiting = null;
 // One at a time, each from the state the one before left, and one waiting at
 // most, which looks as far as any asked for meanwhile. look: true looks for
-// printers, auto for those that did not answer unless anyone looked within a minute.
+// printers, auto too unless anyone looked within a minute, but leaves those
+// that save energy alone where they answered.
 const lookRank = look => look === true ? 2 : look ? 1 : 0;
 function refresh(look = false) {
     if (waiting) {
@@ -204,8 +205,8 @@ function openPrinters() {
         openLayer(`<div class="pp pop-card" role="dialog" aria-label="Printers" style="top:${esc(r.bottom + 8)}px;right:${esc(Math.max(8, innerWidth - r.right))}px"></div>`, 'clear');
     }
     drawPrinters();
-    // Opened, it looks for printers that did not answer, e.g. on Bluetooth
-    // switched on meanwhile, unless anyone looked within a minute
+    // Opened, it looks for printers, e.g. one switched on meanwhile, unless
+    // anyone looked within a minute
     refresh('auto');
 }
 

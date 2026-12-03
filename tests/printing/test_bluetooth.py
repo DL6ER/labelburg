@@ -282,14 +282,48 @@ def test_a_look_as_the_list_of_printers_opens_is_one_a_minute_for_all(tmp_path, 
     # browser: looking for a printer that is off keeps the radio busy
     monkeypatch.setattr(devices, 'looked', 0.0)
     looks, look_again = [], routes.look_again
-    monkeypatch.setattr(routes, 'look_again', lambda **asked: looks.append(1) or look_again(**asked))
+    monkeypatch.setattr(routes, 'look_again', lambda **asked: looks.append(look_again(**asked)))
     client = make_client(tmp_path, empty_repo=True)
     for look in ('auto', 'auto', '1', 'auto'):
         client.get(f'/labeldesigner/api/printer_status?look={look}')
-    assert len(looks) == 2
+    assert looks.count(True) == 2
     monkeypatch.setattr(devices, 'looked', devices.looked - routes.LOOK_AUTO)
     client.get('/labeldesigner/api/printer_status?look=auto')
-    assert len(looks) == 3
+    assert looks.count(True) == 3
+
+
+def test_looks_as_lists_of_printers_open_at_once_are_one(monkeypatch):
+    # e.g. the tabs of a browser restored together
+    within = devices.looked_within
+    monkeypatch.setattr(devices, 'looked_within', lambda seconds: (within(seconds), time.sleep(0.05))[0])
+    together, looks = threading.Barrier(4), []
+
+    def opened():
+        together.wait()
+        looks.append(devices.look_again(asked=False, within=routes.LOOK_AUTO))
+    opening = [threading.Thread(target=opened) for _ in range(4)]
+    for thread in opening:
+        thread.start()
+    for thread in opening:
+        thread.join(5)
+    assert sorted(looks) == [False, False, False, True]
+
+
+def test_a_printer_noted_as_a_look_moves_the_others_is_kept(monkeypatch):
+    # By a status query meanwhile, see devices.note_answer()
+    error, noting = OSError(errno.EHOSTDOWN, 'Host is down'), []
+
+    class Moved(dict):
+        def clear(self):
+            thread = threading.Thread(target=devices.note_answer, args=(f'bt://{OTHER}/1', error))
+            thread.start()
+            thread.join(0.2)
+            noting.append(thread)
+            super().clear()
+    monkeypatch.setattr(devices, '_unanswered', Moved({devices.lock_key(f'bt://{B1}/1'): (error, 0.0)}))
+    devices.look_again(asked=False)
+    noting[0].join(5)
+    assert devices.unanswered_before(f'bt://{OTHER}/1') is error
 
 
 def test_printers_that_did_not_answer_are_left_alone_through_a_second_look(monkeypatch):

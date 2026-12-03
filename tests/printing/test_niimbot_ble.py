@@ -658,6 +658,31 @@ def test_a_b1_that_saves_energy_is_left_alone_by_a_look_no_one_asked_for(b1, le,
     assert len(le.addresses) == 2
 
 
+def test_a_b1_that_answered_is_asked_again_by_a_look_no_one_asked_for(b1, le, monkeypatch):
+    # Unless it saves energy, see the test before
+    closing_soon(monkeypatch)
+    monkeypatch.setattr(transports, 'KEEP_UNUSED', 0.05)
+    b1.get(STATUS)
+    assert closed(le, 1)
+    b1.get(STATUS)
+    assert len(le.addresses) == 1
+    b1.get(STATUS + '?look=auto')
+    assert len(le.addresses) == 2
+
+
+def test_a_b1_that_saves_energy_and_did_not_answer_since_is_asked_again_by_a_look_no_one_asked_for(b1, le, monkeypatch):
+    # Its last answer is from before, e.g. it stopped answering as it was
+    # followed and was set to save energy then
+    closing_soon(monkeypatch)
+    b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
+    assert b1.get(STATUS).get_json()['printers'][0]['errors'] == []
+    assert closed(le, 1)
+    le.fail = errno.EHOSTDOWN
+    devices.note_answer(DEVICE, OSError(errno.EHOSTDOWN, 'Host is down'))
+    errors = b1.get(STATUS + '?look=auto').get_json()['printers'][0]['errors']
+    assert le.tries == 2 and errors == [devices.unanswered_reason(OSError(errno.EHOSTDOWN, 'Host is down'))]
+
+
 @pytest.mark.parametrize('model, device, follow', [
     ('Niimbot/B1', DEVICE, True), ('Niimbot/D110_M', DEVICE, True), ('Niimbot/B1', 'usbip://192.0.2.7/1-4.1.3', True),
     ('QL-800', 'file:///dev/usb/lp0', True), ('QL-800', 'usb://0x04f9:0x209b', True), ('QL-800', '/dev/usb/lp1', True),

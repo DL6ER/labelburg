@@ -118,8 +118,8 @@ _unanswered: dict[str, tuple[Exception, float]] = {}
 _looked_for: dict[str, tuple[Exception, float]] = {}
 ASK_AGAIN = 10
 # When the label designer last looked for printers, and when someone last
-# asked it to. Printers that beep at each connection are asked only then and
-# when printing.
+# asked it to: printers that save energy, which beep at each connection, are
+# asked again only then and when printing, see Driver.bluetooth_status().
 looked = 0.0
 asked_to_look = 0.0
 # The printers, by lock key, whose drivers close the connection soon after each
@@ -232,14 +232,16 @@ def note_answer(device_specifier: str, error: Exception | None = None, followed:
     time, see ask_again_now()."""
     key = lock_key(device_specifier)
     code = getattr(error, 'errno', None)
-    if code in NOT_FOUND or isinstance(error, NotPaired) or (followed and code in DROPPED):
-        asked = time.monotonic()
-        if code in DROPPED and key not in _unanswered:
-            asked -= ASK_AGAIN
-        _unanswered[key] = (error, asked)
-    else:
-        _unanswered.pop(key, None)
-        _looked_for.pop(key, None)
+    # Not while a look moves them, see look_again()
+    with _waits:
+        if code in NOT_FOUND or isinstance(error, NotPaired) or (followed and code in DROPPED):
+            asked = time.monotonic()
+            if code in DROPPED and key not in _unanswered:
+                asked -= ASK_AGAIN
+            _unanswered[key] = (error, asked)
+        else:
+            _unanswered.pop(key, None)
+            _looked_for.pop(key, None)
 
 
 def looked_within(seconds: float) -> bool:
@@ -247,13 +249,16 @@ def looked_within(seconds: float) -> bool:
     return bool(looked) and time.monotonic() - looked < seconds
 
 
-def look_again(asked: bool = True):
+def look_again(asked: bool = True, within: float = 0.0) -> bool:
     """Look for the printers that did not answer at the next status query,
-    once classic Bluetooth is not searched, see unanswered_when_looked().
-    asked: someone asked to, the printers that answered are asked again too,
-    see Driver.bluetooth_status()."""
+    once classic Bluetooth is not searched, see unanswered_when_looked(),
+    unless anyone looked within seconds; then False. asked: someone asked
+    to, those that save energy are asked again too, see
+    Driver.bluetooth_status()."""
     global looked, asked_to_look
     with _waits:
+        if within and looked_within(within):
+            return False
         looked = time.monotonic()
         if asked:
             asked_to_look = looked
@@ -262,6 +267,7 @@ def look_again(asked: bool = True):
     # The search for them does not start while a printer is paged
     with _asked_again_done:
         _asked_again_done.wait_for(lambda: not _asked_again, timeout=GIVING_WAY)
+    return True
 
 
 def lock_key(device_specifier: str) -> str:

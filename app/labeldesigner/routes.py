@@ -26,7 +26,7 @@ from werkzeug.datastructures import FileStorage
 from werkzeug.exceptions import HTTPException
 from . import drivers
 from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, transports, usbip
-from .drivers.devices import flock_within, look_again, looked_within
+from .drivers.devices import flock_within, look_again
 from .printer import BUSY, DEMO_NAME, NO_FEED, Drawn, PrinterQueue, configured_printers, device_state, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
@@ -1859,10 +1859,10 @@ def get_printer_status():
     # Printers on Bluetooth that did not answer are looked for again only
     # when asked, see devices.note_answer(); as the label designer or its
     # list of printers opens (auto) only where no one looked within
-    # LOOK_AUTO, and the printers that answered are left alone
+    # LOOK_AUTO, and those that save energy are left alone where they answered
     look = request.args.get('look')
-    if look == '1' or look == 'auto' and not looked_within(LOOK_AUTO):
-        look_again(asked=look == '1')
+    if look in ('1', 'auto'):
+        look_again(asked=look == '1', within=LOOK_AUTO if look == 'auto' else 0.0)
     added = _added_printers()
     kept = _kept_settings()
     # Also before the first status after a restart: a Twin Turbo is asked for
