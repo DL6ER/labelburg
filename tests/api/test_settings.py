@@ -461,6 +461,15 @@ def test_saving_energy_is_a_setting_of_printers_that_keep_their_connection(tmp_p
     assert client.post(URL, data={**b1, 'save_energy': ''}).get_json()['settings'] == {}
 
 
+def test_printers_save_energy_on_bluetooth_only():
+    # A B1 on USB or shared over USB/IP is asked every time, its settings
+    # are those of it on Bluetooth
+    data = {'printers': {'serial:Niimbot/B1/A1': {'save_energy': '1'}},
+            'seen': {'bt://00:00:5e:00:53:01': 'serial:Niimbot/B1/A1', 'usb://0x3513:0x0002/a1': 'serial:Niimbot/B1/A1',
+                     '/dev/usb/lp0': 'serial:Niimbot/B1/A1', 'usbip://192.0.2.7:3240/1-1': 'serial:Niimbot/B1/A1'}}
+    assert printer_settings.saving_energy(data) == {'bt://00:00:5e:00:53:01'}
+
+
 def test_the_printers_that_save_energy_are_found_where_they_were_last_seen():
     data = {'printers': {'serial:Niimbot/B1/A1': {'save_energy': '1'}, 'bt://00:00:5e:00:53:02': {'save_energy': '1'},
                          'serial:Niimbot/B1/A3': {'save_energy': '0'}, 'serial:Niimbot/B1/A4': {'save_energy': '1'}},

@@ -17,7 +17,7 @@ from dataclasses import replace
 import pytest
 from PIL import Image
 
-from app.labeldesigner import bluetooth, drivers, printer, refusals
+from app.labeldesigner import bluetooth, drivers, printer, printer_settings, refusals
 from app.labeldesigner.drivers import backends, devices, niimbot, transports
 from app.labeldesigner.drivers.base import Driver
 from app.labeldesigner.drivers.brother import commands as brother_commands, models as brother_models, raster as brother_raster, usb as brother_usb
@@ -1179,9 +1179,12 @@ def test_printer_forgotten_while_it_was_asked_stays_forgotten(monkeypatch):
 
 
 def test_printer_on_usb_whose_settings_save_energy_is_asked_every_time(monkeypatch):
-    # e.g. a B1 whose settings are those of it on Bluetooth, see printer_settings
+    # e.g. a B1 whose settings are those of it on Bluetooth
     device = 'usb://0x3513:0x0002/A1B2C3'
-    monkeypatch.setattr(devices, 'saving_energy', frozenset([devices.lock_key(device)]))
+    data = {'printers': {'serial:Niimbot/B1/A1B2C3': {'save_energy': '1'}},
+            'seen': {devices.lock_key(device): 'serial:Niimbot/B1/A1B2C3', devices.lock_key(DEVICE): 'serial:Niimbot/B1/A1B2C3'}}
+    monkeypatch.setattr(devices, 'saving_energy', printer_settings.saving_energy(data))
+    assert devices.saves_energy(DEVICE)
 
     def query():
         raise OSError(errno.EIO, 'Input/output error')
