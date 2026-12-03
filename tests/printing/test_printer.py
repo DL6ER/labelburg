@@ -208,6 +208,7 @@ def test_overlapping_status_queries(client, monkeypatch):
 def test_busy_printer_is_scanned_again(client, monkeypatch):
     real_exists = os.path.exists
     monkeypatch.setattr(os.path, 'exists', lambda path: path == '/dev/usb/lp0' or real_exists(path))
+    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', ['/dev/usb/lp0'])
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(printer, '_cached_printers', [])
     client.application.config['PRINTER_PRINTER'] = '?'
@@ -264,6 +265,7 @@ def test_printer_without_status_answer_stays_listed(client, monkeypatch):
     # disappearing, the label designer would otherwise switch to the simulator
     real_exists = os.path.exists
     monkeypatch.setattr(os.path, 'exists', lambda path: path == '/dev/usb/lp0' or real_exists(path))
+    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', ['/dev/usb/lp0'])
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(printer, '_cached_printers', [])
     client.application.config['PRINTER_PRINTER'] = '?'
@@ -361,6 +363,7 @@ def test_detected_printer_busy_before_first_answer_has_unknown_model(client, mon
     # The configured model need not be the model of a detected printer
     real_exists = os.path.exists
     monkeypatch.setattr(os.path, 'exists', lambda path: path == '/dev/usb/lp0' or real_exists(path))
+    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', ['/dev/usb/lp0'])
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(printer, '_cached_printers', [])
     client.application.config['PRINTER_PRINTER'] = '?'
@@ -382,6 +385,7 @@ def _device_files(monkeypatch, errors):
     monkeypatch.setattr(backends, 'KernelPrinter', opened)
     real_exists = os.path.exists
     monkeypatch.setattr(os.path, 'exists', lambda path: path == '/dev/usb/lp0' or path in errors or real_exists(path))
+    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', sorted({'/dev/usb/lp0', *errors}, key=lambda path: int(path.removeprefix('/dev/usb/lp'))))
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(printer, '_cached_printers', [])
 
@@ -461,6 +465,7 @@ def test_detected_pt_e550w_prints(client, monkeypatch):
     monkeypatch.setattr(ExclusiveUsbPrinter, 'write', answer)
     real_exists = os.path.exists
     monkeypatch.setattr(os.path, 'exists', lambda path: path == '/dev/usb/lp0' or real_exists(path))
+    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', ['/dev/usb/lp0'])
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(printer, '_cached_printers', [])
     client.application.config['PRINTER_PRINTER'] = '?'
