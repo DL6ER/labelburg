@@ -12,26 +12,25 @@ Free and open source, forever: no cloud, no account, no subscription, no paid ve
 
 Labelburg runs in [Docker](https://docs.docker.com/get-started/get-docker/) on Linux, e.g., a Raspberry Pi with a 64-bit system, a home server or a NAS. The printer is plugged into that computer, on the same network or nearby on Bluetooth.
 
-1. Install Docker, make a folder, e.g., `labelburg`, and save this in it as `docker-compose.yml`:
+Install Docker on the computer, make a folder, e.g., `labelburg`, and save this in it as `docker-compose.yml`:
 
-    ``` yaml
-    services:
-      labelburg:
-        image: ghcr.io/dl6er/labelburg:latest
-        container_name: labelburg
-        restart: always
-        privileged: true
-        network_mode: host
-        volumes:
-          - /dev/usb:/dev/usb
-          - /dev/bus/usb:/dev/bus/usb
-          - ./labels:/app/labels
-        environment:
-          - TZ=Europe/Berlin  # your time zone, for dates on labels
-    ```
+``` yaml
+services:
+  labelburg:
+    image: ghcr.io/dl6er/labelburg:latest
+    container_name: labelburg
+    restart: always
+    privileged: true
+    network_mode: host
+    volumes:
+      - /dev/usb:/dev/usb
+      - /dev/bus/usb:/dev/bus/usb
+      - ./labels:/app/labels
+    environment:
+      - TZ=Europe/Berlin  # your time zone, for dates on labels
+```
 
-2. Switch the printer on and run `docker compose up -d` in that folder.
-3. Open `http://<computer>:8013` in a browser, e.g., `http://192.168.1.10:8013`.
+Switch the printer on and start Labelburg in that folder with `docker compose up -d`. Then open `http://<computer>:8013` in a browser, e.g., `http://192.168.1.10:8013`.
 
 Your labels are saved in the folder `labels`. To update, run `docker compose pull && docker compose up -d`. To report a problem, click "Report a problem" in the Settings under About.
 
