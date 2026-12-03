@@ -8,10 +8,14 @@ other TSPL request, e.g. ~!T."""
 import time
 
 from .. import transports
+from ..tspl.protocol import PRINTING
 
 CHANNEL = 1
 # How long the printer may take to answer
 ANSWER_WAIT = 2
+# Seconds between status requests while it prints, and how long it may print
+POLL = 0.5
+PRINT_WAIT = 120
 STATUS = b'\x1b!?\r\n'
 ROLL = b'\x1b!o\r\n'
 BATTERY = b'BATTERY?\r\n'
@@ -63,6 +67,16 @@ def _answer(link, request: bytes, done) -> bytes:
 def status(link) -> int:
     """The status byte of TSPL, see tspl.protocol.ERRORS."""
     return _answer(link, STATUS, bool)[0]
+
+
+def idle(link) -> int:
+    """The status byte once the printer no longer prints."""
+    deadline = time.monotonic() + PRINT_WAIT
+    while (state := status(link)) & PRINTING:
+        if time.monotonic() > deadline:
+            raise NoAnswer(f'still printing after {PRINT_WAIT} s')
+        time.sleep(POLL)
+    return state
 
 
 def crc16(data: bytes) -> int:

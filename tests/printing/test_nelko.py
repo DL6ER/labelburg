@@ -2,8 +2,10 @@
 its status, roll and battery, one connection kept for all of it, its job,
 and the search finding it by its name."""
 import errno
+import re
 import socket
 import time
+import types
 
 import pytest
 
@@ -22,16 +24,26 @@ TAG = bytes.fromhex('000c011203000301121215280f0eed03')
 
 class FakeP21:
     """What a P21 answers its requests with; a status byte, its tag and its
-    battery level as two BCD digits."""
+    battery level as two BCD digits. After each PRINT it tells for
+    printing_for status requests that it prints; a label sent meanwhile
+    stalls it."""
 
     def __init__(self, status=0, tag=TAG, battery=b'\x75'):
         self.status, self.tag, self.battery = status, tag, battery
-        self.asked = 0
+        self.asked, self.printing_for, self.printing, self.stalled = 0, 0, 0, False
 
     def heard(self, data: bytes) -> bytes:
-        self.asked += data == protocol.STATUS
-        return {protocol.STATUS: bytes([self.status]), protocol.ROLL: self.tag,
-                protocol.BATTERY: b'BATTERY ' + self.battery + b'\x00\r\n'}.get(data, b'')
+        if data == protocol.STATUS:
+            self.asked += 1
+            state = self.status | (tspl.PRINTING if self.printing else 0)
+            self.printing = max(self.printing - 1, 0)
+            return bytes([state])
+        for word in re.findall(rb'SIZE|PRINT ', data):
+            if word == b'SIZE':
+                self.stalled |= self.printing > 0
+            else:
+                self.printing = self.printing_for
+        return {protocol.ROLL: self.tag, protocol.BATTERY: b'BATTERY ' + self.battery + b'\x00\r\n'}.get(data, b'')
 
 
 @pytest.fixture(autouse=True)
@@ -39,6 +51,7 @@ def afresh(monkeypatch):
     monkeypatch.setattr(devices, 'status_cache', {})
     monkeypatch.setattr(devices, '_unanswered', {})
     monkeypatch.setattr(protocol, 'ANSWER_WAIT', 0.3)
+    monkeypatch.setattr(protocol, 'POLL', 0.01)
     monkeypatch.setattr(progress, '_factors', {})
     yield
     for link in transports._kept.values():
@@ -96,9 +109,51 @@ def test_p21_keeps_one_connection_for_status_and_jobs(tmp_path, p21):
     assert client.get(STATUS).get_json()['printers'][0]['media_width'] == 14
     response = client.post('/labeldesigner/api/print', data=LABEL)
     assert outcome(client, response) == ('printed', '')
-    job = received(p21, b'PRINT 1,1\r\n')
+    received(p21, b'PRINT 2\r\n')
     assert p21.addresses == [(MAC, 1)] and p21.closed == 0
-    assert job.count(b'PRINT 1,1\r\n') == 2
+
+
+def test_p21_copies_are_one_label_printed_that_many_times(tmp_path, p21):
+    p21.printer.printing_for = 3
+    client = make_client(tmp_path, model=MODEL, printer=DEVICE)
+    response = client.post('/labeldesigner/api/print', data=dict(LABEL, print_count='3'))
+    assert outcome(client, response) == ('printed', '')
+    job = received(p21, b'PRINT 3\r\n')
+    assert job.count(b'SIZE') == 1 and job.count(b'BITMAP') == 1 and b'PRINT 1,1' not in job
+    assert not p21.printer.stalled
+
+
+def different_labels():
+    """Two labels, one white and one black."""
+    return [(tspl.label([bytes([dots]) * 12] * 284, 12, (14, 40), 5, 'gap'), 35.5) for dots in (0, 0xff)]
+
+
+def test_p21_different_labels_are_sent_once_it_printed_the_one_before(p21):
+    p21.printer.printing_for = 3
+    queue = types.SimpleNamespace(device_specifier=DEVICE)
+    assert nelko.DRIVER.send(queue, different_labels()) == ''
+    job = received(p21, b'PRINT 1,1\r\n')
+    assert job.count(b'SIZE') == 2 and job.count(b'PRINT 1,1\r\n') == 2
+    # Once before each label, then until it no longer prints
+    assert p21.printer.asked == 5 and not p21.printer.stalled
+
+
+def test_p21_job_right_after_another_waits_until_it_printed(p21):
+    p21.printer.printing_for = 3
+    queue = types.SimpleNamespace(device_specifier=DEVICE)
+    for _ in range(2):
+        assert nelko.DRIVER.send(queue, different_labels()[:1]) == ''
+    assert received(p21, b'PRINT 1,1\r\n').count(b'SIZE') == 2
+    assert not p21.printer.stalled
+
+
+def test_p21_that_keeps_printing_is_sent_no_further_label(p21, monkeypatch):
+    monkeypatch.setattr(protocol, 'PRINT_WAIT', 0.2)
+    p21.printer.printing_for = 1000
+    queue = types.SimpleNamespace(device_specifier=DEVICE)
+    assert nelko.DRIVER.send(queue, different_labels()) == nelko.NO_ANSWER
+    assert received(p21, b'PRINT 1,1\r\n').count(b'SIZE') == 1
+    assert not p21.printer.stalled
 
 
 def test_p21_job_is_tspl_on_its_label(tmp_path, p21):

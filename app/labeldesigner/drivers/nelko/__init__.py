@@ -31,6 +31,19 @@ BESIDES = 1.0
 NO_ANSWER = 'The printer does not answer'
 # Seconds sending a job may take
 WRITE_WAIT = 15
+ONCE = b'\r\nPRINT 1,1\r\n'
+
+
+def copies(job) -> list[bytes]:
+    """The labels of job, each run of the same label as one printed that many
+    times, as Nelko's app asks for copies: PRINT <n>."""
+    runs = []
+    for label, _ in job:
+        if runs and runs[-1][0] == label:
+            runs[-1][1] += 1
+        else:
+            runs.append([label, 1])
+    return [label if n == 1 else label[:-len(ONCE)] + f'\r\nPRINT {n}\r\n'.encode() for label, n in runs]
 
 
 def label_rows(label, label_size: str) -> tuple[Image.Image, list[bytes], int]:
@@ -119,16 +132,19 @@ class Nelko(Driver):
         self.ask_again(device)
 
         def printed(link):
-            # It prints nothing while it tells an error, e.g. its lid open
-            errors = tspl.errors(protocol.status(link))
-            if not errors:
+            for label in copies(job):
+                # One at a time: a label sent while it prints stalls it. It
+                # prints nothing while it tells an error, e.g. its lid open
+                errors = tspl.errors(protocol.idle(link))
+                if errors:
+                    return errors
                 link.settimeout(WRITE_WAIT)
                 try:
-                    link.sendall(b''.join(label for label, _ in job))
+                    link.sendall(label)
                 except OSError as e:
                     # Not sent again, it may have printed a part
                     raise protocol.Dropped(e.errno, e.strerror) from e
-            return errors
+            return []
 
         try:
             # Sent again by the printer queue if it dropped before an answer, see answers_first
