@@ -544,6 +544,31 @@ def test_example_of_the_test_sheet_is_of_the_sheet_in_the_printer(tmp_path, lase
     assert asked == calibration.example(SIZES['sheet-l7160'])
 
 
+def test_example_of_a_sheet_of_one_column_is_white_past_the_page():
+    # Its scale across crosses the left edge of the labels, 5.2 mm in
+    shown = Image.open(io.BytesIO(calibration.example(SIZES['sheet-l7168']))).convert('L')
+    assert shown.crop((0, 0, 4, shown.height)).getextrema()[0] > 128
+
+
+def test_example_of_the_test_sheet_is_of_the_sheet_it_prints_on(tmp_path, laser, monkeypatch):
+    # Where the request names none, as the test sheet printed
+    client = client_of(tmp_path, laser)
+    assert client.post(f'{API}/settings', data={'label_size': 'sheet-5160'}).status_code == 200
+    jobs, job = [], other.Ipp.calibration_job
+    monkeypatch.setattr(other.Ipp, 'calibration_job', lambda self, queue: jobs.append(queue.label_size) or job(self, queue))
+    assert outcome(client, client.post(f'{API}/calibration/print', data={})) == ('printed', '')
+    shown = client.get(f'{API}/calibration/example.png', query_string={'kind': 'sheet'}).data
+    assert jobs and shown == calibration.example(SIZES[jobs[0]])
+
+
+def test_example_for_a_printer_of_no_sheets_reads_no_settings(tmp_path, monkeypatch):
+    client = make_client(tmp_path, empty_repo=True)
+    reads, read = [], routes._settings_of
+    monkeypatch.setattr(routes, '_settings_of', lambda *a: reads.append(a) or read(*a))
+    answer = client.get(f'{API}/calibration/example.png', query_string={'printer': 'simulation', 'model': 'Niimbot/B1', 'kind': 'narrow'})
+    assert answer.status_code == 200 and reads == []
+
+
 def test_example_of_the_test_sheet(tmp_path, laser):
     client = client_of(tmp_path, laser)
     response = client.get(f'{API}/calibration/example.png', query_string={'kind': 'sheet'})

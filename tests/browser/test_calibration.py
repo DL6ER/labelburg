@@ -85,13 +85,14 @@ def test_calibration_is_offered_only_where_the_printer_has_it(designer, calibrat
     assert designer.locator('.pp [data-cal-open]').is_visible()
 
 
-def test_calibration_is_not_offered_where_the_labels_cannot_be_calibrated(designer, calibration):
-    # e.g. a sheet of one label on an office printer
-    _printer(designer)
+@pytest.mark.parametrize('model, offered', [('Niimbot/B1', 1), ('Other/Office', 0)])
+def test_calibration_is_not_offered_on_a_sheet_that_cannot_be_calibrated(designer, calibration, model, offered):
+    # e.g. a sheet of one label; a B1 keeps it whatever its roll
+    _printer(designer, model=model)
     designer.evaluate('() => { labelEditor.S.printer.calibration_kind = ""; }')
     designer.click('#printerChip')
     designer.wait_for_selector('.pp .plist')
-    assert designer.locator('[data-cal-open]').count() == 0
+    assert designer.locator('[data-cal-open]').count() == offered
 
 
 def test_calibrate_printer_is_named_so(designer, calibration):

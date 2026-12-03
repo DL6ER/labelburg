@@ -3097,9 +3097,12 @@ def calibration_example():
     """A calibration label printed off-center, which shows where to read it."""
     values = request.args.to_dict()
     try:
-        device, _, driver = _calibrating(values)
-        # Not asked of the printer: of a sheet as set for it
-        image = driver.calibration_example(values.get('kind', ''), values.get('label_size') or _settings_of(device).get('label_size', ''))
+        device, model, driver = _calibrating(values)
+        label_size = values.get('label_size') or ''
+        # Of a sheet the one the test sheet prints on, as last told: the printer is not asked
+        if not label_size and driver.capabilities(model)['sheets']:
+            label_size = _tape_of(devices.status_cache.get(devices.lock_key(device), {}), model, _settings_of(device)).id
+        image = driver.calibration_example(values.get('kind', ''), label_size)
     except ValueError as e:
         return _refused('The example of a calibration label', e, refusals.INVALID_INPUT)
     response = make_response(image)

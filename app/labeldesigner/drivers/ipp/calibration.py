@@ -82,6 +82,15 @@ def test_sheet(label: Label) -> Image.Image:
     return page
 
 
+def _around(image: Image.Image, box: tuple[int, int, int, int]) -> Image.Image:
+    """The part of image in box, white where box reaches past it, e.g. the
+    scale at the left edge of a sheet of one column."""
+    part = Image.new(image.mode, (box[2] - box[0], box[3] - box[1]), (255, 255, 255))
+    inside = (max(box[0], 0), max(box[1], 0), min(box[2], image.width), min(box[3], image.height))
+    part.paste(image.crop(inside), (inside[0] - box[0], inside[1] - box[1]))
+    return part
+
+
 @functools.cache
 def example(label: Label) -> bytes:
     """A test sheet printed 1 mm too far right and 0.5 mm too far down, as
@@ -106,10 +115,10 @@ def example(label: Label) -> bytes:
         marks.ellipse((x - 24, y - 24, x + 24, y + 24), outline=(220, 30, 30), width=5)
     # Both scales and the cuts around them
     reach = (REACH + 3) * across
-    parts = [backing.crop((round(cut_across * across - reach), round(row_mm * along - reach),
-                           round(cut_across * across + reach), round(row_mm * along + reach))),
-             backing.crop((round(column_mm * across - reach), round(cut_down * along - reach),
-                           round(column_mm * across + reach), round(cut_down * along + reach)))]
+    parts = [_around(backing, (round(cut_across * across - reach), round(row_mm * along - reach),
+                               round(cut_across * across + reach), round(row_mm * along + reach))),
+             _around(backing, (round(column_mm * across - reach), round(cut_down * along - reach),
+                               round(column_mm * across + reach), round(cut_down * along + reach)))]
     gap = 16
     picture = Image.new('RGB', (parts[0].width * 2 + gap, parts[0].height), (255, 255, 255))
     picture.paste(parts[0], (0, 0))

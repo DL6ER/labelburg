@@ -17,7 +17,8 @@ const tapeOf = p => (p.tape && p.tape.id) || C.default_label_size;
 // The button that opens the calibration of printer p, after another roll
 // with the hint and a button that dismisses it
 export function calibrationHTML(p) {
-    if (!p || !capsOf(p.model).calibration || p.calibration_kind === '') return '';
+    // Not on a sheet that cannot be calibrated, e.g. of one label
+    if (!p || !capsOf(p.model).calibration || (capsOf(p.model).sheets && p.calibration_kind === '')) return '';
     const fresh = newRoll(p);
     return `<div class="cal">${fresh ? `<p class="cal-hint">${esc(NEW_ROLL)}</p>` : ''}
         <div class="row"><button class="btn sm ${fresh ? 'attention' : 'soft'}" type="button" data-cal-open>${RULER}Calibrate printer</button>
