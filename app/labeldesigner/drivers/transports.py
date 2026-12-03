@@ -646,16 +646,29 @@ def release(device: str, s: LeLink | RfcommLink):
     with _kept_lock:
         s.busy, s.used = False, time.monotonic()
         if not s.broken:
-            # Sooner where the printer saves energy since the timer started
-            keep = _kept_unused(device)
-            if s.timer is None or s.timer.at > s.used + keep:
-                if s.timer is not None:
-                    s.timer.cancel()
-                s.timer = _closing(key, s, keep)
+            _close_in_time(key, s)
             return
         if _kept.get(key) is s:
             del _kept[key]
     s.close()
+
+
+def saving_changed():
+    """Close the kept connections unused in time where their printer saves
+    energy since, also without another use, see devices.saving_energy."""
+    with _kept_lock:
+        for key, s in _kept.items():
+            if not s.busy:
+                _close_in_time(key, s)
+
+
+def _close_in_time(key: str, s: LeLink | RfcommLink):
+    # Sooner where the printer saves energy since the timer started
+    keep = _kept_unused(s.device)
+    if s.timer is None or s.timer.at > s.used + keep:
+        if s.timer is not None:
+            s.timer.cancel()
+        s.timer = _closing(key, s, max(0.0, s.used + keep - time.monotonic()))
 
 
 def _kept_unused(device: str) -> float:
