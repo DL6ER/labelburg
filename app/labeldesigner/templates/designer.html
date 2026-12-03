@@ -22,8 +22,40 @@
     <link rel="icon" type="image/png" sizes="192x192" href="{{ url_for('static', filename='images/favicon/android-icon-192x192.png') }}">
     <link rel="icon" type="image/png" sizes="32x32" href="{{ url_for('static', filename='images/favicon/favicon-32x32.png') }}">
     <link rel="icon" type="image/png" sizes="16x16" href="{{ url_for('static', filename='images/favicon/favicon-16x16.png') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='designer/main.css') }}?v={{ version }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='designer/settings.css') }}?v={{ version }}">
+    <script>
+        // Loaded once more where a part of it did not load, e.g. as the
+        // network changed: once it is back or a second later
+        window.DESIGNER_RELOADED = {{ (config.storage_prefix ~ 'designer_reloaded')|tojson }};
+        function designerNotLoaded() {
+            window.designerFailed = true;
+            try {
+                if (window.designerReloads) return;
+                if (!sessionStorage.getItem(DESIGNER_RELOADED)) {
+                    sessionStorage.setItem(DESIGNER_RELOADED, '1');
+                    window.designerReloads = true;
+                    if (navigator.onLine) setTimeout(() => location.reload(), 1000);
+                    else addEventListener('online', () => location.reload(), { once: true });
+                    return;
+                }
+            } catch (e) { /* no storage */ }
+            const tell = () => {
+                const said = document.createElement('p'), reload = document.createElement('button');
+                said.textContent = 'The label designer did not load.';
+                reload.className = 'btn primary';
+                reload.type = 'button';
+                reload.textContent = 'Reload';
+                reload.onclick = () => {
+                    try { sessionStorage.removeItem(DESIGNER_RELOADED); } catch (e) { /* no storage */ }
+                    location.reload();
+                };
+                document.getElementById('view').replaceChildren(said, reload);
+            };
+            if (document.readyState === 'loading') addEventListener('DOMContentLoaded', tell, { once: true });
+            else tell();
+        }
+    </script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='designer/main.css') }}?v={{ version }}" onerror="designerNotLoaded()">
+    <link rel="stylesheet" href="{{ url_for('static', filename='designer/settings.css') }}?v={{ version }}" onerror="designerNotLoaded()">
 </head>
 <body>
     <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -127,18 +159,6 @@
 
     <script>window.DESIGNER_CONFIG = {{ config|tojson }};</script>
     <script>window.DESIGNER_BUILD = {{ build|tojson }};</script>
-    <script>
-        // Loaded once more where a part of it did not load, e.g. as the
-        // network changed meanwhile; main.js forgets it once it runs
-        function designerNotLoaded() {
-            const key = window.DESIGNER_CONFIG.storage_prefix + 'reloaded';
-            try {
-                if (sessionStorage.getItem(key)) return;
-                sessionStorage.setItem(key, '1');
-            } catch (e) { return; }
-            location.reload();
-        }
-    </script>
     <script type="module" src="{{ url_for('static', filename='designer/main.js') }}?v={{ version }}" onerror="designerNotLoaded()"></script>
 </body>
 </html>

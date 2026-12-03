@@ -435,8 +435,8 @@ async function receiveShared() {
 }
 
 (async function start() {
-    // Loaded, see designerNotLoaded() in designer.html
-    try { sessionStorage.removeItem(own('reloaded')); } catch (e) { /* no storage */ }
+    // Loaded whole, see designerNotLoaded() in designer.html
+    try { if (!window.designerFailed) sessionStorage.removeItem(window.DESIGNER_RELOADED); } catch (e) { /* no storage */ }
     forgetGoneKeys();
     bindTop();
     mountPhone();

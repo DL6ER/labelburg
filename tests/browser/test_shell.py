@@ -4,6 +4,7 @@ the internet, content shared with the installed app and the phone layout."""
 import contextlib
 import json
 import os
+import time
 
 import pytest
 
@@ -411,33 +412,91 @@ def test_what_the_designers_before_kept_in_the_browser_goes(designer):
     designer.wait_for_function("async () => !(await indexedDB.databases()).some(d => d.name === 'brother_ql_images')")
 
 
-
-def test_the_designer_loads_once_more_where_a_part_of_it_did_not_load(browser, server):
-    # e.g. as the network changed meanwhile, which Chrome tells as
-    # net::ERR_NETWORK_CHANGED: each time in a tab
+@pytest.fixture
+def loading(browser, server, app):
+    """A page of its own, the label designer not opened yet, e.g. to fail a
+    part of it while it loads. Its documents loaded are in page.loads."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(app.config['LABEL_REPOSITORY_DIR'], printer_settings.FILE))
     context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
     page = context.new_page()
+    errors, page.loads = [], []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('request', lambda request: page.loads.append(request.url) if request.resource_type == 'document' else None)
+    try:
+        yield page
+    finally:
+        context.close()
+    assert errors == []
+
+
+def failing(page, pattern, times=None):
+    """The requests for pattern fail, the first times of them where given,
+    e.g. as the network changed meanwhile, which Chrome tells as
+    net::ERR_NETWORK_CHANGED. The requests made are returned."""
     asked = []
 
-    def every_other(route):
-        # The first of each two loads fails
+    def fail(route):
         asked.append(route.request.url)
-        route.abort('internetdisconnected') if len(asked) % 2 else route.continue_()
-    page.route('**/static/designer/queue.js', every_other)
-    for times in (1, 2):
-        page.goto(server + '/labeldesigner/')
-        page.wait_for_selector('#field .ln')
-        assert len(asked) == 2 * times
-    context.close()
+        if times is None or len(asked) <= times:
+            route.abort('internetdisconnected')
+        else:
+            route.continue_()
+    page.route(pattern, fail)
+    return asked
 
 
-def test_the_designer_loads_once_more_only(browser, server):
-    context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
-    page = context.new_page()
-    loads = []
-    page.on('request', lambda request: loads.append(request.url) if request.resource_type == 'document' else None)
-    page.route('**/static/designer/queue.js', lambda route: route.abort('internetdisconnected'))
-    page.goto(server + '/labeldesigner/')
-    page.wait_for_timeout(2000)
-    assert len(loads) == 2 and page.query_selector('#field .ln') is None
-    context.close()
+def loaded(page, times):
+    """Waits until the label designer was loaded times and shows its first
+    text line."""
+    deadline = time.monotonic() + 10
+    while len(page.loads) < times and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    page.wait_for_selector('#field .ln')
+
+
+@pytest.mark.parametrize('part', ['designer/queue.js', 'designer/main.css', 'designer/settings.css'])
+def test_the_designer_loads_once_more_where_a_part_of_it_did_not_load(loading, server, part):
+    asked = failing(loading, f'**/static/{part}*', times=1)
+    loading.goto(server + '/labeldesigner/')
+    loaded(loading, 2)
+    assert (len(asked), len(loading.loads)) == (2, 2)
+    # Once each time it did not load: it loaded whole meanwhile
+    loading.unroute(f'**/static/{part}*')
+    asked = failing(loading, f'**/static/{part}*', times=1)
+    loading.goto(server + '/labeldesigner/')
+    loaded(loading, 4)
+    assert (len(asked), len(loading.loads)) == (2, 4)
+
+
+def test_the_designer_without_its_styles_is_loaded_once_more_only(loading, server):
+    # It works without them, but does not forget that it was loaded again
+    failing(loading, '**/static/designer/main.css*')
+    loading.goto(server + '/labeldesigner/')
+    loaded(loading, 2)
+    assert loading.evaluate('() => !window.designerReloads') and len(loading.loads) == 2
+
+
+def test_the_designer_loads_once_more_once_the_network_is_back(loading, server):
+    loading.add_init_script("Object.defineProperty(navigator, 'onLine', { get: () => !!window.online })")
+    failing(loading, '**/static/designer/queue.js', times=1)
+    loading.goto(server + '/labeldesigner/')
+    loading.wait_for_function('() => window.designerReloads')
+    # Not a second later, as it would where it is online
+    loading.wait_for_timeout(1500)
+    assert len(loading.loads) == 1
+    loading.evaluate("() => { window.online = true; dispatchEvent(new Event('online')); }")
+    loading.wait_for_selector('#field .ln')
+    assert len(loading.loads) == 2
+
+
+def test_the_designer_says_it_did_not_load_after_it_was_loaded_once_more(loading, server):
+    failing(loading, '**/static/designer/queue.js')
+    loading.goto(server + '/labeldesigner/')
+    loading.wait_for_selector('#view p')
+    assert len(loading.loads) == 2 and loading.query_selector('#field .ln') is None
+    assert (loading.text_content('#view p'), loading.text_content('#view button')) == ('The label designer did not load.', 'Reload')
+    # Reload tries as the first time: once more on its own
+    loading.click('#view button')
+    loading.wait_for_function('() => document.querySelector("#view p")')
+    assert len(loading.loads) == 4
