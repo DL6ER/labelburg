@@ -6,11 +6,11 @@ Design and print labels 100% offline. You design them in your browser, on a comp
 
 **Try it without a printer:** the demo printer can be any printer below, so you see how your labels come out before you buy one.
 
-Free and open source: no cloud, no account, no subscription and no app of the printer's maker. Your labels stay on your computer.
+Free and open source, forever: no cloud, no account, no subscription, no paid version and no app of the printer's maker. Your labels stay on your computer, also through updates.
 
 ## Get started
 
-Labelburg runs in [Docker](https://docs.docker.com/get-started/get-docker/) on Linux, e.g., a Raspberry Pi with a 64-bit system, a home server or a NAS. The printer is plugged into that computer or on the same network.
+Labelburg runs in [Docker](https://docs.docker.com/get-started/get-docker/) on Linux, e.g., a Raspberry Pi with a 64-bit system, a home server or a NAS. The printer is plugged into that computer, on the same network or nearby on Bluetooth.
 
 1. Install Docker, make a folder, e.g., `labelburg`, and save this in it as `docker-compose.yml`:
 
@@ -43,12 +43,12 @@ Your labels are saved in the folder `labels`. To update, run `docker compose pul
 | Brother | PT-D410, PT-D460BT, PT-D610BT, PT-E310BT, PT-E550W, PT-E560BT, PT-P700, PT-P710BT, PT-P750W, PT-P900, PT-P900W, PT-P910BT, PT-P950NW |
 | Brother | VC-500W in full color |
 | DYMO | LabelWriter 450, 450 Turbo, 450 Twin Turbo, 450 Duo, 4XL, SE450 |
-| Epson and others | ESC/POS receipt printers, e.g., TM-T20II, TM-T20III, TM-P20, TM-m30 |
+| Epson and others | ESC/POS receipt printers, e.g., TM-T20II, TM-T20III, TM-P20, TM-P20II, TM-P60II, TM-P80, TM-P80II, TM-m10, TM-m30, TM-m30II, TM-m30III, TM-m50 |
 | Nelko | P21 |
 | Niimbot | B1, B1 Pro, B18, B21, B21 C2B, B21 L2B, B21 Pro, B21S, B21S C2B, B3S, D11, D11-H, D11S, D101, D110, D110_M, H1S, M2-H, N1 |
 | PUQU | Q00, Q1, AQ20, Reekon P1 Tagger (P1L) |
 | TSC and others | TSPL label printers, e.g., Rollo X1038, Marklife X4, Phomemo PM-241-BT, VEVOR Y428BT |
-| Zebra and others | ZPL label printers, e.g., GK420t, Datamax E-4204B, HP KE103 |
+| Zebra and others | ZPL label printers, e.g., GK420t, Datamax E-4204B, 4BARCODE 4B-2054A (Arkscan 2054A), HP KE103 |
 | Other printer | Label printers in CUPS, LPrint or AirPrint |
 
 Their labels and connections: [Printers](docs/printers.md).
