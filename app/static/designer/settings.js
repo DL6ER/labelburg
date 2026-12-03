@@ -246,7 +246,7 @@ function cuttingHTML(p) {
 }
 
 function cardHTML(p, i) {
-    const st = printerState(p), name = printerLabel(p), office = capsOf(p.model).sheets;
+    const st = printerState(p), name = printerLabel(p), office = capsOf(p.model).sheets, calibration = calibrationHTML(p);
     if (unreachable(p) && !shownAnyway.has(cardKey(p))) {
         return `<section class="set-card off" data-card="${esc(i)}"><div class="set-collapsed">
             <span class="d bad"></span><b>${esc(name)}</b><span class="muted grow" title="${esc(st.text)}">cannot be reached</span>
@@ -272,7 +272,7 @@ function cardHTML(p, i) {
             <span class="k">Cutting</span>${cuttingHTML(p)}
             <span class="k">Leaves first</span><div class="set-stack">${seg('leaves_first', [['top', 'Top'], ['bottom', 'Bottom']], leavesFirst(printerCaps(p), p), 'Leaves the printer first')}
                 <small class="muted">The end that comes out first, e.g. to stick labels on as they come out. The test label shows it.</small></div>`}
-            ${capsOf(p.model).calibration ? `<span class="k">Position</span><div class="set-stack">${calibrationHTML(p)}
+            ${calibration ? `<span class="k">Position</span><div class="set-stack">${calibration}
                 <small class="muted">${office ? 'If labels print off their place.' : 'Labels that come out off to one side are lined up with a calibration label.'}</small></div>` : ''}
             ${p.can_save_energy ? `<span class="k">Bluetooth</span><div class="set-stack"><label class="set-check"><input type="checkbox" data-k="save_energy"${(p.settings || {}).save_energy === '1' ? ' checked' : ''}>Save energy</label>
                 <small class="muted">Connects only to print or to look for printers.</small></div>` : ''}

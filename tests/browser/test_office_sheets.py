@@ -307,6 +307,15 @@ def test_templates_tell_the_sheet_and_open_its_dialog(designer, server, app):  #
     assert designer.is_visible('#tplDetail')
 
 
+def test_the_card_of_an_office_printer_on_a_sheet_of_one_label_has_no_position(designer, server, app):  # noqa: F811
+    # It cannot be calibrated there, as the server tells
+    office(designer, server, app, label_size='sheet-a4')
+    printers_are(designer, server, {**OFFICE, 'calibration_kind': ''})
+    open_settings(designer)
+    card = designer.inner_text('#setPrinters')
+    assert 'Sheets' in card and 'Position' not in card and 'If labels print off their place.' not in card
+
+
 def test_the_card_of_an_office_printer(designer, server, app):  # noqa: F811
     office(designer, server, app, label_size='sheet-l7160')
     open_settings(designer)
