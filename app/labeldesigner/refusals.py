@@ -14,7 +14,7 @@ from barcode.errors import BarcodeError, BarcodeNotFoundError, IllegalCharacterE
 from pdf2image.exceptions import PDFInfoNotInstalledError, PDFPageCountError, PDFPopplerTimeoutError, PDFSyntaxError
 from PIL import Image
 
-from . import adding, scan
+from . import adding, ipp, scan
 from .cable_flag import CABLE_DIAMETER_REFUSED, CABLE_FLAG_REFUSED
 from .codes import BARCODE_TOO_LONG, TYPES as BARCODE_TYPES, check_digit_problems, code_problems
 from .label import (LETTER_SPACING_REFUSED, MAX_BLANK_CHOICE_LENGTH, MAX_BLANK_CHOICES, MAX_COUNTER_START_LENGTH, MAX_COUNTER_STEP, MAX_IMAGE_SCALING_FACTOR,
@@ -25,7 +25,7 @@ from .paperless import BUSY as ASN_BUSY, REFUSED as PAPERLESS_REFUSED, UNREACHAB
 from .print_queue import FAILED as NOT_PRINTED, NO_PREVIEW, NO_SUCH_JOB, NOT_WAITING, PRINTER_REQUIRED, PRINTING_ALREADY, REMOVED
 from .print_store import LIMIT_REFUSED, NO_IMAGE, NO_SUCH_ENTRY, NOT_CLEARED, NOT_KEPT, NOT_MADE_HERE, PRINTING_AT_RESTART
 from .printer import BUSY as PRINTER_BUSY, NO_FEED, WRONG_MODEL
-from .printer_settings import (CALIBRATION_MESSAGE, LABEL_SETTINGS_MESSAGE, NO_CALIBRATION, NO_SENSING, OFFSET_LIMIT,
+from .printer_settings import (CALIBRATION_MESSAGE, LABEL_SETTINGS_MESSAGE, NO_CALIBRATION, NO_SENSING, NO_SIDES, OFFSET_LIMIT,
                                READINGS_DISAGREE, SETTINGS_MESSAGE, TOO_MANY_ADDED, TOO_MANY_PRINTERS)
 
 SETTINGS_NOT_SAVED = 'The printer settings could not be saved, the log of the server names the reason'
@@ -77,6 +77,7 @@ MESSAGES = (
     FIELDS_MESSAGE,
     SETTINGS_MESSAGE,
     NO_SENSING,
+    NO_SIDES,
     TOO_MANY_PRINTERS,
     LABEL_SETTINGS_MESSAGE,
     TOO_MANY_ADDED,
@@ -110,6 +111,8 @@ MESSAGES = (
     IMAGE_MODE_REFUSED,
     UNKNOWN_MODEL,
     *devices.not_sent_messages(),
+    devices.OTHER_PRINTER_ONLY,
+    ipp.NOT_ON_IPP,
     PRINTER_BUSY,
     WRONG_MODEL,
     NO_FEED,
