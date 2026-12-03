@@ -11,7 +11,7 @@ import pytest
 from app.labeldesigner.drivers import devices, progress, puqu, transports
 from app.labeldesigner.drivers.puqu import protocol
 from app.labeldesigner.label import LabelOrientation
-from tests.helpers import make_client, outcome
+from tests.helpers import closing_soon, make_client, outcome
 from tests.printing.test_niimbot_ble import LePrinter, uuid16
 
 DEVICE = 'bt://CD:AC:BB:0F:CB:36'
@@ -330,16 +330,21 @@ def test_an_address_with_a_channel_keeps_its_rfcomm_link(monkeypatch):
     assert len(printers[0][2].recv(1000)) == 800
 
 
-def test_an_rfcomm_link_is_closed_after_each_use_where_the_printer_saves_energy(monkeypatch):
+def test_an_rfcomm_link_is_closed_soon_after_its_use_where_the_printer_saves_energy(monkeypatch):
+    closing_soon(monkeypatch)
     printers = rfcomm_pair(monkeypatch)
     monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(f'{DEVICE}/2')}))
+    # e.g. a print asks the printer, then sends its job
     for _ in range(2):
         with protocol.connect(f'{DEVICE}/2') as s:
             s.sendall(bytes(400))
-    assert len(printers) == 2
+    assert len(printers) == 1
     # Closed: the printer reads its end to the close
     printers[0][2].settimeout(1)
-    assert printers[0][2].recv(1000) and printers[0][2].recv(1000) == b''
+    received = b''
+    while data := printers[0][2].recv(1000):
+        received += data
+    assert len(received) == 800
 
 
 @pytest.mark.parametrize('device', [DEVICE, f'{DEVICE}/2'])

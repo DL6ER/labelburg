@@ -21,7 +21,7 @@ from app.labeldesigner import bluetooth, drivers, printer, refusals
 from app.labeldesigner.drivers import backends, devices, niimbot, transports
 from app.labeldesigner.drivers.base import Driver
 from app.labeldesigner.drivers.brother import commands as brother_commands, models as brother_models, raster as brother_raster, usb as brother_usb
-from tests.helpers import EXAMPLE_FORMDATA, connecting_meanwhile, make_client, outcome
+from tests.helpers import EXAMPLE_FORMDATA, closed, closing_soon, connecting_meanwhile, make_client, outcome
 from tests.printing.test_bluetooth import Management, event, found
 from tests.printing.test_niimbot import FakePrinter, Rfcomm, RfcommSocket
 from tests.printing.test_niimbot_ble import NIIMBOT, LePrinter
@@ -351,6 +351,7 @@ def links(monkeypatch):
 
 def test_kept_rfcomm_link_is_closed_unused_only(links, monkeypatch):
     monkeypatch.setattr(transports, 'KEEP_UNUSED', 0.1)
+    monkeypatch.setattr(transports, 'REOPEN_WAIT', 0)
     link = transports.kept_rfcomm(DEVICE, 1)
     transports.release(DEVICE, link)
     # Taken again before its time is up, also by another spelling
@@ -366,11 +367,36 @@ def test_kept_rfcomm_link_is_closed_unused_only(links, monkeypatch):
     assert transports.kept_rfcomm(DEVICE, 1) is not link and len(links.addresses) == 2
 
 
-def test_rfcomm_link_is_closed_after_each_use_where_the_printer_saves_energy(links, monkeypatch):
+def test_rfcomm_link_is_closed_soon_after_its_use_where_the_printer_saves_energy(links, monkeypatch):
     monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)}))
+    monkeypatch.setattr(transports, 'KEEP_SAVING', 0.1)
+    # e.g. a print asks the printer, then sends its job
     for _ in range(2):
         backends.open_printer(DEVICE).dispose()
-    assert (len(links.addresses), links.closed) == (2, 2) and transports._kept == {}
+    assert (len(links.addresses), links.closed) == (1, 0)
+    deadline = time.monotonic() + 2
+    while not links.closed and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert links.closed == 1 and transports._kept == {}
+
+
+@pytest.mark.parametrize('saving', [False, True])
+def test_printer_is_connected_again_once_the_kernel_closed_its_last_connection(links, monkeypatch, saving):
+    # It refuses a new one meanwhile, e.g. a print right after the one kept closed
+    monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)} if saving else ()))
+    keep = 'KEEP_SAVING' if saving else 'KEEP_UNUSED'
+    monkeypatch.setattr(transports, keep, 0.05)
+    monkeypatch.setattr(transports, 'REOPEN_WAIT', 0.5)
+    links.closing = 0.4
+    link = transports.kept_rfcomm(DEVICE, 1)
+    transports.release(DEVICE, link)
+    deadline = time.monotonic() + 2
+    while not links.closed and time.monotonic() < deadline:
+        time.sleep(0.01)
+    closed = time.monotonic()
+    again = transports.kept_rfcomm(DEVICE, 1)
+    assert again is not link and (len(links.addresses), links.refused) == (2, 0)
+    assert time.monotonic() - closed >= 0.3
 
 
 def test_rfcomm_link_the_printer_closed_is_opened_again(links):
@@ -701,21 +727,22 @@ def test_brother_printer_on_bluetooth_is_let_go_once_the_label_designer_no_longe
 
 
 def test_brother_printer_on_bluetooth_that_saves_energy_is_asked_only_when_looking_and_printing(tmp_path, brother_links, monkeypatch):
+    closing_soon(monkeypatch)
     client = make_client(tmp_path, empty_repo=True, model='QL-820NWB', printer=DEVICE)
     assert client.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'}).status_code == 200
     state = client.get(STATUS).get_json()['printers'][0]
     assert (state['errors'], state['follow'], state['can_save_energy']) == ([], False, True)
     client.get(STATUS)
     client.get(STATUS + '?printer=' + DEVICE)
-    # Closed right after it was asked
-    assert (len(brother_links.addresses), brother_links.closed) == (1, 1)
+    # Closed soon after it was asked
+    assert closed(brother_links, 1) and len(brother_links.addresses) == 1
     client.get(STATUS + '?look=1')
-    assert (len(brother_links.addresses), brother_links.closed) == (2, 2)
+    assert closed(brother_links, 2) and len(brother_links.addresses) == 2
     monkeypatch.setattr(brother_usb, 'send_job', lambda data, device, lengths: {'did_print': True, 'ready_for_next_job': True})
     response = client.post('/labeldesigner/api/print', data=dict(EXAMPLE_FORMDATA, label_size='62'))
     assert outcome(client, response) == ('printed', '')
     assert client.get(STATUS).get_json()['printers'][0]['errors'] == []
-    assert (len(brother_links.addresses), brother_links.closed) == (3, 3) and transports._kept == {}
+    assert closed(brother_links, 3) and len(brother_links.addresses) == 3 and transports._kept == {}
     assert len(brother_links.asked) == 3
 
 
@@ -1358,6 +1385,7 @@ def test_kept_bluetooth_le_link_is_taken_again(le):
 
 def test_kept_bluetooth_le_link_is_closed_unused_only(le, monkeypatch):
     monkeypatch.setattr(transports, 'KEEP_UNUSED', 0.1)
+    monkeypatch.setattr(transports, 'REOPEN_WAIT', 0)
     link = transports.kept_le(DEVICE, NIIMBOT, error=Refused, no_answer=Gone)
     transports.release_le(DEVICE, link)
     # Taken again before its time is up: kept while in use, its time
@@ -1548,21 +1576,24 @@ def test_classic_bluetooth_is_searched_only_when_looking_for_printers(searches, 
 class KeptLink:
     """What release_le() takes of a link it keeps."""
 
-    def __init__(self):
-        self.busy, self.used, self.broken, self.timer, self.closed = True, 0.0, False, None, 0
+    def __init__(self, device):
+        self.device, self.busy, self.used, self.broken, self.timer, self.closed = device, True, 0.0, False, None, 0
 
     def close(self):
         self.closed += 1
 
 
-def test_a_kept_bluetooth_link_is_closed_after_each_use_where_the_printer_saves_energy(monkeypatch):
+def test_a_kept_bluetooth_link_is_closed_soon_after_each_use_where_the_printer_saves_energy(monkeypatch):
     saving, other = 'bt://00:00:5E:00:53:01', 'bt://00:00:5E:00:53:02'
     monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(saving)}))
-    monkeypatch.setattr(transports, '_kept', {})
-    links = {device: KeptLink() for device in (saving, other)}
+    monkeypatch.setattr(transports, 'KEEP_SAVING', 0.05)
+    links = {device: KeptLink(device) for device in (saving, other)}
     for device, link in links.items():
         transports._kept[devices.lock_key(device)] = link
         transports.release_le(device, link)
+    deadline = time.monotonic() + 2
+    while not links[saving].closed and time.monotonic() < deadline:
+        time.sleep(0.01)
     # The other one is kept until it was unused for KEEP_UNUSED seconds
     links[other].timer.cancel()
     assert (links[saving].closed, links[other].closed) == (1, 0)
