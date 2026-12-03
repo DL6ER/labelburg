@@ -8,6 +8,7 @@ import struct
 
 import pytest
 
+from app.labeldesigner import tape
 from app.labeldesigner.drivers import devices, progress, puqu, transports
 from app.labeldesigner.drivers.puqu import protocol
 from app.labeldesigner.label import LabelOrientation
@@ -451,3 +452,19 @@ def test_connection_on_bluetooth_le(monkeypatch):
     assert [len(pdu) - 3 for pdu in peer.sent if pdu[0] == 0x52] == [180, 180, 40, 8]
     # Given back, kept for the next use
     assert not transports._kept[devices.lock_key(DEVICE)].busy
+
+
+@pytest.mark.parametrize('model', ['PUQU/Q1', 'PUQU/AQ20'])
+def test_other_models_print_as_the_q00(tmp_path, fake, model):
+    # The same printhead and protocol: the same labels and bytes
+    printer = fake()
+    client = make_client(tmp_path, model=model, printer=DEVICE)
+    response = client.post('/labeldesigner/api/print', data={
+        'label_size': 'puqu40x30', 'print_type': 'text', 'text': TEXT})
+    assert outcome(client, response) == ('printed', '')
+    assert printer.headers()[0][:4] == bytes([0x3a, 48, 240, 0])
+
+
+@pytest.mark.parametrize('model', ['PUQU/Q1', 'PUQU/AQ20'])
+def test_other_models_are_offered_the_labels_of_the_q00(model):
+    assert tape.takes(model) == tape.takes('PUQU/Q00')
