@@ -1686,9 +1686,10 @@ def _on_sheet(printer: PrinterQueue, get, settings: dict):
 _SHEET_JOBS: dict[str, dict] = {}
 # Those of them being added to a queue, which does not know them yet
 _ADDING: set[str] = set()
-# Where the next print on a sheet goes on, by printer and sheet, while it is
-# written to the printer settings: _going_on() tells it meanwhile
-_GOES_ON_AT: dict[tuple[str, str], int] = {}
+# Where the next print on a sheet goes on, by printer and sheet, and when it
+# was saved in the printer settings, inf until then: those read before do not
+# tell it, see _continuing()
+_GOES_ON_AT: dict[tuple[str, str], tuple[int, float]] = {}
 # Held while where a sheet goes on is noted and a job on a sheet starts or
 # ends, and while _going_on() reads both, so that no job counts twice
 _GOING_ON = threading.Lock()
@@ -1730,9 +1731,10 @@ def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None)
     device = printer.device_specifier
 
     def run():
+        read = _settings_read()
         with _GOING_ON:
             if printer.goes_on:
-                printer.start = _sheet_start('next', label, _settings_of(device))
+                printer.start = _sheet_start('next', label, {printer_settings.CONTINUE_AT: _continuing(device, read)})
             run.sheet['start'] = printer.start
         # Its sheets, the first one from its start on; each the printer took
         # before the last one is used up
@@ -1759,16 +1761,31 @@ def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None)
     return run
 
 
-def _going_on(device: str) -> dict:
+def _settings_read() -> tuple[dict, float]:
+    """The printer settings, see _kept_settings(), and when they were read."""
+    began = time.monotonic()
+    return _kept_settings(), began
+
+
+def _continuing(device: str, read: tuple[dict, float]) -> dict:
+    """Where sheets of labels go on on device as the settings read keep it,
+    see _settings_read(), and as noted since; held under _GOING_ON."""
+    kept, began = read
+    at = dict(printer_settings.of_printer(kept, device).get(printer_settings.CONTINUE_AT, {}))
+    at.update((size, label) for (noted_on, size), (label, saved) in _GOES_ON_AT.items() if noted_on == device and saved >= began)
+    return at
+
+
+def _going_on(device: str, read: tuple[dict, float] | None = None) -> dict:
     """Where the next print on each sheet of labels goes on, as kept for the
-    printer, after the jobs on sheets waiting in its queue and printing."""
+    printer in the settings read, see _settings_read(), after the jobs on
+    sheets waiting in its queue and printing."""
+    read = read or _settings_read()
     with _GOING_ON:
-        kept = printer_settings.of_printer(_kept_settings(), device).get(printer_settings.CONTINUE_AT, {})
-        kept = {**kept, **{size: at for (noted_on, size), at in _GOES_ON_AT.items() if noted_on == device}}
+        at = _continuing(device, read)
         told = print_queue.line(device)
         jobs = [dict(_SHEET_JOBS[job['id']]) for job in ([told['printing']] if told['printing'] else []) + told['waiting']
                 if job['id'] in _SHEET_JOBS]
-    at = dict(kept)
     for sheet in jobs:
         if sheet['ended']:
             continue
@@ -1780,11 +1797,11 @@ def _going_on(device: str) -> dict:
 def _note_continue(device: str, label_size: str, at: int, then=None):
     """Note where the next print on the sheet goes on, and then() with it,
     then keep it, see printer_settings.continued(). _going_on() tells it
-    while it is written, which may wait for other settings being saved. The
-    job printed whether it is kept or not."""
+    while it is written, which may wait for other settings being saved, and
+    where it cannot be. The job printed whether it is kept or not."""
     key = (device, label_size)
     with _GOING_ON:
-        _GOES_ON_AT[key] = at
+        _GOES_ON_AT[key] = (at, math.inf)
         if then:
             then()
     repo = _get_repo_dir()
@@ -1794,9 +1811,11 @@ def _note_continue(device: str, label_size: str, at: int, then=None):
             _write_atomically(os.path.join(repo, printer_settings.FILE), json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
     except (LabelsBusy, printer_settings.Broken, OSError, ValueError) as e:
         current_app.logger.warning('Cannot keep where the sheet of labels goes on: %s', e)
-    finally:
-        with _GOING_ON:
-            _GOES_ON_AT.pop(key, None)
+        return
+    with _GOING_ON:
+        # Unless noted again meanwhile
+        if _GOES_ON_AT.get(key) == (at, math.inf):
+            _GOES_ON_AT[key] = (at, time.monotonic())
 
 
 def _code_kinds() -> list:
@@ -1838,10 +1857,12 @@ def preview_from_image():
         values = request.values.to_dict(flat=True)
         model, settings, device = None, {}, None
         # Made as printed: the label size and the quality the request leaves
-        # out as set for its printer, the label designer sends both
-        # Of a sheet of labels also the lines to cut along set for the printer
-        if (any(values.get(key) in (None, '') for key in ('label_size', 'high_res')) or values.get('sheet_start') == 'next'
-                or sheets.is_paper(label_of(values.get('label_size')))):
+        # out as set for its printer, the label designer sends both; of a
+        # sheet of labels also the lines to cut along, and where it goes on
+        start = values.get('sheet_start')
+        if (any(values.get(key) in (None, '') for key in ('label_size', 'high_res'))
+                or isinstance(start, str) and start.strip().lower() == 'next'
+                or sheets.is_paper(label_of(values.get('label_size'))) and values.get('cut_lines') in (None, '')):
             device, model = _resolved_printer(values.get('printer'), values.get('model'))
             settings = _settings_of(device)
             # Without a label size it is made for the loaded tape, as printed
@@ -2083,7 +2104,8 @@ def get_printer_status():
 def _described(told: list[dict]):
     """Adds what the server keeps and knows of each printer to its status:
     its settings, the tape it prints on, its queue and job."""
-    kept = _kept_settings()
+    read = _settings_read()
+    kept = read[0]
     demo = _demo_model(kept)
     # The VC-500W prints in color, the label designer then offers colors
     for printer in told:
@@ -2100,7 +2122,7 @@ def _described(told: list[dict]):
         printer['settings'] = printer_settings.of_printer(kept, printer.get('path', ''), model)
         # Where sheets of labels go on once the jobs in the queue printed
         if (printer.get('path') and model in drivers.MODELS and drivers.for_model(model).capabilities(model)['sheets']
-                and (going_on := _going_on(printer['path']))):
+                and (going_on := _going_on(printer['path'], read))):
             printer['settings'][printer_settings.CONTINUE_AT] = going_on
         else:
             printer['settings'].pop(printer_settings.CONTINUE_AT, None)

@@ -303,6 +303,65 @@ def test_a_print_that_fails_keeps_where_the_sheet_goes_on(tmp_path, laser):
     assert client.get(f'{API}/settings').get_json()['continue_at'] == {'sheet-l7160': 4}
 
 
+def test_where_a_sheet_goes_on_is_kept_until_it_can_be_saved(tmp_path, laser, monkeypatch):
+    # e.g. while the settings cannot be written: the next print takes no label
+    # used before
+    client = client_of(tmp_path, laser)
+    write, failing = routes._write_atomically, [True]
+
+    def written(path, data):
+        if failing[0] and path.endswith(printer_settings.FILE):
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        write(path, data)
+    monkeypatch.setattr(routes, '_write_atomically', written)
+    printed(client, laser, print_count=2)
+    failing[0] = False
+    laser.requests.clear()
+    _, [page] = printed(client, laser, print_count=2, sheet_start='next')
+    assert inked(image(page)) == [False] * 2 + [True, True] + [False] * 17
+    assert client.get(f'{API}/settings').get_json()['continue_at'] == {'sheet-l7160': 5}
+
+
+class Owned:
+    """A lock that tells which thread holds it."""
+
+    def __init__(self):
+        self.lock, self.owner = threading.Lock(), None
+
+    def __enter__(self):
+        self.lock.acquire()
+        self.owner = threading.get_ident()
+
+    def __exit__(self, *raised):
+        self.owner = None
+        self.lock.release()
+
+
+def test_the_settings_are_read_outside_the_lock_of_the_sheets(tmp_path, laser, monkeypatch):
+    # A status and a print would wait for the file meanwhile
+    lock, held, kept = Owned(), [], routes._kept_settings
+    monkeypatch.setattr(routes, '_GOING_ON', lock)
+    monkeypatch.setattr(routes, '_kept_settings', lambda *a, **k: held.append(lock.owner == threading.get_ident()) or kept(*a, **k))
+    client = client_of(tmp_path, laser)
+    printed(client, laser, print_count=2)
+    laser.requests.clear()
+    printed(client, laser, print_count=2, sheet_start='next')
+    client.get(f'{API}/printer_status')
+    assert held and not any(held)
+
+
+def test_a_sheet_preview_asks_for_its_printer_only_where_it_needs_it(tmp_path, laser, monkeypatch):
+    # For the lines to cut along set for it, or where its sheet goes on
+    client = client_of(tmp_path, laser)
+    resolved, resolve = [], routes._resolved_printer
+    monkeypatch.setattr(routes, '_resolved_printer', lambda *a: resolved.append(a) or resolve(*a))
+    data = {'label_size': 'sheet-l7160', 'high_res': '0', 'text': BLACK}
+    assert client.post(f'{API}/preview', data={**data, 'cut_lines': '1'}).status_code == 200
+    assert not resolved
+    assert client.post(f'{API}/preview', data=data).status_code == 200
+    assert len(resolved) == 1
+
+
 def test_one_whole_sheet_is_more_than_print_max_count(tmp_path, laser):
     client = client_of(tmp_path, laser)
     client.application.config['PRINT_MAX_COUNT'] = 100
