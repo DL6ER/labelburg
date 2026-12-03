@@ -186,17 +186,18 @@ def _roll(media) -> bool:
 
 def office(attributes: dict) -> str | None:
     """OFFICE for a printer of documents with A4 or US Letter paper loaded,
-    also a sheet of labels, among its media where it tells none loaded, and
-    takes a format pages are sent in, else None. A queue of CUPS of a label
-    printer lists A4 among its media, and a Brother MFC-L3760CDW label among
-    its printer-kind."""
+    also a sheet of labels, of printer-kind document among its media where
+    it tells none loaded, that takes a format pages are sent in, else None.
+    A queue of CUPS of a label printer lists A4 among its media, and a
+    Brother MFC-L3760CDW label among its printer-kind."""
     kinds = set(_listed(attributes.get('printer-kind')))
     ready = [media for key in ('media-ready', 'media-col-ready') for media in _listed(attributes.get(key))]
-    told = {_page(media) for media in ready} - {None} or {
-        name for name in _listed(attributes.get('media-supported')) if isinstance(name, str)}
+    told = {_page(media) for media in ready} - {None}
+    if not told and 'document' in kinds:
+        told = {name for name in _listed(attributes.get('media-supported')) if isinstance(name, str)}
     if kinds & LABEL_KINDS and 'document' not in kinds or any(map(_roll, ready)) or not told & set(documents.PAGES.values()):
         return None
-    return OFFICE if documents.chosen(attributes, DPI[OFFICE], multiples=True) else None
+    return OFFICE if documents.chosen(attributes, DPI[OFFICE], scaled=True) else None
 
 
 def tells_labels(attributes: dict) -> bool:
@@ -566,7 +567,7 @@ class Ipp(Driver):
         if state['errors']:
             # Not sent to a printer that cannot take it, it would wait there
             return reported(attributes)
-        chosen = documents.chosen(attributes, job.dpi, multiples=office)
+        chosen = documents.chosen(attributes, job.dpi, scaled=office)
         if chosen is None:
             logger.warning('%s takes none of %s, only %s', device, documents.FORMATS, attributes.get('document-format-supported'))
             return NO_FORMAT
@@ -579,7 +580,7 @@ class Ipp(Driver):
         lengths = self.label_lengths(job)
         made = documents.documents(chosen, job.images, media, job.dpi)
         for i, document in enumerate(made):
-            logger.info('Sending %d bytes of %s %s to %s', len(document), chosen.kind, chosen.raster_type, device)
+            logger.info('Sending %d bytes of %s %s to %s', documents.size(document), chosen.kind, chosen.raster_type, device)
             # A document of each label, or one of them all
             printed = [lengths[i]] if len(made) > 1 else lengths
             try:
@@ -593,6 +594,9 @@ class Ipp(Driver):
             except (OSError, http.client.HTTPException) as e:
                 logger.warning('Printing on %s failed: %s', device, e)
                 return devices.not_sent(e)
+            finally:
+                if not isinstance(document, bytes):
+                    document.close()
             message = _outcome(device, printer, answer, printed)
             if message:
                 return message

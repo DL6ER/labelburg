@@ -8,6 +8,7 @@ Print-Job and Get-Job-Attributes requests for printers that take jobs over
 IPP, with the standard library only."""
 
 import functools
+import io
 import re
 import socket
 import ssl
@@ -421,12 +422,12 @@ def get_printer_attributes(host: str, port: int = PORT, path: str = DEFAULT_PATH
     return ask(printer, encode_request(printer.uri, attributes), timeout)
 
 
-def print_job(printer: Printer, document_format: str, media_size: tuple[int, int], document: bytes,
+def print_job(printer: Printer, document_format: str, media_size: tuple[int, int], document,
               wait: float, timeout: float = 10.0, paper: Paper = Paper()) -> dict:
-    """Print a document, see encode_print_job() and ask(): the printer may
-    take wait seconds, it may read the document while it prints. The answer
-    has job-id and job-state."""
-    return ask(printer, encode_print_job(printer.uri, document_format, media_size, paper) + document, timeout, wait)
+    """Print a document, bytes or a file, see encode_print_job() and ask():
+    the printer may take wait seconds, it may read the document while it
+    prints. The answer has job-id and job-state."""
+    return ask(printer, [encode_print_job(printer.uri, document_format, media_size, paper), document], timeout, wait)
 
 
 def get_job_attributes(printer: Printer, job_id: int, timeout: float = 3.0) -> dict:
@@ -434,8 +435,19 @@ def get_job_attributes(printer: Printer, job_id: int, timeout: float = 3.0) -> d
     return ask(printer, encode_get_job_attributes(printer.uri, job_id), timeout)
 
 
-def ask(printer: Printer, body: bytes, timeout: float, wait: float | None = None) -> dict:
-    """Send a request to a printer and decode its answer. Raises OSError if
+def _length(part) -> int:
+    """The bytes of a part of a request from where a file is at."""
+    if isinstance(part, bytes):
+        return len(part)
+    at = part.tell()
+    end = part.seek(0, io.SEEK_END)
+    part.seek(at)
+    return end - at
+
+
+def ask(printer: Printer, body, timeout: float, wait: float | None = None) -> dict:
+    """Send a request to a printer, bytes or a list of parts, bytes or files
+    sent as they are read, and decode its answer. Raises OSError if
     it does not answer, e.g. ConnectionRefusedError without IPP, and
     IPPError for an answer that is not one, refuses the request, is longer
     than MAX_ANSWER, or not there within twice the timeout after
@@ -466,11 +478,13 @@ def ask(printer: Printer, body: bytes, timeout: float, wait: float | None = None
     try:
         connection.putrequest('POST', printer.path)
         connection.putheader('Content-Type', 'application/ipp')
-        connection.putheader('Content-Length', str(len(body)))
+        parts = body if isinstance(body, list) else [body]
+        connection.putheader('Content-Length', str(sum(map(_length, parts))))
         connection.endheaders()
         # A printer may print what it read of a job it took no more of
         sent = True
-        connection.send(body)
+        for part in parts:
+            connection.send(part)
         response = connection.getresponse()
         length = response.getheader('Content-Length') or ''
         if length.strip().isdigit() and int(length) > MAX_ANSWER:

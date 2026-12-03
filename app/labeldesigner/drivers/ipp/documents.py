@@ -4,7 +4,8 @@ Each label is a page as large as the label, each sheet of labels a page."""
 
 import io
 import struct
-from typing import NamedTuple
+import tempfile
+from typing import BinaryIO, NamedTuple
 
 from PIL import Image
 
@@ -28,6 +29,8 @@ SGRAY, BLACK = 18, 3
 # The pages of office printers by their size in hundredths of a millimeter,
 # named as PWG 5101.1 names them
 PAGES = {(21000, 29700): 'iso_a4_210x297mm', (21590, 27940): 'na_letter_8.5x11in'}
+# Bytes of a document of PWG raster held in memory, the rest in a file
+SPOOLED = 16 * 1024 * 1024
 
 
 class Format(NamedTuple):
@@ -48,14 +51,16 @@ def _same_dots(told: int, dpi: int) -> bool:
     return told == dpi or {told, dpi} <= set(diecut.EIGHT_PER_MM)
 
 
-def chosen(attributes: dict, dpi: int, multiples: bool = False) -> Format | None:
+def chosen(attributes: dict, dpi: int, scaled: bool = False) -> Format | None:
     """The format a printer with the attributes gets labels made at dpi in:
-    PWG raster where it takes it at that resolution, with multiples also at
-    a multiple of it, e.g. 600 dpi for pages made at 300, else PNG, else
-    PDF, which it scales to its own. None where it takes none of them."""
+    PWG raster where it takes it at that resolution, scaled also at a
+    multiple of it, e.g. 600 dpi for pages made at 300, else PNG, else PDF,
+    which it scales to its own, scaled else PWG raster at the resolution
+    nearest above, e.g. 360 dpi. None where it takes none of them."""
     formats = _list(attributes.get('document-format-supported'))
     types = _list(attributes.get('pwg-raster-document-type-supported'))
     raster_type = next((kind for kind in RASTER_TYPES if kind in types), None)
+    square = []
     if PWG_RASTER in formats and raster_type:
         square = [resolution[0] for resolution in _list(attributes.get('pwg-raster-document-resolution-supported'))
                   if isinstance(resolution, tuple) and len(resolution) == 3 and resolution[0] == resolution[1]
@@ -63,9 +68,13 @@ def chosen(attributes: dict, dpi: int, multiples: bool = False) -> Format | None
         for across in square:
             if _same_dots(across, dpi):
                 return Format(PWG_RASTER, across, raster_type)
-        if multiples and (more := sorted(across for across in square if across > dpi and across % dpi == 0)):
+        if scaled and (more := sorted(across for across in square if across > dpi and across % dpi == 0)):
             return Format(PWG_RASTER, more[0], raster_type)
-    return next((Format(kind, dpi) for kind in (PNG, PDF) if kind in formats), None)
+    if (kind := next((kind for kind in (PNG, PDF) if kind in formats), None)):
+        return Format(kind, dpi)
+    if scaled and square:
+        return Format(PWG_RASTER, min((across for across in square if across > dpi), default=max(square)), raster_type)
+    return None
 
 
 def size_name(media_size: tuple[int, int]) -> str:
@@ -152,15 +161,41 @@ def _rows(img: Image.Image, raster_type: str) -> list[bytes]:
     return [data[y * img.width:(y + 1) * img.width] for y in range(img.height)]
 
 
+def _pwg_parts(images, dpi: int, media_size: tuple[int, int], raster_type: str, count: int):
+    yield SYNC
+    for img in images:
+        yield page_header(img.width, img.height, dpi, media_size, count, raster_type)
+        yield page_bitmap(_rows(img, raster_type))
+
+
 def pwg_raster(images, dpi: int, media_size: tuple[int, int], raster_type: str = SGRAY_8, count: int | None = None) -> bytes:
     """A PWG raster document of images of 1 bit or gray, a page each, of
     count images where they are taken one by one, e.g. of a generator."""
-    count = len(images) if count is None else count
-    pages = [SYNC]
-    for img in images:
-        pages += [page_header(img.width, img.height, dpi, media_size, count, raster_type),
-                  page_bitmap(_rows(img, raster_type))]
-    return b''.join(pages)
+    return b''.join(_pwg_parts(images, dpi, media_size, raster_type, len(images) if count is None else count))
+
+
+def spooled_pwg_raster(images, dpi: int, media_size: tuple[int, int], raster_type: str, count: int) -> BinaryIO:
+    """pwg_raster() made page by page into a file, in memory up to SPOOLED
+    bytes, so that the pages of a job are not held at once."""
+    document = tempfile.SpooledTemporaryFile(SPOOLED)
+    try:
+        for part in _pwg_parts(images, dpi, media_size, raster_type, count):
+            document.write(part)
+    except BaseException:
+        document.close()
+        raise
+    document.seek(0)
+    return document
+
+
+def size(document) -> int:
+    """The bytes of a document of documents()."""
+    if isinstance(document, bytes):
+        return len(document)
+    at = document.tell()
+    end = document.seek(0, io.SEEK_END)
+    document.seek(at)
+    return end - at
 
 
 def png(img: Image.Image, dpi: int) -> bytes:
@@ -192,19 +227,21 @@ class _Each:
         return (self.make(img) for img in self.images)
 
 
-def documents(chosen_format: Format, images: list[Image.Image], media_size: tuple[int, int], made_at: int = 0) -> list[bytes] | _Each:
+def documents(chosen_format: Format, images: list[Image.Image], media_size: tuple[int, int],
+              made_at: int = 0) -> list[bytes | BinaryIO] | _Each:
     """The documents of the images in the format, see chosen(): one with all
-    pages, of PNG one for each image, of PDF one for each image where they
-    are not a list but made one at a time as they are taken, then each
-    document as it is taken. Images made_at another resolution than the
-    raster's are scaled to it dot by dot, each as it is taken."""
+    pages, see spooled_pwg_raster(), of PNG one for each image, of PDF one
+    for each image where they are not a list but made one at a time as they
+    are taken, then each document as it is taken. Images made_at another
+    resolution than the raster's are scaled to it, each as it is taken: dot
+    by dot to a multiple."""
     kind, dpi, raster_type = chosen_format
     if kind == PWG_RASTER:
         count = len(images)
-        if made_at and dpi != made_at and dpi % made_at == 0:
-            images = (img.resize((img.width * dpi // made_at, img.height * dpi // made_at), Image.Resampling.NEAREST)
-                      for img in images)
-        return [pwg_raster(images, dpi, media_size, raster_type, count)]
+        if made_at and not _same_dots(dpi, made_at):
+            resample = Image.Resampling.NEAREST if dpi % made_at == 0 else Image.Resampling.LANCZOS
+            images = (img.resize((round(img.width * dpi / made_at), round(img.height * dpi / made_at)), resample) for img in images)
+        return [spooled_pwg_raster(images, dpi, media_size, raster_type, count)]
     if isinstance(images, list):
         return [pdf(images, dpi)] if kind == PDF else [png(img, dpi) for img in images]
     return _Each(images, (lambda img: pdf([img], dpi)) if kind == PDF else (lambda img: png(img, dpi)))

@@ -3,12 +3,16 @@ fake IPP printer, where a print starts on a sheet and where it goes on,
 lines to cut plain paper along, the offset of a printer and its test sheet,
 and how a printer typed by its address becomes one."""
 import base64
+import errno
 import io
 import json
+import os
+import random
 import re
 import struct
 import threading
 import time
+import tracemalloc
 
 import pytest
 from PIL import Image
@@ -173,6 +177,38 @@ def test_printer_of_600_dpi_only_gets_the_page_dot_by_dot(tmp_path, monkeypatch)
     shown = image(page)
     half = shown.resize((2480, 3508), Image.Resampling.NEAREST)
     assert half.resize((4960, 7016), Image.Resampling.NEAREST).tobytes() == shown.tobytes()
+
+
+def test_printer_of_other_resolutions_only_gets_the_page_scaled(tmp_path, monkeypatch):
+    # e.g. an inkjet of 360 and 720 dpi
+    monkeypatch.setattr(other, 'JOB_POLL', 0.01)
+    told = office_attributes(resolutions=(360, 720), formats=('image/pwg-raster',))
+    assert other.office(ipp.decode_response(told)) == OFFICE
+    fake = FakePrinter(told)
+    try:
+        _, [page] = printed(client_of(tmp_path, fake), fake)
+    finally:
+        fake.close()
+    assert header(page)['dpi'] == 360 and header(page)['dots'] == (2976, 4210) and header(page)['points'] == (595, 842)
+    assert inked(image(page).resize((2480, 3508)))[:2] == [True, False]
+
+
+def size_of(document) -> int:
+    return len(document) if isinstance(document, bytes) else document.seek(0, os.SEEK_END)
+
+
+def test_the_pages_of_a_job_are_not_held_at_once(monkeypatch):
+    # A page of A4 in gray takes about 9 MB: a job of many is made into the
+    # request page by page
+    monkeypatch.setattr(documents, 'SPOOLED', 4096, raising=False)
+    noise = lambda i: Image.frombytes('L', (200, 150), random.Random(i).randbytes(30000))  # noqa: E731
+    tracemalloc.start()
+    try:
+        [document] = documents.documents(documents.Format(documents.PWG_RASTER, 300, documents.SGRAY_8), other.Pages(40, noise), (21000, 29700))
+        held = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert held < size_of(document) / 4
 
 
 def test_printer_of_pdf_only_gets_a_pdf_of_the_page(tmp_path, monkeypatch):
@@ -483,6 +519,13 @@ def test_office_printer_that_tells_its_tray_without_paper_goes_by_the_paper_it_t
 def test_queue_of_cups_of_a_label_printer_stays_another_printer(fake_printer):  # noqa: F811
     # CUPS lists A4 among the paper of a label printer, its labels are loaded
     fake_printer['body'] = printer_attributes(loaded=None, resolutions=(300,), default=300, ready=('custom_62x100mm_62x100mm',))[:-1] \
+        + keywords('media-supported', 'iso_a4_210x297mm', 'custom_62x100mm_62x100mm') + b'\x03'
+    assert adding.identify(f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print', 'local')['model'] == 'Other/IPP'
+
+
+def test_queue_of_cups_of_a_label_printer_that_tells_nothing_loaded_stays_another_printer(fake_printer):  # noqa: F811
+    # A4 among the paper it takes alone makes no office printer
+    fake_printer['body'] = printer_attributes(loaded=None, resolutions=(300,), default=300)[:-1] \
         + keywords('media-supported', 'iso_a4_210x297mm', 'custom_62x100mm_62x100mm') + b'\x03'
     assert adding.identify(f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print', 'local')['model'] == 'Other/IPP'
 
