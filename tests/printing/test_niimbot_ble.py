@@ -414,6 +414,16 @@ def test_a_b1_that_saves_energy_is_connected_only_while_it_is_asked(b1, le, monk
     assert closed(le, 2) and len(le.addresses) == 2 and transports._kept == {}
 
 
+def test_a_b1_kept_unused_is_let_go_soon_once_it_saves_energy(b1, le, monkeypatch):
+    # Switched on while its connection is kept for KEEP_UNUSED, the printer
+    # not asked again
+    closing_soon(monkeypatch)
+    b1.get(STATUS)
+    assert (len(le.addresses), le.closed) == (1, 0)
+    b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
+    assert closed(le, 1) and len(le.addresses) == 1 and transports._kept == {}
+
+
 def test_a_b1_that_saves_energy_no_more_keeps_its_connection_again(b1, le, monkeypatch):
     closing_soon(monkeypatch)
     b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})

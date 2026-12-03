@@ -470,6 +470,20 @@ def test_kept_link_is_closed_soon_after_its_next_use_once_the_printer_saves_ener
     assert closed(links, 1) and transports._kept == {}
 
 
+def test_kept_link_unused_longer_than_its_printer_now_keeps_one_is_closed_at_once(links, monkeypatch):
+    # Save energy switched on after it sat unused for more than KEEP_SAVING
+    monkeypatch.setattr(transports, 'KEEP_SAVING', 1)
+    link = transports.kept_rfcomm(DEVICE, 1)
+    transports.release(DEVICE, link)
+    link.used -= 2
+    monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)}))
+    transports.saving_changed()
+    deadline = time.monotonic() + 0.5
+    while not links.closed and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert links.closed == 1 and transports._kept == {}
+
+
 def test_timer_replaced_by_a_sooner_one_does_not_close_the_link(links, monkeypatch):
     link = transports.kept_rfcomm(DEVICE, 1)
     transports.release(DEVICE, link)
@@ -625,6 +639,32 @@ def test_job_tells_an_answer_on_a_connection_opened_after_the_kept_one_dropped(l
             again.sendall(b'job')
     # The printer may have printed what came after its answer
     assert job.dropped() is not answered
+
+
+@pytest.mark.parametrize('opened', [True, False])
+def test_job_keeps_an_answer_on_a_connection_handed_out_again_for_it(links, opened):
+    # The printer may have printed what came after its answer, also where the
+    # connection then drops on its next handout
+    transports.release(DEVICE, transports.kept_rfcomm(DEVICE, 1))
+    with transports.sending() as job:
+        link = transports.kept_rfcomm(DEVICE, 1)
+        if opened:
+            # One the driver connects again itself after the kept one dropped
+            link.sendall(b'\x1biS')
+            dropped_unnoticed(link)
+            with pytest.raises(OSError):
+                link.sendall(b'job')
+            link = transports.kept_rfcomm(DEVICE, 1)
+        link.sendall(b'\x1biS')
+        links.ends[-1].sendall(b'answer')
+        assert link.recv(64) == b'answer'
+        transports.release(DEVICE, link)
+        assert transports.kept_rfcomm(DEVICE, 1) is link
+        link.sendall(b'\x1biS')
+        dropped_unnoticed(link)
+        with pytest.raises(OSError):
+            link.sendall(b'job')
+    assert len(links.addresses) == 1 + opened and not job.dropped()
 
 
 class Answering(type(drivers.BROTHER)):
