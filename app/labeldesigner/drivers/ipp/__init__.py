@@ -582,7 +582,7 @@ class Ipp(Driver):
         lengths = self.label_lengths(job)
         made = documents.documents(chosen, job.images, media, job.dpi)
         for i, document in enumerate(made):
-            logger.info('Sending %d bytes of %s %s to %s', documents.size(document), chosen.kind, chosen.raster_type, device)
+            logger.info('Sending %d bytes of %s %s to %s', ipp.length(document), chosen.kind, chosen.raster_type, device)
             # A document of each label, or one of them all
             printed = [lengths[i]] if len(made) > 1 else lengths
             try:

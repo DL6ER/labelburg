@@ -161,41 +161,21 @@ def _rows(img: Image.Image, raster_type: str) -> list[bytes]:
     return [data[y * img.width:(y + 1) * img.width] for y in range(img.height)]
 
 
-def _pwg_parts(images, dpi: int, media_size: tuple[int, int], raster_type: str, count: int):
-    yield SYNC
-    for img in images:
-        yield page_header(img.width, img.height, dpi, media_size, count, raster_type)
-        yield page_bitmap(_rows(img, raster_type))
-
-
-def pwg_raster(images, dpi: int, media_size: tuple[int, int], raster_type: str = SGRAY_8, count: int | None = None) -> bytes:
-    """A PWG raster document of images of 1 bit or gray, a page each, of
-    count images where they are taken one by one, e.g. of a generator."""
-    return b''.join(_pwg_parts(images, dpi, media_size, raster_type, len(images) if count is None else count))
-
-
 def spooled_pwg_raster(images, dpi: int, media_size: tuple[int, int], raster_type: str, count: int) -> BinaryIO:
-    """pwg_raster() made page by page into a file, in memory up to SPOOLED
-    bytes, so that the pages of a job are not held at once."""
+    """A PWG raster document of count images of 1 bit or gray, a page each,
+    e.g. of a generator, made page by page into a file, in memory up to
+    SPOOLED bytes, so that the pages of a job are not held at once."""
     document = tempfile.SpooledTemporaryFile(SPOOLED)
     try:
-        for part in _pwg_parts(images, dpi, media_size, raster_type, count):
-            document.write(part)
+        document.write(SYNC)
+        for img in images:
+            document.write(page_header(img.width, img.height, dpi, media_size, count, raster_type))
+            document.write(page_bitmap(_rows(img, raster_type)))
     except BaseException:
         document.close()
         raise
     document.seek(0)
     return document
-
-
-def size(document) -> int:
-    """The bytes of a document of documents()."""
-    if isinstance(document, bytes):
-        return len(document)
-    at = document.tell()
-    end = document.seek(0, io.SEEK_END)
-    document.seek(at)
-    return end - at
 
 
 def png(img: Image.Image, dpi: int) -> bytes:

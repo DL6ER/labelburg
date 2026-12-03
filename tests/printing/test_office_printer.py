@@ -6,7 +6,6 @@ import base64
 import errno
 import io
 import json
-import os
 import random
 import re
 import struct
@@ -193,10 +192,6 @@ def test_printer_of_other_resolutions_only_gets_the_page_scaled(tmp_path, monkey
     assert inked(image(page).resize((2480, 3508)))[:2] == [True, False]
 
 
-def size_of(document) -> int:
-    return len(document) if isinstance(document, bytes) else document.seek(0, os.SEEK_END)
-
-
 def test_the_pages_of_a_job_are_not_held_at_once(monkeypatch):
     # A page of A4 in gray takes about 9 MB: a job of many is made into the
     # request page by page
@@ -204,11 +199,11 @@ def test_the_pages_of_a_job_are_not_held_at_once(monkeypatch):
     noise = lambda i: Image.frombytes('L', (200, 150), random.Random(i).randbytes(30000))  # noqa: E731
     tracemalloc.start()
     try:
-        [document] = documents.documents(documents.Format(documents.PWG_RASTER, 300, documents.SGRAY_8), other.Pages(40, noise), (21000, 29700))
+        [document] = documents.documents(documents.Format(documents.PWG_RASTER, 300, documents.SGRAY_8), other.Pages(120, noise), (21000, 29700))
         held = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert held < size_of(document) / 4
+    assert held < ipp.length(document) / 4
 
 
 def test_printer_of_pdf_only_gets_a_pdf_of_the_page(tmp_path, monkeypatch):

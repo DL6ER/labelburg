@@ -2,6 +2,7 @@
 QL-810W and a fake printer for the network part."""
 import datetime
 import http.client
+import io
 import os
 import socket
 import ssl
@@ -426,6 +427,20 @@ def fake_printer(monkeypatch):
     monkeypatch.setattr(network, '_snmp_unavailable', {})
     yield answer
     server.shutdown()
+
+
+def test_a_document_of_a_file_is_read_in_large_blocks(fake_printer):
+    # e.g. 90 MB of PWG raster on a Raspberry Pi
+    class Counted(io.BytesIO):
+        reads = 0
+
+        def read(self, size=-1):
+            Counted.reads += 1
+            return super().read(size)
+    fake_printer['body'] = response(attribute(ipp.TAG_INTEGER, 'job-id', struct.pack('>i', 42)))
+    printer_ = ipp.Printer(False, '127.0.0.1', network.IPP_PORT, ipp.DEFAULT_PATH)
+    ipp.print_job(printer_, 'image/pwg-raster', (21000, 29700), Counted(bytes(3 << 20)), 5.0)
+    assert Counted.reads <= 5
 
 
 def test_network_printer_status(fake_printer):

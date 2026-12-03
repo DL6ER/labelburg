@@ -435,8 +435,13 @@ def get_job_attributes(printer: Printer, job_id: int, timeout: float = 3.0) -> d
     return ask(printer, encode_get_job_attributes(printer.uri, job_id), timeout)
 
 
-def _length(part) -> int:
-    """The bytes of a part of a request from where a file is at."""
+# Bytes a document of a file is read in as it is sent, e.g. 90 MB of a job of pages
+BLOCK = 1 << 20
+
+
+def length(part) -> int:
+    """The bytes of a document or a part of a request, bytes or a file from
+    where it is at."""
     if isinstance(part, bytes):
         return len(part)
     at = part.tell()
@@ -457,9 +462,9 @@ def ask(printer: Printer, body, timeout: float, wait: float | None = None) -> di
     # Imported here: the drivers import this module
     from .drivers import reach
     if printer.tls:
-        connection = http.client.HTTPSConnection(printer.host, printer.port, timeout=timeout, context=_tls())
+        connection = http.client.HTTPSConnection(printer.host, printer.port, timeout=timeout, context=_tls(), blocksize=BLOCK)
     else:
-        connection = http.client.HTTPConnection(printer.host, printer.port, timeout=timeout)
+        connection = http.client.HTTPConnection(printer.host, printer.port, timeout=timeout, blocksize=BLOCK)
     # To the host of an added printer only where ADD_PRINTERS allows
     connection._create_connection = reach.create_connection
     try:
@@ -479,15 +484,15 @@ def ask(printer: Printer, body, timeout: float, wait: float | None = None) -> di
         connection.putrequest('POST', printer.path)
         connection.putheader('Content-Type', 'application/ipp')
         parts = body if isinstance(body, list) else [body]
-        connection.putheader('Content-Length', str(sum(map(_length, parts))))
+        connection.putheader('Content-Length', str(sum(map(length, parts))))
         connection.endheaders()
         # A printer may print what it read of a job it took no more of
         sent = True
         for part in parts:
             connection.send(part)
         response = connection.getresponse()
-        length = response.getheader('Content-Length') or ''
-        if length.strip().isdigit() and int(length) > MAX_ANSWER:
+        told = response.getheader('Content-Length') or ''
+        if told.strip().isdigit() and int(told) > MAX_ANSWER:
             raise IPPError('The answer is too long')
         data = b''
         while chunk := response.read1(65536):
