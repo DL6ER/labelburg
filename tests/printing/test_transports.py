@@ -1178,6 +1178,18 @@ def test_printer_forgotten_while_it_was_asked_stays_forgotten(monkeypatch):
     assert devices.unanswered_before(DEVICE) is None
 
 
+def test_printer_on_usb_whose_settings_save_energy_is_asked_every_time(monkeypatch):
+    # e.g. a B1 whose settings are those of it on Bluetooth, see printer_settings
+    device = 'usb://0x3513:0x0002/A1B2C3'
+    monkeypatch.setattr(devices, 'saving_energy', frozenset([devices.lock_key(device)]))
+
+    def query():
+        raise OSError(errno.EIO, 'Input/output error')
+    with pytest.raises(OSError):
+        Driver().noted_status(device, query)
+    assert devices.unanswered_before(device) is None
+
+
 def test_a_look_of_no_known_kind_is_refused():
     with pytest.raises(ValueError):
         devices.look_again('Load')

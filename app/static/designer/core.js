@@ -852,16 +852,18 @@ function keepShown(printers, asked) {
 }
 
 // Milliseconds after which an answer of the printers counts as lost: over twice
-// the 12 s the server takes at most (a look 1 s, the network 1 s, 4 s each for the
-// configured and the added printers, a slow USB search), for a busy host
+// the 10 s the server waits at most (a look 1 s, the network 1 s, 4 s each for
+// the configured and the added printers), for a busy host
 const STATUS_WAIT = 30000;
+function askPrinters(query) {
+    return fetch(API + '/printer_status' + query, { signal: AbortSignal.timeout ? AbortSignal.timeout(STATUS_WAIT) : undefined });
+}
 
 // look: also look for printers that did not answer before
 export async function refreshPrinters(look = false) {
     try {
         const asked = { ...settingsSaves };
-        const r = await fetch(API + '/printer_status' + (look ? `?look=${look === true ? '1' : look}` : ''),
-            { signal: AbortSignal.timeout ? AbortSignal.timeout(STATUS_WAIT) : undefined });
+        const r = await askPrinters(look ? `?look=${look === true ? '1' : look}` : '');
         const data = await r.json();
         const printers = printersIn(data);
         for (const p of printers) keepTape(p, S.printers.find(o => o.path === p.path && o.name === p.name));
@@ -902,7 +904,7 @@ export async function followPrinter() {
     following = true;
     try {
         const asked = { ...settingsSaves };
-        const r = await fetch(API + '/printer_status?printer=' + encodeURIComponent(p.path));
+        const r = await askPrinters('?printer=' + encodeURIComponent(p.path));
         const fresh = r.ok && ((await r.json()).printers || [])[0];
         // Chosen anew or asked for all meanwhile, that answer stays
         if (!fresh || S.printer !== p) return false;

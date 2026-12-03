@@ -265,9 +265,9 @@ def note_answer(device_specifier: str, error: Exception | None = None, followed:
         # Looked for or forgotten since it was asked, it is asked anew
         if error is not None and started is not None and started < max(retried, _forgotten.get(key, 0.0)):
             return
-        # One that saves energy is asked again on a look and a print anyway
+        # One on Bluetooth that saves energy is asked again on a look and a print anyway
         if code in NOT_FOUND or isinstance(error, NotPaired) or (followed and code in DROPPED) \
-                or error is not None and key in saving_energy:
+                or error is not None and key in saving_energy and key.startswith('bt://'):
             asked = time.monotonic()
             if code in DROPPED and key not in _unanswered:
                 asked -= ASK_AGAIN
