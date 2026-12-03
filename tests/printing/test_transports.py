@@ -795,7 +795,7 @@ def test_brother_printer_on_bluetooth_that_is_off_is_not_paged_again(tmp_path, o
 def test_brother_printer_on_bluetooth_is_asked_again_once_it_printed(tmp_path, off, brother_bluetooth, monkeypatch):
     client = make_client(tmp_path, model='QL-820NWB', printer=DEVICE)
     client.get(STATUS)
-    monkeypatch.setattr(brother_usb, 'send_job', lambda data, device, lengths: {'did_print': True, 'ready_for_next_job': True})
+    monkeypatch.setattr(brother_usb, 'send_job', lambda data, device, lengths, confirmed=True: {'did_print': True, 'ready_for_next_job': True})
     response = client.post('/labeldesigner/api/print', data=dict(EXAMPLE_FORMDATA, label_size='62'))
     assert outcome(client, response) == ('printed', '')
     client.get(STATUS)
@@ -880,7 +880,7 @@ def test_brother_printer_on_bluetooth_that_saves_energy_is_asked_only_when_looki
     assert closed(brother_links, 1) and len(brother_links.addresses) == 1
     client.get(STATUS + '?look=1')
     assert closed(brother_links, 2) and len(brother_links.addresses) == 2
-    monkeypatch.setattr(brother_usb, 'send_job', lambda data, device, lengths: {'did_print': True, 'ready_for_next_job': True})
+    monkeypatch.setattr(brother_usb, 'send_job', lambda data, device, lengths, confirmed=True: {'did_print': True, 'ready_for_next_job': True})
     response = client.post('/labeldesigner/api/print', data=dict(EXAMPLE_FORMDATA, label_size='62'))
     assert outcome(client, response) == ('printed', '')
     assert client.get(STATUS).get_json()['printers'][0]['errors'] == []
@@ -1709,8 +1709,8 @@ def test_classic_bluetooth_is_not_searched_while_no_driver_names_printers_there(
     assert search(look=True) is False and kinds == [False, False]
 
 
-def test_classic_bluetooth_is_searched_only_when_looking_for_printers(searches, monkeypatch):
-    monkeypatch.setattr(drivers.NIIMBOT, 'bluetooth_kind', 'classic')
+def test_classic_bluetooth_is_searched_only_when_looking_for_printers(searches):
+    # Brother names its P-touch printers on Bluetooth there
     search, kinds = searches
     # Not at the first detection, which runs without being asked for
     assert search() is False

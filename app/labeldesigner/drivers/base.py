@@ -169,9 +169,10 @@ class Driver:
         longest print. None where labels are as long as their content."""
         return None
 
-    def length_problem(self, model: str, dots: int, high_res: bool) -> str:
+    def length_problem(self, model: str, dots: int, high_res: bool, device: str = '') -> str:
         """Why the model refuses a label of dots along the tape, made at 600
-        dpi with high_res, as too long, or an empty string."""
+        dpi with high_res, as too long, or an empty string. device: the
+        printer, whose media may allow less."""
         return ''
 
     def label_for(self, label_size: str, model: str) -> str:
@@ -183,7 +184,8 @@ class Driver:
         """What the label designer offers for the model: the qualities it
         shows (fast, quality, high for 600 dpi), whether the model prints at
         600 dpi, whether it has a cutter, else whether its labels are cut
-        off by hand with a lever, half cuts between labels and chain prints,
+        off by hand with a lever, whether it cuts after each label whatever it
+        is told (cuts_each), half cuts between labels and chain prints,
         whether it feeds tape before the first label, its colors, why it does
         not leave labels uncut, if it does not, whether labels leave it top
         first, the label designer then shows the printer below them, the
@@ -195,7 +197,7 @@ class Driver:
         the model it is shown as, see shown_as, empty for none, and, of one
         without a cutter here, whether it cuts as it is set up itself."""
         return {'qualities': ['fast', 'quality'], 'high_res': False, 'cutter': True, 'manual_cutter': False,
-                'half_cut': False, 'chain': False, 'feed_waste': False, 'colors': self.colors(model),
+                'cuts_each': False, 'half_cut': False, 'chain': False, 'feed_waste': False, 'colors': self.colors(model),
                 'never_cut': '', 'leaves_turned': False, 'lead_mm': 0, 'vendor': self.vendor, 'calibration': False,
                 'sensing': False, 'two_rolls': False, 'shown_as': self.shown_as.get(model, ''), 'cut_on_printer': False}
 

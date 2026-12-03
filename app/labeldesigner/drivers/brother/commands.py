@@ -8,7 +8,7 @@ import struct
 import packbits
 from PIL import Image
 
-from .models import MODELS
+from .models import HALF_CUTTERS, MODELS
 
 
 class RasterError(Exception):
@@ -34,9 +34,10 @@ class Raster:
         return self.spec.number_bytes_per_row * 8
 
     def add_switch_mode(self):
-        """Raster mode, on printers that have other modes (ESC i a)."""
+        """Raster mode, on printers that have other modes (ESC i a, on the
+        PT-D410 ESC i R)."""
         if self.spec.mode_setting:
-            self.data += b'\x1b\x69\x61\x01'
+            self.data += self.spec.mode_command
 
     def add_invalidate(self):
         """Clear the command buffer."""
@@ -45,6 +46,12 @@ class Raster:
     def add_initialize(self):
         self.page_number = 0
         self.data += b'\x1b\x40'
+
+    def add_status_notification(self):
+        """Status messages while printing (ESC i ! 00), on printers that keep
+        them off once told so, e.g. by Brother's driver."""
+        if self.spec.status_notification:
+            self.data += b'\x1b\x69\x21\x00'
 
     def add_status_information(self):
         """Status information request (ESC i S)."""
@@ -64,20 +71,22 @@ class Raster:
 
     def add_cut_every(self, labels: int):
         """Cut after this many labels (ESC i A)."""
-        if self.spec.cutting:
+        if self.spec.cutting and self.spec.cut_every:
             self.data += b'\x1b\x69\x41' + bytes([labels & 0xFF])
 
     def add_expanded_mode(self, cut_at_end: bool, dpi_600: bool, two_color: bool, half_cut: bool, chain: bool):
         """ESC i K: on P-touch printers half cuts between labels and chain
-        printing, on QL printers the cut after the last label, 600 dpi and
-        printing in red."""
+        printing, on QL printers the cut after the last label and printing in
+        red, on both 600 dpi (high resolution)."""
         if not self.spec.expanded_mode:
             return
         if self.ptouch:
-            flags = half_cut << 2 | (not chain) << 3 | dpi_600 << 5
+            # A printer without a half cutter is not told to half cut
+            flags = (half_cut and self.model in HALF_CUTTERS) << 2 | (not chain) << 3
         else:
-            flags = cut_at_end << 3 | dpi_600 << 6 | two_color
-        self.data += b'\x1b\x69\x4b' + bytes([flags])
+            flags = cut_at_end << 3 | two_color
+        # Bit 6 in the references of the QL-800 and of the P-touch printers
+        self.data += b'\x1b\x69\x4b' + bytes([flags | dpi_600 << 6])
 
     def add_margins(self, dots: int):
         """Feed before and after the label (ESC i d)."""
@@ -114,6 +123,20 @@ class Raster:
                     data += bytes([len(row)])
                 data += row
         self.data += data
+
+    def add_alone(self, image: Image.Image, width: int, margin: int):
+        """A page of the PT-D460BT family, as ptouch-print sends each copy
+        (src/libptouch.c and src/ptouch-print.c, print_img()): raster mode,
+        print information without valid flags and as the last page (n9 = 2),
+        margins, no compression, the lines and print with feeding."""
+        self.add_switch_mode()
+        self.data += b'\x1b\x69\x7a' + bytes([0, 0, width & 0xFF, 0]) + struct.pack('<L', image.size[1]) + b'\x02\x00'
+        # Followed by M directly, ptouch-print finds the print corrupted otherwise
+        self.add_margins(margin)
+        self.compression = False
+        self.data += b'\x4d\x00'
+        self.add_raster_data(image)
+        self.add_print()
 
     def add_print(self, last_page: bool = True):
         self.data += b'\x1a' if last_page else b'\x0c'

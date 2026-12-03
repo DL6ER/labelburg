@@ -436,7 +436,7 @@ def test_printer_answering_only_after_esc_at_polled_for_a_minute(monkeypatch):
 
 
 @pytest.mark.parametrize('code, model', [(0x66, 'PT-E550W'), (0x67, 'PT-P700'), (0x68, 'PT-P750W'), (0x6F, 'PT-P900W'),
-                                         (0x70, 'PT-P950NW'), (0x69, 'Unknown')])
+                                         (0x70, 'PT-P950NW'), (0x71, 'PT-P900'), (0x69, 'Unknown')])
 def test_ptouch_models_are_told_apart(code, model):
     # brother_ql gave the PT-E550W the code of the PT-P750W, a PT-E550W was
     # an unknown printer and a PT-P750W was taken for a PT-E550W. The
@@ -446,6 +446,18 @@ def test_ptouch_models_are_told_apart(code, model):
     packet[3], packet[4] = 0x30, code
     packet[10], packet[11], packet[24], packet[25] = 12, 0x01, 0x01, 0x08  # 12 mm laminated, white, black text
     assert get_status(FakeSlowPrinter(empty_reads=0, response=bytes(packet)))['model'] == model
+
+
+@pytest.mark.parametrize('media_type, name, category', [
+    (0x04, 'Fabric tape', 'TZe'), (0x13, 'FLe tape', 'FLe'), (0x14, 'Flexible ID tape', 'TZe'), (0x15, 'Satin tape', 'TZe')])
+def test_tapes_of_the_pt_p900_series_are_read(media_type, name, category):
+    # Media types of Brother's raster command reference of the PT-P900
+    # series, p. 27, a PT-P910BT with 12 mm tape
+    from app.labeldesigner.drivers.brother.status import parse_status
+    packet = bytearray(make_status_packet(width=12))
+    packet[3], packet[4], packet[11], packet[24], packet[25] = 0x30, 0x78, media_type, 0x01, 0x08
+    state = parse_status(bytes(packet))
+    assert (state['model'], state['media_type'], state['media_category'], state['media_width']) == ('PT-P910BT', name, category, 12)
 
 
 # Read from a QL-800 by the author of the fork mfwarren/brother_ql_web, who
