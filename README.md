@@ -6,6 +6,7 @@ Design and print labels 100% offline. You design them in your browser, on a comp
 
 **Try it without a printer:** choose any printer below for the demo printer in the Settings and see how your labels come out before you buy one.
 
+<!-- not on the website -->
 Free and open source, forever: no cloud, no account, no subscription, no paid version and no app of the printer's maker. Your labels stay on your computer, also through updates.
 
 ## Get started

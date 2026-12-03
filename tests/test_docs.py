@@ -2,6 +2,7 @@
 import datetime
 import fnmatch
 import glob
+import importlib.util
 import os
 import re
 
@@ -78,3 +79,19 @@ def test_the_website_is_built_for_a_pull_request_that_changes_a_file_the_readme_
     with open(os.path.join(ROOT, '.github', 'workflows', 'pages.yml'), encoding='utf-8') as fh:
         paths = [path.strip() for path in re.search(r'pull_request:\s*paths: \[([^\]]*)\]', fh.read()).group(1).split(',')]
     assert [target for target in sorted(targets) if not any(fnmatch.fnmatch(target, path) for path in paths)] == []
+
+
+def test_the_website_shows_its_cards_instead_of_the_readme_line_that_says_the_same():
+    spec = importlib.util.spec_from_file_location('website_build', os.path.join(ROOT, 'website', 'build.py'))
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    with open(os.path.join(ROOT, 'README.md'), encoding='utf-8') as fh:
+        readme = fh.read()
+    with open(os.path.join(ROOT, 'website', 'template.html'), encoding='utf-8') as fh:
+        template = fh.read()
+    free = 'Free and open source, forever'
+    assert f'{build.NOT_ON_SITE}\n{free}' in readme
+    site = build.for_site(readme)
+    assert free not in site and build.NOT_ON_SITE not in site
+    assert 'Try it without a printer' in site and '\n## Get started' in site
+    assert 'class="points"' in template and '100% free' in template

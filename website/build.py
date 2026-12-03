@@ -10,7 +10,6 @@ import shutil
 import sys
 from pathlib import Path
 
-import markdown
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / 'website'
@@ -45,8 +44,18 @@ def _rewrite(page: str, out: Path) -> str:
     return re.sub(r'\b(href|src)="([^"]*)"', attr, page)
 
 
+# A paragraph of the README after this line is not shown on the website
+NOT_ON_SITE = '<!-- not on the website -->'
+
+
+def for_site(readme: str) -> str:
+    """The README without the paragraphs marked as not on the website."""
+    return re.sub(rf'^{re.escape(NOT_ON_SITE)}\n.*?(?:\n\n|\Z)', '', readme, flags=re.S | re.M)
+
+
 def build(out: Path):
-    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+    import markdown
+    readme = for_site((ROOT / 'README.md').read_text(encoding='utf-8'))
     head, _, body = readme.partition('\n## ')
     # The title and the badges are in the template, the rest of the head
     # (what it is and the screenshot) leads the page
