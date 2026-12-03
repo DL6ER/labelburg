@@ -9,7 +9,7 @@ import re
 
 from PIL import Image
 
-from .. import bitmap, devices, progress, transports
+from .. import bitmap, devices, progress
 from ..base import Driver, network_status, shown
 from ..labels import FormFactor, Label
 from . import protocol
@@ -89,13 +89,11 @@ class Puqu(Driver):
         return self.status(device, model, fresh=True)
 
     def status(self, device, model, unconfirmed=False, fresh=False):
-        return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh), fresh)
+        return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh, protocol.over_le(device)), fresh)
 
     def _status(self, device, model):
         state = network_status(device, model)
         state.update({'media_type': 'Die-cut labels', 'phase_type': 'Waiting to receive'})
-        if protocol.over_le(device):
-            transports.after_classic_search()
         with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:
             if not acquired:
                 return devices.busy_state(device, state)

@@ -213,32 +213,27 @@ def test_b1_is_reached_through_the_adapter_that_heard_it(b1, le, monkeypatch, he
     assert le.bound == (adapter, 0, 4, socket.BDADDR_LE_PUBLIC)
 
 
-@pytest.mark.parametrize('adapters, searched', [(['hci0', 'hci0:2048'], 0), (['hci0', 'hci1'], 1)])
-def test_b1_no_search_heard_is_searched_for_where_there_is_more_than_one_adapter(b1, le, monkeypatch, tmp_path, adapters, searched):
-    # The kernel takes any adapter, e.g. one on USB/IP out of the B1's reach;
-    # hci0:2048 is a connection on hci0
-    for name in adapters:
-        (tmp_path / 'adapters' / name).mkdir(parents=True)
-    monkeypatch.setattr(bluetooth, 'ADAPTERS', str(tmp_path / 'adapters'))
+@pytest.mark.parametrize('adapters', [1, 2])
+def test_b1_no_search_heard_is_searched_for_where_there_is_more_than_one_adapter(b1, le, monkeypatch, adapters):
+    # Linux takes any adapter, e.g. one on USB/IP out of the B1's reach
+    monkeypatch.setattr(bluetooth, '_adapters', lambda: adapters)
     searches = []
 
-    def discover(timeout, classic=False):
+    def searched(timeout, classic):
         searches.append(classic)
         bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
-        return []
-    monkeypatch.setattr(bluetooth, 'discover', discover)
+        return [], True
+    monkeypatch.setattr(bluetooth, '_discover', searched)
     b1.get(STATUS)
-    adapter = '00:00:5E:00:53:F1' if searched else socket.BDADDR_ANY
-    assert (searches, le.bound) == ([False] * searched, (adapter, 0, 4, socket.BDADDR_LE_PUBLIC))
+    adapter = '00:00:5E:00:53:F1' if adapters > 1 else socket.BDADDR_ANY
+    assert (searches, le.bound) == ([False] * (adapters - 1), (adapter, 0, 4, socket.BDADDR_LE_PUBLIC))
 
 
-def test_b1_no_search_heard_is_searched_for_once_until_the_label_designer_looks_again(le, monkeypatch, tmp_path):
+def test_b1_no_search_heard_is_searched_for_once_until_the_label_designer_looks_again(le, monkeypatch):
     # e.g. one that is off, asked again every 10 s while it is followed
-    for name in ('hci0', 'hci1'):
-        (tmp_path / 'adapters' / name).mkdir(parents=True)
-    monkeypatch.setattr(bluetooth, 'ADAPTERS', str(tmp_path / 'adapters'))
+    monkeypatch.setattr(bluetooth, '_adapters', lambda: 2)
     searches = []
-    monkeypatch.setattr(bluetooth, 'discover', lambda timeout, classic=False: searches.append(timeout) or [])
+    monkeypatch.setattr(bluetooth, '_discover', lambda timeout, classic: (searches.append(timeout), ([], True))[1])
     le.fail = errno.EHOSTDOWN
     for looks in (False, False, True):
         if looks:
@@ -246,6 +241,71 @@ def test_b1_no_search_heard_is_searched_for_once_until_the_label_designer_looks_
         with pytest.raises(OSError):
             transports.kept_le(DEVICE, NIIMBOT, error=protocol.NiimbotError, no_answer=protocol.NoAnswer)
     assert (le.tries, len(searches)) == (3, 2)
+
+
+def kept_b1():
+    transports.release(DEVICE, transports.kept_le(DEVICE, NIIMBOT, error=protocol.NiimbotError, no_answer=protocol.NoAnswer))
+
+
+def test_b1_is_connected_once_a_search_of_classic_bluetooth_ended_that_began_as_it_was_searched_for(le, monkeypatch):
+    # e.g. the label designer's, which waited for that search
+    monkeypatch.setattr(bluetooth, '_adapters', lambda: 2)
+
+    def searched(timeout, classic):
+        bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
+        devices.classic_search.set()
+        return [], True
+    monkeypatch.setattr(bluetooth, '_discover', searched)
+    kept = threading.Thread(target=kept_b1, daemon=True)
+    try:
+        kept.start()
+        time.sleep(0.5)
+        assert le.tries == 0
+    finally:
+        devices.classic_search.clear()
+    kept.join(5)
+    assert le.tries == 1
+
+
+def test_b1_waits_for_a_search_of_classic_bluetooth_from_its_beginning(le, monkeypatch):
+    # e.g. one that waited for a search for a printer on Bluetooth LE first
+    monkeypatch.setattr(bluetooth, 'CLASSIC_SEARCH', 0.4)
+    monkeypatch.setattr(bluetooth, 'NAME_WAIT', 0.4)
+    monkeypatch.setattr(transports, 'SEARCH_ENDS', 0.2)
+    devices.classic_search.set()
+    kept = threading.Thread(target=kept_b1, daemon=True)
+    try:
+        kept.start()
+        time.sleep(0.8)
+        monkeypatch.setattr(bluetooth, 'classic_began', time.monotonic())
+        time.sleep(0.6)
+        assert le.tries == 0
+    finally:
+        devices.classic_search.clear()
+    kept.join(5)
+    assert le.tries == 1
+
+
+def test_b1_is_printed_on_while_its_status_query_searches_for_it(b1, le, monkeypatch):
+    # The query searches before it locks the printer, the print does not
+    # wait for the lock longer than DEVICE_LOCK_TIMEOUT
+    monkeypatch.setattr(devices, 'DEVICE_LOCK_TIMEOUT', 0.5)
+    monkeypatch.setattr(devices, 'STATUS_LOCK_TIMEOUT', 0.2)
+    monkeypatch.setattr(bluetooth, '_adapters', lambda: 2)
+
+    def searched(timeout, classic):
+        time.sleep(1.0)
+        bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
+        return [], True
+    monkeypatch.setattr(bluetooth, '_discover', searched)
+    printing, response = b1.application.test_client(), []
+    asked = threading.Thread(target=lambda: b1.get(STATUS), daemon=True)
+    asked.start()
+    time.sleep(0.2)
+    response.append(printing.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT}))
+    asked.join(10)
+    assert outcome(b1, response[0]) == ('printed', '')
 
 
 @pytest.mark.parametrize('failures, answered', [([errno.ENOSYS], True), ([errno.ENOSYS] * 2, False)])
@@ -301,8 +361,7 @@ def test_b1_waits_for_a_search_of_classic_bluetooth_that_resolves_names(le, monk
     monkeypatch.setattr(bluetooth, 'NAME_WAIT', 0.6)
     monkeypatch.setattr(transports, 'SEARCH_ENDS', 0.2)
     devices.classic_search.set()
-    kept = threading.Thread(target=lambda: transports.release(DEVICE, transports.kept_le(
-        DEVICE, NIIMBOT, error=protocol.NiimbotError, no_answer=protocol.NoAnswer)), daemon=True)
+    kept = threading.Thread(target=kept_b1, daemon=True)
     try:
         kept.start()
         time.sleep(0.8)

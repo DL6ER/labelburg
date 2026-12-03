@@ -156,14 +156,22 @@ def rfcomm(device: str, channel: int) -> socket.socket:
         _pause(ALREADY_WAIT)
 
 
+def ready_le(device: str):
+    """Ready to connect to a printer on Bluetooth LE: its adapter searched
+    for and no search of classic Bluetooth running. A status query gets so
+    before it locks the printer, which a job waits for meanwhile."""
+    bluetooth.adapter_reaching(bt_address(device, 0)[0], devices.looked)
+    after_classic_search()
+
+
 def after_classic_search():
-    """Wait while classic Bluetooth is searched, giving way as connect() does:
-    Linux holds a connection on Bluetooth LE until the search ends and may
-    fail it then. At most as long as the longest search, which resolves
-    names after CLASSIC_SEARCH, see bluetooth.discover(). A status query
-    waits before it locks the printer, so that a job does not wait for it."""
-    deadline = time.monotonic() + bluetooth.CLASSIC_SEARCH + bluetooth.NAME_WAIT + SEARCH_ENDS
-    while devices.classic_search.is_set() and time.monotonic() < deadline:
+    """Wait while classic Bluetooth is searched, which a connection on Bluetooth
+    LE set up meanwhile may fail as it ends, at most the longest search."""
+    waits = time.monotonic()
+    while devices.classic_search.is_set():
+        began = bluetooth.classic_began or waits
+        if time.monotonic() >= began + bluetooth.CLASSIC_SEARCH + bluetooth.NAME_WAIT + SEARCH_ENDS:
+            return
         _pause(GIVE_WAY_WITHIN)
 
 
@@ -410,14 +418,13 @@ class LeLink:
 
     def _connected(self) -> socket.socket:
         """A connection to the printer, set up once more where the adapter
-        could not, e.g. as a search on it ended: Linux tells ENOSYS. Not while
-        classic Bluetooth is searched, see after_classic_search()."""
-        after_classic_search()
+        could not, e.g. as a search on it ended: Linux tells ENOSYS."""
         for again in (False, True):
             s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
             s.settimeout(CONNECT_WAIT)
             try:
                 s.bind((bluetooth.adapter_reaching(self.mac, devices.looked), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                after_classic_search()
                 connect(s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
                 return s
             except TimeoutError as e:

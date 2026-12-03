@@ -12,7 +12,7 @@ from dataclasses import replace
 
 from PIL import Image
 
-from .. import backends, bitmap, devices, progress, transports
+from .. import backends, bitmap, devices, progress
 from ..base import Driver, network_status
 from ..labels import FormFactor, Label
 from . import calibration, models, protocol
@@ -392,14 +392,13 @@ class Niimbot(Driver):
         # only the label designer that follows it asks it, see
         # bluetooth_status(). On USB it is asked every time, it tells another
         # roll or a lost connection so.
-        return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh), fresh)
+        le = device.startswith('bt://') and _over_le(model)
+        return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh, le), fresh)
 
     def _status(self, device, model):
         known = _told_models.get(devices.lock_key(device))
         if devices.lock_key(device) in _to_ask and known and known[0] and known[0] not in models.PRINTED:
             return self._refused(device, model, known[0])
-        if device.startswith('bt://') and _over_le(model):
-            transports.after_classic_search()
         with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:
             if not acquired:
                 return devices.busy_state(device, network_status(device, model))

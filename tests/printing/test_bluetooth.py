@@ -1,14 +1,17 @@
 """Printers found on Bluetooth LE through the kernel's management interface,
 against a fake management socket, and the automatic detection listing them."""
 import errno
+import logging
 import socket
 import struct
 import threading
 import time
+import types
 
 import pytest
 
 from app.labeldesigner import bluetooth, printer
+from app.labeldesigner.bluetooth import _adapters as adapters_on
 from app.labeldesigner.drivers import devices, niimbot
 from tests.helpers import make_client
 
@@ -42,12 +45,13 @@ def found(address, kind=1, name='', services=(), raw=b'', index=0, rssi=-60):
 class Management:
     """The kernel's management channel as a socket: the controllers given,
     their settings, a search on each that finds the devices given and then
-    stops. start_status for all controllers or by index."""
+    stops, or that goes on until stopped where endless. start_status for
+    all controllers or by index."""
 
-    def __init__(self, devices_found=(), start_status=0, controllers=(0,), settings=None):
+    def __init__(self, devices_found=(), start_status=0, controllers=(0,), settings=None, endless=False):
         self.sent, self.incoming = [], []
         self.devices_found, self.start_status, self.controllers = list(devices_found), start_status, controllers
-        self.settings = settings or {}
+        self.settings, self.endless = settings or {}, endless
 
     def __call__(self, family, kind, proto):
         assert (family, kind, proto) == (socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
@@ -83,6 +87,11 @@ class Management:
             self.incoming.append(event(0x0013, index, bytes([data[6], 1])))
             self.incoming.append(event(0x0001, index, struct.pack('<HB', op, 0) + data[6:7]))
             self.incoming.extend(found_ for found_ in self.devices_found if struct.unpack_from('<H', found_, 2)[0] == index)
+            if not self.endless:
+                self.incoming.append(event(0x0013, index, bytes([data[6], 0])))
+        elif op == 0x0024 and self.endless:
+            # Stopped a moment later
+            self.incoming.append(event(0x0001, index, struct.pack('<HB', op, 0) + data[6:7]))
             self.incoming.append(event(0x0013, index, bytes([data[6], 0])))
         return len(data)
 
@@ -269,19 +278,18 @@ def test_no_bluetooth_search_without_automatic_detection(detecting):
 
 
 @pytest.fixture
-def two_adapters(monkeypatch, tmp_path):
+def two_adapters(monkeypatch):
     """Two adapters, a search that takes a while and hears the B1 on the
-    first, the timeouts it was given."""
-    for name in ('hci0', 'hci1'):
-        (tmp_path / name).mkdir()
-    monkeypatch.setattr(bluetooth, 'ADAPTERS', str(tmp_path))
-    searches = []
+    first, the timeouts it was given. Its event is set as it begins."""
+    monkeypatch.setattr(bluetooth, '_adapters', lambda: 2)
+    searches = types.SimpleNamespace(timeouts=[], began=threading.Event())
 
     def searching(timeout, classic):
-        searches.append(timeout)
+        searches.timeouts.append(timeout)
+        searches.began.set()
         time.sleep(0.3)
         bluetooth.heard_by[B1] = adapter(0)
-        return []
+        return [], True
     monkeypatch.setattr(bluetooth, '_discover', searching)
     return searches
 
@@ -294,14 +302,47 @@ def test_printers_no_search_heard_connected_at_once_share_one_search(two_adapter
         thread.start()
     for thread in connecting:
         thread.join(5)
-    assert (two_adapters, reached) == ([bluetooth.FIND_WAIT], [adapter(0)] * 2)
+    assert (two_adapters.timeouts, reached) == ([bluetooth.FIND_WAIT], [adapter(0)] * 2)
 
 
 def test_printer_no_search_heard_is_reached_after_the_search_that_runs(two_adapters):
     # e.g. the label designer looks for printers meanwhile
     looking = threading.Thread(target=lambda: bluetooth.discover(5, classic=True))
     looking.start()
-    time.sleep(0.05)
+    assert two_adapters.began.wait(5)
     assert bluetooth.adapter_reaching(B1) == adapter(0)
     looking.join(5)
-    assert two_adapters == [5]
+    assert two_adapters.timeouts == [5]
+
+
+def test_a_search_ends_once_the_adapters_stopped_searching(management):
+    # Linux fails a connection on Bluetooth LE set up before
+    fake = management([found(B1, index=0)], endless=True)
+    assert [device['address'] for device in bluetooth.discover(0.2)] == [B1]
+    assert fake.incoming == []
+
+
+def test_a_printer_is_searched_for_again_where_the_adapters_refused_the_search(management, monkeypatch):
+    # e.g. as another program searches, next to Home Assistant
+    monkeypatch.setattr(bluetooth, '_adapters', adapters_on)
+    fake = management(controllers=(1, 0), start_status=0x0a)
+    for _ in range(2):
+        assert bluetooth.adapter_reaching(B1) == socket.BDADDR_ANY
+    assert len([op for op, _, _ in fake.sent if op == 0x0023]) == 4
+
+
+@pytest.mark.parametrize('settings, on', [({}, 3), ({1: 1 << 9, 2: 1 << 0}, 1)])
+def test_only_adapters_on_with_bluetooth_le_are_counted(management, settings, on):
+    # The others are not searched either
+    management(controllers=(2, 1, 0), settings=settings)
+    assert adapters_on() == on
+
+
+def test_adapters_that_cannot_be_read_are_none_and_told(monkeypatch, caplog):
+    # e.g. without the right to control them, outside a privileged container
+    def refused(*args):
+        raise PermissionError(errno.EPERM, 'Operation not permitted')
+    monkeypatch.setattr(bluetooth.socket, 'socket', refused)
+    with caplog.at_level(logging.INFO, logger=bluetooth.__name__):
+        assert adapters_on() == 0
+    assert 'The Bluetooth adapters cannot be read: [Errno 1] Operation not permitted' in caplog.text
