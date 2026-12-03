@@ -366,6 +366,15 @@ def test_network_printer_of_another_kind_gets_nothing(fake_printer, connections)
     assert connections and set(connections) == {network.IPP_PORT}
 
 
+def test_computer_with_queues_of_cups_is_told_how_to_give_one(fake_printer, connections):  # noqa: F811
+    # CUPS answers that it has no printer at /ipp/print
+    fake_printer['body'] = response(status=ipp.NOT_FOUND)
+    with pytest.raises(ValueError) as refused:
+        adding.identify('127.0.0.1', 'local')
+    assert str(refused.value) == adding.QUEUES
+    assert 9100 not in connections
+
+
 @pytest.mark.parametrize('on_ipp', [False, True])
 def test_office_printer_is_an_office_printer(fake_printer, connections, on_ipp):  # noqa: F811
     # Paper and no labels, by its host or on IPP

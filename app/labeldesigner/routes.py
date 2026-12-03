@@ -1026,21 +1026,17 @@ def _queued(printer: PrinterQueue, *, run, title: str, source: str, labels: int,
               **({'sheet': dict(run.sheet)} if getattr(run, 'sheet', None) else {})}
     on_disk = print_store.queued(record, images, preview, staged)
     try:
-        job = print_queue.add(printer.device_specifier, _as_in_this_request(run), title=title, labels=labels, source=source,
-                              preview=preview, size=print_queue.image_bytes(printer.images()),
-                              explain=_as_in_this_request(lambda e: refusals.message(e, refusals.PRINT_FAILED)),
-                              job_id=record['id'], **_store_hooks(record, images, preview, on_disk))
+        with _adding_sheet(record['id'], getattr(run, 'sheet', None)):
+            job = print_queue.add(printer.device_specifier, _as_in_this_request(run), title=title, labels=labels, source=source,
+                                  preview=preview, size=print_queue.image_bytes(printer.images()),
+                                  explain=_as_in_this_request(lambda e: refusals.message(e, refusals.PRINT_FAILED)),
+                                  job_id=record['id'], **_store_hooks(record, images, preview, on_disk))
     except BaseException as e:
         # Not queued, it must not print after a restart
         print_store.ended(record, 'removed', '', keep=False)
         if isinstance(e, print_queue.Full):
             return _line_full(printer, str(e))
         raise
-    # Where the jobs on sheets of labels end, see _going_on()
-    for job_id in [job_id for job_id in _SHEET_JOBS if (kept := print_queue.get(job_id)) is None or kept.state not in ('waiting', 'printing')]:
-        del _SHEET_JOBS[job_id]
-    if getattr(run, 'sheet', None):
-        _SHEET_JOBS[job.id] = run.sheet
     result = {'success': True, 'queued': True, 'job': job.id, 'state': job.state, 'start': print_queue.START, 'labels': labels, 'title': title,
               **(extra or {})}
     if image is not None:
@@ -1111,12 +1107,12 @@ def _restore(app, left: list[dict]):
                 print_store.ended(record, 'unknown', print_store.PRINTING_AT_RESTART, keep)
                 continue
             job_id = record['id']
-            if record.get('sheet'):
-                _SHEET_JOBS[job_id] = dict(record['sheet'], ended=False)
-            print_queue.restore(record['printer']['device'], _in_app(app, lambda record=record: _print_restored(record)), job_id=job_id,
-                                title=record.get('title') or 'Label', labels=record.get('labels') or 1, source=record.get('source') or 'api',
-                                preview=print_store.queued_preview(job_id), explain=_in_app(app, lambda e: refusals.message(e, refusals.PRINT_FAILED)),
-                                **_store_hooks(record, (), None, True, app))
+            with _adding_sheet(job_id, dict(record['sheet'], ended=False) if record.get('sheet') else None):
+                print_queue.restore(record['printer']['device'], _in_app(app, lambda record=record: _print_restored(record)), job_id=job_id,
+                                    title=record.get('title') or 'Label', labels=record.get('labels') or 1, source=record.get('source') or 'api',
+                                    preview=print_store.queued_preview(job_id),
+                                    explain=_in_app(app, lambda e: refusals.message(e, refusals.PRINT_FAILED)),
+                                    **_store_hooks(record, (), None, True, app))
         except Exception:
             app.logger.exception('Print job %s was not restored', record.get('id'))
 
@@ -1688,9 +1684,37 @@ def _on_sheet(printer: PrinterQueue, get, settings: dict):
 # label they start at, None for where the job before ends, how many labels
 # they take, and whether they ended
 _SHEET_JOBS: dict[str, dict] = {}
-# Held while where a sheet goes on is kept and a job on a sheet starts or
+# Those of them being added to a queue, which does not know them yet
+_ADDING: set[str] = set()
+# Where the next print on a sheet goes on, by printer and sheet, while it is
+# written to the printer settings: _going_on() tells it meanwhile
+_GOES_ON_AT: dict[tuple[str, str], int] = {}
+# Held while where a sheet goes on is noted and a job on a sheet starts or
 # ends, and while _going_on() reads both, so that no job counts twice
 _GOING_ON = threading.Lock()
+
+
+@contextlib.contextmanager
+def _adding_sheet(job_id: str, sheet: dict | None):
+    """Add the job of job_id to a queue, a job on a sheet known to
+    _going_on() before the queue may start it. Those that ended or left the
+    queue are forgotten."""
+    with _GOING_ON:
+        for gone in [known for known in _SHEET_JOBS if known not in _ADDING
+                     and ((kept := print_queue.get(known)) is None or kept.state not in ('waiting', 'printing'))]:
+            del _SHEET_JOBS[gone]
+        if sheet:
+            _SHEET_JOBS[job_id] = sheet
+            _ADDING.add(job_id)
+    try:
+        yield
+    except BaseException:
+        with _GOING_ON:
+            _SHEET_JOBS.pop(job_id, None)
+        raise
+    finally:
+        with _GOING_ON:
+            _ADDING.discard(job_id)
 
 
 def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None):
@@ -1716,8 +1740,7 @@ def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None)
 
         def sent(taken: int):
             if taken < pages:
-                with _GOING_ON:
-                    _note_continue(device, label.identifier, 1)
+                _note_continue(device, label.identifier, 1)
         printer.sent_pages = sent
         printed = False
         try:
@@ -1725,10 +1748,12 @@ def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None)
             printed = not message
             return message
         finally:
-            with _GOING_ON:
-                if printed:
-                    _note_continue(device, label.identifier, (printer.start - 1 + labels) % per + 1)
-                run.sheet['ended'] = True
+            ended = lambda: run.sheet.update(ended=True)  # noqa: E731
+            if printed:
+                _note_continue(device, label.identifier, (printer.start - 1 + labels) % per + 1, ended)
+            else:
+                with _GOING_ON:
+                    ended()
     run.sheet = sheet if sheet is not None else {'label_size': label.identifier, 'start': None if printer.goes_on else printer.start,
                                                  'labels': labels, 'ended': False}
     return run
@@ -1739,6 +1764,7 @@ def _going_on(device: str) -> dict:
     printer, after the jobs on sheets waiting in its queue and printing."""
     with _GOING_ON:
         kept = printer_settings.of_printer(_kept_settings(), device).get(printer_settings.CONTINUE_AT, {})
+        kept = {**kept, **{size: at for (noted_on, size), at in _GOES_ON_AT.items() if noted_on == device}}
         told = print_queue.line(device)
         jobs = [dict(_SHEET_JOBS[job['id']]) for job in ([told['printing']] if told['printing'] else []) + told['waiting']
                 if job['id'] in _SHEET_JOBS]
@@ -1751,9 +1777,16 @@ def _going_on(device: str) -> dict:
     return {size: label for size, label in at.items() if label > 1}
 
 
-def _note_continue(device: str, label_size: str, at: int):
-    """Keep where the next print on the sheet goes on, see
-    printer_settings.continued(). The job printed whether it is kept or not."""
+def _note_continue(device: str, label_size: str, at: int, then=None):
+    """Note where the next print on the sheet goes on, and then() with it,
+    then keep it, see printer_settings.continued(). _going_on() tells it
+    while it is written, which may wait for other settings being saved. The
+    job printed whether it is kept or not."""
+    key = (device, label_size)
+    with _GOING_ON:
+        _GOES_ON_AT[key] = at
+        if then:
+            then()
     repo = _get_repo_dir()
     try:
         with _saving(repo):
@@ -1761,6 +1794,9 @@ def _note_continue(device: str, label_size: str, at: int):
             _write_atomically(os.path.join(repo, printer_settings.FILE), json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
     except (LabelsBusy, printer_settings.Broken, OSError, ValueError) as e:
         current_app.logger.warning('Cannot keep where the sheet of labels goes on: %s', e)
+    finally:
+        with _GOING_ON:
+            _GOES_ON_AT.pop(key, None)
 
 
 def _code_kinds() -> list:
@@ -1803,7 +1839,9 @@ def preview_from_image():
         model, settings, device = None, {}, None
         # Made as printed: the label size and the quality the request leaves
         # out as set for its printer, the label designer sends both
-        if any(values.get(key) in (None, '') for key in ('label_size', 'high_res')) or values.get('sheet_start') == 'next':
+        # Of a sheet of labels also the lines to cut along set for the printer
+        if (any(values.get(key) in (None, '') for key in ('label_size', 'high_res')) or values.get('sheet_start') == 'next'
+                or sheets.is_paper(label_of(values.get('label_size')))):
             device, model = _resolved_printer(values.get('printer'), values.get('model'))
             settings = _settings_of(device)
             # Without a label size it is made for the loaded tape, as printed
@@ -2061,7 +2099,8 @@ def _described(told: list[dict]):
         printer['can_save_energy'] = drivers.for_model(model).keeps_connection(printer.get('path') or '', model)
         printer['settings'] = printer_settings.of_printer(kept, printer.get('path', ''), model)
         # Where sheets of labels go on once the jobs in the queue printed
-        if printer.get('path') and (going_on := _going_on(printer['path'])):
+        if (printer.get('path') and model in drivers.MODELS and drivers.for_model(model).capabilities(model)['sheets']
+                and (going_on := _going_on(printer['path']))):
             printer['settings'][printer_settings.CONTINUE_AT] = going_on
         else:
             printer['settings'].pop(printer_settings.CONTINUE_AT, None)

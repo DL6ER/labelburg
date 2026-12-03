@@ -179,12 +179,25 @@ def pdf(images: list[Image.Image], dpi: int) -> bytes:
     return buffer.getvalue()
 
 
-def documents(chosen_format: Format, images: list[Image.Image], media_size: tuple[int, int], made_at: int = 0) -> list[bytes]:
+class _Each:
+    """A document of each image, made as it is taken, as the images are."""
+
+    def __init__(self, images, make):
+        self.images, self.make = images, make
+
+    def __len__(self) -> int:
+        return len(self.images)
+
+    def __iter__(self):
+        return (self.make(img) for img in self.images)
+
+
+def documents(chosen_format: Format, images: list[Image.Image], media_size: tuple[int, int], made_at: int = 0) -> list[bytes] | _Each:
     """The documents of the images in the format, see chosen(): one with all
     pages, of PNG one for each image, of PDF one for each image where they
-    are not a list but made one at a time as they are taken. Images made_at
-    another resolution than the raster's are scaled to it dot by dot, each
-    as it is taken."""
+    are not a list but made one at a time as they are taken, then each
+    document as it is taken. Images made_at another resolution than the
+    raster's are scaled to it dot by dot, each as it is taken."""
     kind, dpi, raster_type = chosen_format
     if kind == PWG_RASTER:
         count = len(images)
@@ -192,6 +205,6 @@ def documents(chosen_format: Format, images: list[Image.Image], media_size: tupl
             images = (img.resize((img.width * dpi // made_at, img.height * dpi // made_at), Image.Resampling.NEAREST)
                       for img in images)
         return [pwg_raster(images, dpi, media_size, raster_type, count)]
-    if kind == PDF:
-        return [pdf(images, dpi)] if isinstance(images, list) else [pdf([img], dpi) for img in images]
-    return [png(img, dpi) for img in images]
+    if isinstance(images, list):
+        return [pdf(images, dpi)] if kind == PDF else [png(img, dpi) for img in images]
+    return _Each(images, (lambda img: pdf([img], dpi)) if kind == PDF else (lambda img: png(img, dpi)))

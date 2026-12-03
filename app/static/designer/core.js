@@ -1408,7 +1408,8 @@ export function closeLayer(silent) {
     onLayerClose = null;
     if (cb && !silent) cb();
 }
-export const layerOpen = () => !$('#layer').hidden;
+// Also the dialogs of sheets of labels, see sheet.js
+export const layerOpen = () => !$('#layer').hidden || !!($('#sheetLayer') && !$('#sheetLayer').hidden);
 
 // --- Symbols -----------------------------------------------------------------
 

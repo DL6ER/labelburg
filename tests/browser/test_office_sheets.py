@@ -6,9 +6,10 @@ import json
 import os
 import time
 from urllib.parse import parse_qs
+from urllib.request import urlopen
 
 from app.labeldesigner import printer_settings
-from tests.browser.helpers import clear_printed
+from tests.browser.helpers import clear_printed, png
 from tests.browser.test_editor import type_label, wait_for_preview
 from tests.browser.test_gallery import open_saved, save_new
 from tests.browser.test_settings import designer, open_settings, printers_are  # noqa: F401
@@ -254,6 +255,41 @@ def test_a_label_printed_again_asks_where_to_go_on(designer, server, app):  # no
     with designer.expect_request('**/api/history/*/print') as request:
         designer.click('.sheet-dialog .btn.primary')
     assert sent(request.value)['sheet_start'] == 'next'
+
+
+def test_keys_wait_while_it_asks_where_to_go_on(designer, server, app):  # noqa: F811
+    office(designer, server, app, continue_at=7, label_size='sheet-l7160')
+    asked = prints(designer)
+    designer.keyboard.press('Control+Enter')
+    designer.wait_for_selector('.sheet-dialog[aria-label="Where to continue?"]')
+    designer.click('.sheet-dialog [data-at="3"]')
+    # Neither printed again nor undone behind the question
+    designer.keyboard.press('Control+Enter')
+    designer.keyboard.press('Control+z')
+    assert designer.inner_text('.sheet-dialog .btn.primary') == 'Start at label 3'
+    assert designer.evaluate("() => labelEditor.S.edit.design.text.map(l => l.text).join('|')") == 'Anna'
+    designer.click('.sheet-dialog .btn.primary')
+    printed(designer)
+    assert [ask['sheet_start'] for ask in asked] == ['3']
+
+
+def test_a_picture_printed_again_fills_a_whole_sheet(designer, server, app):  # noqa: F811
+    clear_printed(server)
+    with urlopen(server + '/labeldesigner/api/homebox', png(200, 100)) as r:
+        assert json.load(r)['success']
+    office(designer, server, app, label_size='sheet-l4731rev')
+    designer.click('#templates')
+    designer.click('.tpl-nav [data-cat="printed"]')
+    designer.click('.tpl-grid .thumb >> nth=0')
+    designer.wait_for_selector('#tplCopies')
+    designer.fill('#tplCopies', '188')
+    for _ in range(2):
+        designer.click('.tpl-print [data-cp="1"]')
+        assert designer.input_value('#tplCopies') == '189'
+    designer.route('**/api/history/*/print', lambda route: route.fulfill(json={'success': True}))
+    with designer.expect_request('**/api/history/*/print') as request:
+        designer.click('#tplPrint')
+    assert sent(request.value)['print_count'] == '189'
 
 
 def test_templates_tell_the_sheet_and_open_its_dialog(designer, server, app):  # noqa: F811

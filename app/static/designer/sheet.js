@@ -62,7 +62,13 @@ function close() {
     closing = null;
     if (done) done();
 }
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#sheetLayer') && !$('#sheetLayer').hidden) { e.stopPropagation(); close(); } }, true);
+document.addEventListener('keydown', e => {
+    const box = $('#sheetLayer');
+    if (!box || box.hidden) return;
+    if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
+    // The label behind it stays as it is, the browser undoes no typing in it
+    if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key) && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) e.preventDefault();
+}, true);
 
 let redraw = null;
 // The dialog follows the preview, e.g. whether the sheet is full

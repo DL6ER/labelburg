@@ -13,7 +13,7 @@ import time
 import pytest
 from PIL import Image
 
-from app.labeldesigner import adding, ipp, print_queue, print_store, printer, printer_settings, refusals, routes, sheets
+from app.labeldesigner import adding, ipp, print_queue, print_store, printer, printer_settings, refusals, routes, sheets, tape
 from app.labeldesigner.drivers import ipp as other
 from app.labeldesigner.drivers.brother import network
 from app.labeldesigner.drivers.ipp import calibration, documents
@@ -97,8 +97,8 @@ def inked(page: Image.Image, label: str = 'sheet-l7160') -> list[bool]:
 def test_a4_sheet_is_a_page_of_a4(tmp_path, laser):
     job, [page] = printed(client_of(tmp_path, laser), laser, print_count=2)
     assert header(page) == {'dpi': 300, 'points': (595, 842), 'dots': (2480, 3508), 'pages': 1, 'name': 'iso_a4_210x297mm'}
-    assert job['media-col'] == {'media-size': {'x-dimension': 21000, 'y-dimension': 29700}, 'media-bottom-margin': 0,
-                                'media-left-margin': 0, 'media-right-margin': 0, 'media-top-margin': 0}
+    assert job['media-col'] == {'media-size': {'x-dimension': 21000, 'y-dimension': 29700}, 'media-bottom-margin': 423,
+                                'media-left-margin': 423, 'media-right-margin': 423, 'media-top-margin': 423}
     assert (job['sides'], job['print-scaling'], job['document-format']) == ('one-sided', 'none', 'image/pwg-raster')
     assert 'media' not in job and 'media-type' not in str(job)
     assert inked(image(page)) == [True, True] + [False] * 19
@@ -138,7 +138,9 @@ def test_a_page_is_moved_by_the_offset_of_the_printer(tmp_path, laser):
     assert (moved[0] - first[0], moved[1] - first[1]) == (12, -6)
 
 
-@pytest.mark.parametrize('margins, told', [((0, 423), 0), ((423, 635), 423), ((), None)])
+# Without margins only where the printer takes none: an inkjet prints such a
+# page borderless, enlarged beyond the edges
+@pytest.mark.parametrize('margins, told', [((0, 423), 423), ((0,), 0), ((423, 635), 423), ((), None)])
 def test_margins_as_the_printer_takes_them(tmp_path, monkeypatch, margins, told):
     monkeypatch.setattr(other, 'JOB_POLL', 0.01)
     fake = FakePrinter(office_attributes(margins=margins))
@@ -385,7 +387,7 @@ def test_office_printer_by_its_host_is_an_office_printer(fake_printer):  # noqa:
     fake_printer['body'] = office_attributes()[:-1] + attribute(0x41, 'printer-device-id', b'MFG:HP;MDL:LaserJet;') + b'\x03'
     found = adding.identify('tcp://127.0.0.1', 'local')
     assert (found['model'], found['address']) == (OFFICE, f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print')
-    assert found['state']['paper_margin'] == 0
+    assert found['state']['paper_margin'] == 4.23
 
 
 def test_office_printer_given_on_ipp_is_an_office_printer(fake_printer):  # noqa: F811
@@ -397,6 +399,13 @@ def test_printer_of_labels_stays_another_printer(fake_printer):  # noqa: F811
     # Labels told besides A4, e.g. a queue of CUPS for a label printer
     fake_printer['body'] = printer_attributes(kinds=('label',), ready=('iso_a4_210x297mm',))
     assert adding.identify('tcp://127.0.0.1', 'local')['model'] == 'Other/IPP-203'
+
+
+def test_queue_of_cups_of_a_label_printer_stays_another_printer(fake_printer):  # noqa: F811
+    # CUPS lists A4 among the paper of a label printer, its labels are loaded
+    fake_printer['body'] = printer_attributes(loaded=None, resolutions=(300,), default=300, ready=('custom_62x100mm_62x100mm',))[:-1] \
+        + keywords('media-supported', 'iso_a4_210x297mm', 'custom_62x100mm_62x100mm') + b'\x03'
+    assert adding.identify(f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print', 'local')['model'] == 'Other/IPP'
 
 
 def test_paper_the_printer_leaves_blank_is_told_where_labels_lie_in_it(tmp_path, monkeypatch):
@@ -413,7 +422,8 @@ def test_paper_the_printer_leaves_blank_is_told_where_labels_lie_in_it(tmp_path,
 
 
 def test_margins_of_the_printer_in_mm():
-    assert other.margin({'media-top-margin-supported': [423, 0], 'media-left-margin-supported': 300}) == 3
+    assert other.margin({'media-top-margin-supported': [423, 0], 'media-left-margin-supported': 300}) == 4.23
+    assert other.margin({'media-top-margin-supported': 0, 'media-left-margin-supported': [0, 300]}) == 3
     assert other.margin({}) is None
 
 
@@ -715,3 +725,99 @@ def test_a_label_printed_again_goes_on_on_the_sheet(tmp_path, monkeypatch, kept,
     assert ended(client, again.get_json()['job']) == 'printed'
     assert [labels_of(page) for page in shots] == [[1, 2], [3, 4]]
     assert going_on(client) == {'sheet-l7160': 5}
+
+
+# --- Asked often --------------------------------------------------------------------
+
+def test_the_tape_of_an_office_printer_is_told_at_once(monkeypatch):
+    # With every status of the printer: each label size compared once with
+    # the sheet, not with every sheet again
+    state = {'path': 'ipp://127.0.0.1/ipp/print', 'model': OFFICE}
+    told = tape.describe(tape.in_printer(state, OFFICE, '', '62'))
+    asked, same = [], sheets.same_size
+    monkeypatch.setattr(sheets, 'same_size', lambda *args: asked.append(args) or same(*args))
+    assert tape.describe(tape.in_printer(state, OFFICE, '', '62')) == told
+    assert len(asked) <= len(SIZES)
+
+
+def test_a_printer_of_no_sheets_is_not_asked_where_they_go_on(tmp_path, monkeypatch):
+    asked, going_on = [], routes._going_on
+    monkeypatch.setattr(routes, '_going_on', lambda *args, **kwargs: asked.append(args) or going_on(*args, **kwargs))
+    client = make_client(tmp_path, empty_repo=True)
+    assert client.get(f'{API}/printer_status').status_code == 200
+    assert asked == []
+
+
+def test_the_status_tells_where_a_sheet_goes_on_while_that_is_kept(tmp_path, monkeypatch, queued):
+    # A status does not wait for the file of the settings
+    client = demo_office(tmp_path, monkeypatch, [])
+    writing, release, real = threading.Event(), threading.Event(), routes._write_atomically
+
+    def slowly(path, data):
+        if path.endswith(printer_settings.FILE) and b'continue_at' in data:
+            writing.set()
+            release.wait(10)
+        return real(path, data)
+    monkeypatch.setattr(routes, '_write_atomically', slowly)
+    job = on_demo(client, print_count=3, sheet_start=1)
+    assert writing.wait(10)
+    told = []
+    asking = threading.Thread(target=lambda: told.append(going_on(client)))
+    asking.start()
+    asking.join(5)
+    release.set()
+    assert told == [{'sheet-l7160': 4}]
+    assert ended(client, job) == 'printed'
+    assert going_on(client) == {'sheet-l7160': 4}
+
+
+def test_a_job_on_a_sheet_counts_once_it_is_queued(tmp_path, monkeypatch, queued):
+    shots, gate = [], threading.Event()
+    client = demo_office(tmp_path, monkeypatch, shots, gate)
+    seen, add = [], print_queue.add
+
+    def added(*args, **kwargs):
+        # Another job added meanwhile forgets the jobs that ended
+        with routes._adding_sheet('another', None):
+            pass
+        job = add(*args, **kwargs)
+        seen.append(routes._going_on('simulation'))
+        return job
+    monkeypatch.setattr(print_queue, 'add', added)
+    job = on_demo(client, print_count=3, sheet_start=1)
+    gate.set()
+    assert ended(client, job) == 'printed'
+    assert seen == [{'sheet-l7160': 4}]
+
+
+def test_a_preview_of_the_sheet_has_the_lines_set_for_the_printer(tmp_path, monkeypatch):
+    client = demo_office(tmp_path, monkeypatch, [])
+    assert client.post(f'{API}/settings', data={'printer': 'simulation', 'cut_lines': '1'}).status_code == 200
+    asked = {'printer': 'simulation', 'label_size': 'sheet-l7160', 'high_res': '0', 'whole_sheet': '1', 'text': BLACK}
+    shown = [client.post(f'{API}/preview', data={**asked, **lines}).data for lines in ({}, {'cut_lines': '1'}, {'cut_lines': '0'})]
+    assert shown[0] == shown[1] != shown[2]
+
+
+@pytest.mark.parametrize('kind', [documents.PDF, documents.PNG])
+def test_pages_of_pdf_or_png_are_made_one_at_a_time_as_they_are_sent(tmp_path, monkeypatch, kind):
+    monkeypatch.setattr(other, 'JOB_POLL', 0.01)
+    steps = []
+    generate, job = sheets.Sheet.generate, ipp.print_job
+
+    def made(self):
+        if printing():
+            steps.append('made')
+        return generate(self)
+
+    def sent(*args, **kwargs):
+        steps.append('sent')
+        return job(*args, **kwargs)
+    monkeypatch.setattr(sheets.Sheet, 'generate', made)
+    monkeypatch.setattr(ipp, 'print_job', sent)
+    fake = FakePrinter(office_attributes(formats=(kind,)))
+    try:
+        client = client_of(tmp_path, fake)
+        assert outcome(client, print_sheet(client, print_count=63, text=json.dumps([]))) == ('printed', '')
+    finally:
+        fake.close()
+    assert steps == ['made', 'sent'] * 3

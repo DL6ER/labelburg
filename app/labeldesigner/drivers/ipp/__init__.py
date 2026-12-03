@@ -8,6 +8,7 @@ the roll. Its status is its printer-state and the reasons for it, a job
 ends as its job-state tells. Office printers, shown as "Office printer",
 print sheets of labels (catalog.py), each sheet a page."""
 
+import functools
 import http.client
 import logging
 import re
@@ -158,8 +159,13 @@ def _labels(media) -> bool:
 
 def office(attributes: dict) -> str | None:
     """OFFICE for a printer that tells no labels but A4 or US Letter paper
-    among its media and takes a format pages are sent in, else None."""
-    told = {name for key in ('media-supported', 'media-ready') for name in _listed(attributes.get(key)) if isinstance(name, str)}
+    loaded, among its media where it tells none loaded, and takes a format
+    pages are sent in, else None. A queue of CUPS of a label printer lists A4
+    among its media."""
+    ready = {media.get('media-size-name') if isinstance(media, dict) else media
+             for key in ('media-ready', 'media-col-ready') for media in _listed(attributes.get(key))}
+    told = {name for name in ready if isinstance(name, str)} or {
+        name for name in _listed(attributes.get('media-supported')) if isinstance(name, str)}
     if tells_labels(attributes) or not told & set(documents.PAGES.values()):
         return None
     return OFFICE if documents.chosen(attributes, DPI[OFFICE], multiples=True) else None
@@ -218,12 +224,19 @@ def _loaded(media) -> tuple:
     return (*min(near)[1], kind) if near else (width, length, kind)
 
 
+def _margins(attributes: dict) -> list[set[int]]:
+    """The margins an office printer takes on each side, in hundredths of a
+    millimeter, those of more than 0 where it takes such: without any, an
+    inkjet prints borderless, the page enlarged beyond the edges."""
+    told = [{value for value in _listed(attributes.get(name)) if isinstance(value, int) and value >= 0} for name in MARGINS]
+    return [{value for value in side if value} or side for side in told]
+
+
 def margin(attributes: dict) -> float | None:
     """The paper an office printer leaves blank at its edges, in mm: the
-    widest of the smallest margin of each side it tells, None where it tells
-    none."""
-    smallest = [min(told) for name in MARGINS
-                if (told := [value for value in _listed(attributes.get(name)) if isinstance(value, int) and value >= 0])]
+    widest of the smallest margin of each side it tells, see _margins(), None
+    where it tells none."""
+    smallest = [min(side) for side in _margins(attributes) if side]
     return max(smallest) / 100 if smallest else None
 
 
@@ -349,16 +362,16 @@ def page_of(label: Label) -> tuple[str, tuple[int, int]]:
 
 
 def _paper(label: Label, attributes: dict) -> ipp.Paper:
-    """How a job of an office printer asks for its page: without margins
-    where the printer takes that on every side, else with the smallest it
-    takes on all, without any where it tells none; by media-col where it
-    takes it, else by the name of the page; on one side of the paper."""
-    told = [{value for value in _listed(attributes.get(name)) if isinstance(value, int) and value >= 0} for name in MARGINS]
+    """How a job of an office printer asks for its page: with the smallest
+    margins it takes on all sides, see _margins(), without any where it tells
+    none; by media-col where it takes it, else by the name of the page; on
+    one side of the paper."""
+    told = _margins(attributes)
     members = _listed(attributes.get('media-col-supported'))
     margins = None
     if all(told) and (not members or 'media-top-margin' in members):
         common = set.intersection(*told)
-        margins = 0 if 0 in common else min(common) if common else max(min(side) for side in told)
+        margins = min(common) if common else max(min(side) for side in told)
     return ipp.Paper(margins, '' if members else page_of(label)[0], 'one-sided')
 
 
@@ -381,9 +394,11 @@ def _test_sheet_for(label: Label) -> Label:
     return next(sheet for sheet in SHEETS if sheets.per_sheet(sheet) > 1 and catalog.of(sheet.identifier).page == page)
 
 
+@functools.cache
 def _sheet_for(label_size: str) -> str:
     """The sheet of labels a label made for label_size prints on: the first
-    one of more labels of its size, see sheets.same_size(), else label_size."""
+    one of more labels of its size, see sheets.same_size(), else label_size.
+    Asked for every label size at each status, the sheets never change."""
     from ...label_names import label_of
     made_for = label_of(label_size)
     if made_for is None or made_for in SHEETS or made_for.tape_size[1] == 0:

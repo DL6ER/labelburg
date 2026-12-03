@@ -213,7 +213,8 @@ function selectItem(item) {
     return box;
 }
 const copiesHTML = n => `<span class="az"><button type="button" class="azb" data-cp="-1" aria-label="One copy less">${icon('minus', '')}</button><input class="anum num" id="tplCopies" value="${esc(n)}" inputmode="numeric" aria-label="Copies"><button type="button" class="azb" data-cp="1" aria-label="One copy more">${icon('plus', '')}</button></span>`;
-const copiesNow = () => Math.min(100, Math.max(1, parseInt($('#tplCopies').value, 10) || 1));
+// The copies typed, a whole sheet of labels of label size id at most
+const copiesOf = (id, by = 0) => Math.min(maxCopies(id), Math.max(1, (parseInt($('#tplCopies').value, 10) || 1) + by));
 const printedDone = (entry, kept) => { announceKept(entry, kept); loadKept(); };
 // The question of printing again in the panel, Templates stay open
 function askHere(same, next, choose) {
@@ -237,8 +238,9 @@ function showPrinted(item) {
         <p class="muted">${esc(item.sub)}</p>
         <div class="tpl-print">${copiesHTML(h.copies || 1)}<button class="btn primary" type="button" id="tplPrint"${h.again ? '' : ` disabled title="${esc(IMAGE_GONE)}"`}>${icon('refresh')}Print again</button></div>`;
     $('[data-unsel]', box).onclick = hideDetail;
-    $$('[data-cp]', box).forEach(b => b.onclick = () => { const c = $('#tplCopies'); c.value = Math.min(100, Math.max(1, (parseInt(c.value, 10) || 1) + +b.dataset.cp)); });
-    $('#tplPrint').onclick = () => printKeptAgain(h, printedDone, { copies: copiesNow() });
+    // Printed again on the tape in the printer
+    $$('[data-cp]', box).forEach(b => b.onclick = () => { $('#tplCopies').value = copiesOf(S.tape, +b.dataset.cp); });
+    $('#tplPrint').onclick = () => printKeptAgain(h, printedDone, { copies: copiesOf(S.tape) });
 }
 async function showDetail(item, values = null) {
     if (item.kind === 'printed' && !item.entry.open) { showPrinted(item); return; }
@@ -274,7 +276,7 @@ async function showDetail(item, values = null) {
         </div>
         <div id="tplMore"></div>`;
     $('[data-unsel]', box).onclick = hideDetail;
-    const copiesNow = () => Math.min(maxCopies(onTape(work.design).label_size), Math.max(1, parseInt($('#tplCopies').value, 10) || 1));
+    const copiesNow = () => copiesOf(onTape(work.design).label_size);
     let lastSheet = null;
     // Only the answer to the last preview asked is shown, earlier ones may come later
     let asked = 0;
@@ -334,7 +336,7 @@ async function showDetail(item, values = null) {
         inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', () => { work.values[inp.dataset.blank] = inp.value; later(); });
         inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) print(); } });
     });
-    $$('[data-cp]', box).forEach(b => b.onclick = () => { const c = $('#tplCopies'); c.value = Math.min(maxCopies(onTape(work.design).label_size), Math.max(1, (parseInt(c.value, 10) || 1) + +b.dataset.cp)); later(); });
+    $$('[data-cp]', box).forEach(b => b.onclick = () => { $('#tplCopies').value = copiesOf(onTape(work.design).label_size, +b.dataset.cp); later(); });
     $('#tplCopies').addEventListener('input', later);
     const fillTo = n => { $('#tplCopies').value = n; shot(); };
     $('#tplSheet').onclick = e => {
