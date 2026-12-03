@@ -227,7 +227,7 @@ def test_a_preview_takes_the_configured_model_where_the_printer_told_none(tmp_pa
 
 def test_a_printer_nothing_tells_the_model_of_is_asked(tmp_path, unasked, monkeypatch):
     asked = []
-    monkeypatch.setattr(drivers, 'resolve', lambda device, model: asked.append(device) or (drivers.for_model('QL-800'), 'QL-800'))
+    monkeypatch.setattr(drivers, 'resolve', lambda device, model, assumed=False: asked.append(device) or (drivers.for_model('QL-800'), 'QL-800'))
     client = make_client(tmp_path, model='QL-1100')
     assert too_long(client, printer='tcp://192.0.2.11').endswith('Labels on the QL-800 can be at most 1000 mm long.')
     assert asked == ['tcp://192.0.2.11']

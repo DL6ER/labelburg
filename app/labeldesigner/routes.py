@@ -11,19 +11,21 @@ import threading
 import contextlib
 import datetime
 import functools
+import dataclasses
 from collections import OrderedDict
 from io import BytesIO
 from typing import BinaryIO
 from urllib.parse import urlparse
-from . import adding, bp, codes, demos, icons, paperless, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape
+from . import adding, bp, codes, demos, icons, ipp, paperless, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape
 from .refusals import IMAGE_MODE_REFUSED, UNKNOWN_MODEL
 from app import get_fonts
 from app.fonts import FontNotFound, sample as font_sample
+from config import Default
 from PIL import Image
 from werkzeug.datastructures import FileStorage
 from werkzeug.exceptions import HTTPException
 from . import drivers
-from .drivers import DEVICE_PATTERNS, devices, progress, reach, resolution_problem, usbip
+from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, usbip
 from .drivers.devices import flock_within, look_again
 from .printer import BUSY, DEMO_NAME, NO_FEED, Drawn, PrinterQueue, configured_printers, device_state, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer
 from .drivers.labels import FormFactor
@@ -251,6 +253,8 @@ def _designer_config() -> dict:
         # Kept on the server for every browser, see /api/settings/labels
         'label_settings': _label_settings(),
         'date_formats': list(printer_settings.DATE_FORMATS),
+        # How a printer told so finds its labels, by the words of its roll
+        'rolls': [[sensing, roll] for sensing, roll in diecut.ROLLS.items()],
         # Each named in itself, English is the empty one
         'date_languages': [['', 'English'], *map(list, DATE_LANGUAGES.items())],
     }
@@ -1841,6 +1845,11 @@ def openapi_spec():
     return jsonify(OPENAPI_SPEC)
 
 
+# The folders of labels whose printer settings the drivers were told, all
+# of them once, see Driver.note_settings()
+_NOTED: set[str] = set()
+
+
 @bp.route('/api/printer_status', methods=['GET'])
 def get_printer_status():
     # Printers on Bluetooth that did not answer are looked for again only
@@ -1848,16 +1857,28 @@ def get_printer_status():
     if request.args.get('look') == '1':
         look_again()
     added = _added_printers()
+    kept = _kept_settings()
+    # Also before the first status after a restart: a Twin Turbo is asked for
+    # the roll chosen, also one the search finds
+    repo = _get_repo_dir()
+    if repo not in _NOTED:
+        _NOTED.add(repo)
+        for device, settings in printer_settings.by_device(kept).items():
+            drivers.note_settings(device, settings)
+    for device in [device for device, _ in _configured_devices()] + [device for _, device, _ in added]:
+        drivers.note_settings(device, printer_settings.of_printer(kept, device))
     # One printer, e.g. on USB, which the label designer asks every 2 s
     if 'printer' in request.args:
         one = status_of_printer(current_app.config, request.args['printer'], added)
         if one is None:
             return {'message': 'No such printer'}, 404
-        status = {'printers': [one]}
-        told = [one]
+        status = {'printers': [dict(one)]}
+        told = status['printers']
     else:
         status = get_ptr_status(current_app.config, added)
-        told = [status] + status.get('printers', [])
+        # Copies, the search keeps the states the printers told
+        status['printers'] = [dict(printer) for printer in status.get('printers', [])]
+        told = [status] + status['printers']
     _described(told)
     return status
 
@@ -1879,7 +1900,9 @@ def _described(told: list[dict]):
         printer['follow'] = drivers.for_model(model).followed(printer.get('path') or '', model)
         # Its connection can be closed after each use, see the setting save_energy
         printer['can_save_energy'] = drivers.for_model(model).keeps_connection(printer.get('path') or '', model)
-        printer['settings'] = printer_settings.of_printer(kept, printer.get('path', ''))
+        printer['settings'] = printer_settings.of_printer(kept, printer.get('path', ''), model)
+        drivers.for_model(model).note_settings(printer.get('path', ''), printer['settings'])
+        printer.update(_as_set(printer, model, printer['settings']))
         # What the printer told of itself beyond its model, e.g. no cutter
         if model in drivers.MODELS and (own := drivers.for_model(model).device_capabilities(printer.get('path') or '', model)):
             printer['caps'] = own
@@ -1907,7 +1930,8 @@ def _described(told: list[dict]):
 def problem_report_route():
     """The details a problem report needs and the bug form on GitHub with
     them filled in. Nothing is sent from here, the user opens the form."""
-    printers = get_ptr_status(current_app.config, _added_printers()).get('printers', [])
+    # Copies, the search keeps the states the printers told
+    printers = [dict(printer) for printer in get_ptr_status(current_app.config, _added_printers()).get('printers', [])]
     configured = {current_app.config['PRINTER_PRINTER']} | {device for _, device, _ in configured_printers(current_app.config)}
     # The demo printer listed by itself only where nothing else is listed
     if 'simulation' not in configured:
@@ -1919,10 +1943,13 @@ def problem_report_route():
 
 def _queue(model: str, device: str, label_size: str) -> PrinterQueue:
     """A print queue for the printer, resolved before, its labels moved as
-    it is calibrated."""
+    it is calibrated, found as set for it and printed on the roll chosen."""
     queue = PrinterQueue(model=model, device_specifier=device, label_size=label_size, resolved=True)
-    calibration = printer_settings.calibration_of(_kept_settings(), device)
+    kept = _kept_settings()
+    calibration = printer_settings.calibration_of(kept, device)
     queue.offset = (calibration['across'], calibration['along'])
+    settings = printer_settings.of_printer(kept, device, model)
+    queue.sensing, queue.side = settings.get('sensing'), settings.get('side')
     return queue
 
 
@@ -1961,10 +1988,21 @@ def _settings_of(device: str) -> dict:
     return printer_settings.of_printer(_kept_settings(), device)
 
 
+def _as_set(state: dict, model: str, settings: dict) -> dict:
+    """The status of a printer with its roll as set in its settings, see
+    diecut.as_set(), where it is told how it finds the labels."""
+    return diecut.as_set(state, settings.get('sensing')) if printer_settings.told_how(model) else state
+
+
 def _tape_of(state: dict, model: str, settings: dict) -> tape.Tape:
     """The tape a printer of the model prints on, as its status state tells
-    it, else the one set by hand in its settings, see tape.in_printer()."""
-    return tape.in_printer(state, model, settings.get('label_size', ''), current_app.config['LABEL_DEFAULT_SIZE'])
+    it, else the one set by hand in its settings, see tape.in_printer(). Of
+    a printer told how it finds the labels with its roll as set, none while
+    nothing is."""
+    found = tape.in_printer(_as_set(state, model, settings), model, settings.get('label_size', ''),
+                            current_app.config['LABEL_DEFAULT_SIZE'])
+    told = printer_settings.told_how(model) and settings.get('sensing') in diecut.SENSINGS
+    return dataclasses.replace(found, roll=diecut.ROLLS[settings['sensing']]) if told else found
 
 
 def _loaded_tape(device: str, model: str, settings: dict) -> tape.Tape:
@@ -2018,7 +2056,7 @@ def printer_settings_route():
     try:
         requested = values.pop('printer', None), values.pop('model', None)
         if request.method == 'GET':
-            return jsonify(printer_settings.of_printer(_kept_settings(), _printer(*requested)[0]))
+            return jsonify(printer_settings.of_printer(_kept_settings(), *_printer(*requested)))
         # Checked against the model the prints use
         device, model = _resolved_printer(*requested)
         changes = printer_settings.checked(values, model, is_simulation(device), drivers.for_model(model).keeps_connection(device, model))
@@ -2040,7 +2078,8 @@ def printer_settings_route():
         return _fail(refusals.SETTINGS_NOT_SAVED, 500)
     except ValueError as e:
         return _refused('Saving the settings', e, refusals.INVALID_INPUT)
-    settings = printer_settings.of_printer(data, device)
+    settings = printer_settings.of_printer(data, device, model)
+    drivers.for_model(model).note_settings(device, settings)
     # Shown at once, from the last answer of the printer: asking it may take
     # long, the next status asks it
     last = devices.status_cache.get(devices.lock_key(device), {})
@@ -2164,7 +2203,7 @@ def identify_printer():
     state = found.pop('state')
     found.update(errors=state.get('errors') or [], status_type=state.get('status_type') or '',
                  tape=tape.describe(_tape_of(state, found['model'], {})), listed=_listed_as(found['address'], _added()),
-                 colors=state.get('colors') or {})
+                 colors=state.get('colors') or {}, device_name=state.get('device_name') or '')
     return jsonify({'success': True, 'printer': found})
 
 
@@ -2908,8 +2947,12 @@ def _printer(requested_device, requested_model, ask: bool = False, shown: bool =
         model = known
     else:
         # The model a printer tells, e.g. in its device ID, else the one it
-        # is listed or was found with, else the configured one
-        model = drivers.resolve(device, next((m for m, d, _ in printers if d == device), None) or found_model(device) or model)[1]
+        # is listed or was found with, else the configured one; PRINTER_MODEL
+        # is that of PRINTER_PRINTER only
+        listed_model = next((m for m, d, _ in printers if d == device), None) or found_model(device)
+        chosen = listed_model or model
+        assumed = not listed_model and (device != configured or isinstance(model, Default))
+        model = drivers.resolve(device, chosen, assumed)[1]
     if ask and model == 'Unknown' and not is_simulation(device):
         model = _told_model(device)
     if model not in MODELS:
@@ -3860,6 +3903,9 @@ def homebox(name: str | None = None):
         return _fail('Not found', 404)
     except LabelsBusy:
         return _busy()
+    except (devices.OtherPrinterOnly, ipp.NotOnIpp) as e:
+        # A printer of a model that cannot print at its address
+        return _refused('Homebox label', e, refusals.INVALID_INPUT)
     except Exception as e:
         current_app.logger.exception(e)
         return _fail('Failed to load file', 500)

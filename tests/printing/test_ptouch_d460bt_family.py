@@ -118,7 +118,7 @@ def test_known_by_their_usb_product_id(tmp_path, monkeypatch, model):
     assert drivers.resolve(f'usb://0x04f9:0x{product:04x}/A1', 'QL-800') == (drivers.BROTHER, model)
     assert drivers.resolve(f'usb://0x04F9:0x{product:04X}', 'Unknown') == (drivers.BROTHER, model)
     # Through usblp by the IDs the kernel tells
-    monkeypatch.setattr(devices, 'USB_IDS', str(tmp_path / '{name}-{field}'))
+    monkeypatch.setattr(devices, 'USB_DESCRIPTOR', str(tmp_path / '{name}-{field}'))
     (tmp_path / 'lp1-idVendor').write_text('04f9\n')
     (tmp_path / 'lp1-idProduct').write_text(f'{product:04x}\n')
     assert drivers.resolve('/dev/usb/lp1', 'QL-800') == (drivers.BROTHER, model)

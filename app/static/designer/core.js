@@ -104,12 +104,13 @@ export const isEndless = s => s.form === 'endless' || s.form === 'ptouch_endless
 export const isPtouch = id => !!SIZES[id] && SIZES[id].models.length > 0 && SIZES[id].models.every(m => m.startsWith('PT-'));
 export const isColorTape = id => !!SIZES[id] && SIZES[id].palette === 'color';
 export const redTape = d => !!(SIZES[d.label_size] && SIZES[d.label_size].red);
-const ANY_PRINTER = { qualities: ['fast', 'quality', 'high'], high_res: true, cutter: true, half_cut: false, chain: false, feed_waste: false, colors: 'black', never_cut: '', leaves_turned: false, lead_mm: 0, vendor: '', manual_cutter: false, cuts_each: false, calibration: false };
+const ANY_PRINTER = { qualities: ['fast', 'quality', 'high'], high_res: true, cutter: true, half_cut: false, chain: false, feed_waste: false, colors: 'black', never_cut: '', leaves_turned: false, lead_mm: 0, vendor: '', manual_cutter: false, cuts_each: false, calibration: false, sensing: false, two_rolls: false, shown_as: '', cut_on_printer: false };
 export const capsOf = model => (C.models || {})[model] || ANY_PRINTER;
 // With what the printer told of itself, e.g. a receipt printer without a cutter
 export const printerCaps = (p = S.printer) => p && p.caps ? Object.assign({}, capsOf(p.model), p.caps) : capsOf(p && p.model);
 export const modelOnly = model => model === 'Unknown' ? '' : capsOf(model).model_shown || (model || '').split('/').pop();
-export const printerName = p => [capsOf(p && p.model).vendor, p && modelOnly(p.model)].filter(Boolean).join(' ');
+// The maker and model the server read from the printer, else those of its model
+export const printerName = p => (p && p.device_name) || [capsOf(p && p.model).vendor, p && modelOnly(p.model)].filter(Boolean).join(' ');
 export const printerLabel = p => (p && (p.name || printerName(p))) || 'Printer';
 // The demo printer, the simulator of the server, prints as any model
 export const isDemo = p => !!p && /simulat/i.test(p.status_type || p.phase_type || '');
@@ -125,6 +126,13 @@ export function sizeName(id) {
     if (isSheet(id)) return `${s.tape[0]} x ${s.tape[1]} mm, ${s.pieces[0] * s.pieces[1]} labels of ${s.piece[0]} x ${s.piece[1]}`;
     return `${s.tape[0]} x ${s.tape[1]} mm`;
 }
+// The roll as the server names it where the printer is told how it finds the labels, e.g. "continuous roll"
+export const rollOf = p => ((p && p.tape && p.tape.roll) || '').toLowerCase();
+// A continuous roll whose label length is not chosen: the printer measures no labels on it
+export const asksLength = (p = S.printer) => !!p && kept(p).sensing === 'endless' && !(p.tape && p.tape.known);
+export const ASK_LENGTH = 'choose the label length in the Settings';
+// That roll, with the width the printer reports, e.g. "102 mm continuous roll", never a size assumed for it
+export const unsizedRoll = p => [p && p.tape && p.tape.unknown, rollOf(p)].filter(Boolean).join(' ');
 // A roll with several labels to a page, of which one is designed
 export const isSheet = id => !!SIZES[id] && (SIZES[id].pieces || [1, 1])[0] * (SIZES[id].pieces || [1, 1])[1] > 1;
 // A label that shows the number of labels printed ({{total}}) is drawn for the copies
@@ -402,7 +410,7 @@ export const sizeCaps = (id, p = S.printer) => {
 };
 export const neverWhy = k => k.never_cut || '';
 export const noCutter = k => k.cutter === false;
-export const noCutterWhy = k => k.manual_cutter ? 'This printer has no automatic cutter' : 'This printer has no cutter';
+export const noCutterWhy = k => k.cut_on_printer ? 'The printer cuts as it is set up' : k.manual_cutter ? 'This printer has no automatic cutter' : 'This printer has no cutter';
 // Without a cutter, one that must not keep the last label inside feeds it to the tear bar
 const usableCut = (c, k) => noCutter(k) ? Object.assign(c, { cut: neverWhy(k) ? 'last' : 'none' })
     : k.cuts_each ? Object.assign(c, { cut: 'each' })
@@ -417,14 +425,15 @@ export const chainOf = (c, k) => k.chain && (c.chain === '1' || c.cut === 'none'
 export const halfOf = (c, k) => k.half_cut && c.half_cut === '1';
 export const cutOf = (d, p = S.printer) => d && d.cut ? usableCut({ cut: d.cut, half_cut: d.half_cut || '1', chain: d.chain || '0' }, sizeCaps(d.label_size, p)) : printerCut(p);
 export function cutShort(c, k) {
-    if (noCutter(k)) return k.manual_cutter ? 'Cut by hand' : 'Torn off';
+    if (noCutter(k)) return k.cut_on_printer ? 'As set on the printer' : k.manual_cutter ? 'Cut by hand' : 'Torn off';
     const half = halfOf(c, k) && c.cut !== 'each';
     return { each: 'After each label', last: 'After the last label', none: 'Not cut' }[c.cut] + (half ? ', half cuts' : '') + (k.chain && c.chain === '1' && c.cut !== 'none' ? ', chain' : '');
 }
 export const collated = () => S.settings.collate !== '0';
 // What happens to the copies, in words
 export function cutText(c, k) {
-    if (noCutter(k)) return k.manual_cutter ? 'No automatic cutter, cut the labels off with the lever on the printer.' : 'No cutter, the labels are torn off.';
+    if (noCutter(k)) return k.cut_on_printer ? 'Set on the printer itself.'
+        : k.manual_cutter ? 'No automatic cutter, cut the labels off with the lever on the printer.' : 'No cutter, the labels are torn off.';
     const half = halfOf(c, k), chain = chainOf(c, k);
     const text = c.cut === 'each' ? 'Cut after each label'
         : (half ? 'Half cut between the labels, ' : '') + (c.cut === 'last' ? (half ? 'cut after the last' : 'Cut after the last label') : (half ? 'not cut' : 'Not cut'));
