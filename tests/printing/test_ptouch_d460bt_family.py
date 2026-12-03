@@ -36,6 +36,18 @@ MODES = {'PT-D410': b'\x1b\x69\x52\x01', 'PT-D460BT': b'\x1b\x69\x61\x01', 'PT-D
 PRODUCTS = {'PT-D410': 0x20DF, 'PT-D460BT': 0x20E0, 'PT-D610BT': 0x20E1, 'PT-E310BT': 0x2201, 'PT-E560BT': 0x2203}
 
 
+@pytest.mark.parametrize('model', [model for model in FAMILY if model.endswith('BT')])
+def test_job_on_bluetooth_asks_the_status_before_the_first_label(model):
+    # One whose kept connection dropped before an answer is sent again, see
+    # Driver.answers_first
+    assert drivers.for_model(model).answers_first
+    raster = Raster(model)
+    page = Image.new('1', (112, 10), 1)
+    convert(raster, [page, page], 'pt18', rotate=0)
+    convert(raster, [page], 'pt18', rotate=0, dither=True)
+    assert raster.data.count(b'\x1biS') == 1 and raster.data.index(b'\x1biS') < raster.data.index(b'\x1biz')
+
+
 @pytest.mark.parametrize('model', FAMILY)
 def test_job_is_what_ptouch_print_sends(model):
     # Two labels on 18 mm tape, the first pixel black in the first line,

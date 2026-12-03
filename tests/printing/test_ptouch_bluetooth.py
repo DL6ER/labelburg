@@ -9,6 +9,7 @@ https://download.brother.com/welcome/docp100407/cv_ptp900_eng_raster_102.pdf"""
 import _socket
 import errno
 import json
+import re
 import socket
 import threading
 
@@ -19,6 +20,7 @@ from PIL import Image
 from app.labeldesigner import bluetooth, drivers, printer, refusals
 from app.labeldesigner.drivers import brother, devices, transports
 from app.labeldesigner.drivers.brother.commands import Raster
+from app.labeldesigner.drivers.brother.labels import BY_ID
 from app.labeldesigner.drivers.brother.raster import _add_job, convert
 from app.labeldesigner.drivers.brother.status import parse_status
 from tests.helpers import EXAMPLE_FORMDATA, make_client, outcome
@@ -116,6 +118,18 @@ def test_pt_p750w_still_counts_the_labels_it_cuts_after():
     assert [raster.data[at + 3] for at in _found(raster.data, b'\x1b\x69\x4d')] == [0x40] * 3
     assert len(_found(raster.data, b'\x1b\x69\x41\x03')) == 3
     assert b'\x1b\x69\x21' not in raster.data
+
+
+@pytest.mark.parametrize('model, label_size', [('PT-P710BT', 'pt24'), ('PT-P910BT', '18')])
+def test_job_asks_the_status_before_each_label(model, label_size):
+    # One whose kept connection dropped before an answer is sent again, see
+    # Driver.answers_first
+    assert drivers.for_model(model).answers_first
+    raster = Raster(model)
+    convert(raster, [Image.new('1', (BY_ID[label_size].dots_printable[0], 10), 1)] * 2, label_size, rotate=0)
+    asked = [found.start() for found in re.finditer(b'\x1biS', raster.data)]
+    told = [found.start() for found in re.finditer(b'\x1biz', raster.data)]
+    assert len(asked) == len(told) == 2 and asked[0] < told[0] < asked[1] < told[1]
 
 
 def test_pt_p910bt_job_follows_the_reference():
