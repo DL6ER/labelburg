@@ -4,7 +4,7 @@ USB/IP shares a USB device over the network. The printer is plugged into a small
 
 Add the printer in the Settings of the label designer: under Printers, type the address of the device in "Add a printer", e.g., `192.168.1.50`, click Identify, give it a name if you like and click Add. Or name it in `PRINTER_PRINTER` or `PRINTERS` of the configuration as `usbip://<host>[:<port>][/<bus ID>]`, e.g., `usbip://192.168.1.50`, which the Settings take too. The port is 3240 unless given. The bus ID is only needed when the device shares several printers, or a Linux computer shares other devices too, else the first one is taken. Printers on USB/IP are not detected, and requests cannot name others than those added or configured.
 
-The Settings add a printer only at an address in your own network, unless `ADD_PRINTERS` allows more, see [Settings](../README.md#settings). That covers the examples below, also `127.0.0.1` and the Docker bridge for a tunnel through SSH.
+The Settings add a printer only at an address in your own network, unless `ADD_PRINTERS` allows more, see [Settings](setup.md#settings). That covers the examples below, also `127.0.0.1` and the Docker bridge for a tunnel through SSH.
 
 The label designer speaks USB/IP itself. Its computer needs neither a kernel module nor root, and in Docker neither `devices` nor `privileged`.
 
