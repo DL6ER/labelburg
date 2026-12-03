@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import threading
+import time
 from typing import Union
 
 from PIL import Image
@@ -16,7 +17,7 @@ from werkzeug.datastructures import FileStorage
 from app import create_app
 from config import Config
 from app.labeldesigner import print_queue
-from app.labeldesigner.drivers import devices
+from app.labeldesigner.drivers import devices, transports
 from app.labeldesigner.routes import restore_print_queue
 
 
@@ -156,6 +157,21 @@ def without_status(monkeypatch):
     """Prints do not ask the printer for its tape, which a fake printer
     counting its traffic would see."""
     monkeypatch.setattr('app.labeldesigner.routes.device_state', lambda device, model: {})
+
+
+def closing_soon(monkeypatch):
+    """Kept connections to printers that save energy close soon after their
+    use, and the next one is opened at once, see transports.KEEP_SAVING."""
+    monkeypatch.setattr(transports, 'KEEP_SAVING', 0.05)
+    monkeypatch.setattr(transports, 'REOPEN_WAIT', 0)
+
+
+def closed(peer, count: int) -> bool:
+    """Whether count connections of peer were closed within 2 s."""
+    deadline = time.monotonic() + 2
+    while peer.closed < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return peer.closed == count
 
 
 def within(seconds: float, action):

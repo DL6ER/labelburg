@@ -505,11 +505,19 @@ class LeLink:
 
 # Connections over Bluetooth are kept: a Niimbot B1 beeps when one opens and
 # when it closes, not at what goes over it. Closed after KEEP_UNUSED seconds
-# unused, so that the phone app can connect to the printer, and after each
-# use where it saves energy, see devices.saves_energy().
+# unused, so that the phone app can connect to the printer, and KEEP_SAVING
+# seconds after each use where it saves energy, see devices.saves_energy():
+# a print asks the printer first, its job then takes the same connection.
 KEEP_UNUSED = 60
+KEEP_SAVING = 5
+# Seconds before a printer is connected again once a kept connection to it
+# was closed: the kernel refuses a new one while it closes the last one, up
+# to about 3 s on classic Bluetooth
+REOPEN_WAIT = 4
 # The connections kept, by device
 _kept: dict[str, LeLink | RfcommLink] = {}
+# When the label designer last closed one, by device
+_closed: dict[str, float] = {}
 _kept_lock = threading.Lock()
 # The job this thread sends, see sending()
 _job = threading.local()
@@ -594,6 +602,8 @@ def _kept_link(device: str, opened, reused=None):
     if dropped:
         s.close()
     try:
+        if (closed := _closed.get(key)) is not None:
+            _pause(closed + REOPEN_WAIT - time.monotonic())
         s = opened()
     except devices.GaveWay as e:
         if not dropped:
@@ -621,13 +631,21 @@ def release(device: str, s: LeLink | RfcommLink):
     key = devices.lock_key(device)
     with _kept_lock:
         s.busy, s.used = False, time.monotonic()
-        if not s.broken and not devices.saves_energy(device):
-            if s.timer is None:
-                s.timer = _closing(key, s, KEEP_UNUSED)
+        if not s.broken:
+            # Sooner where the printer saves energy since the timer started
+            keep = _kept_unused(device)
+            if s.timer is None or s.timer.at > s.used + keep:
+                if s.timer is not None:
+                    s.timer.cancel()
+                s.timer = _closing(key, s, keep)
             return
         if _kept.get(key) is s:
             del _kept[key]
     s.close()
+
+
+def _kept_unused(device: str) -> float:
+    return KEEP_SAVING if devices.saves_energy(device) else KEEP_UNUSED
 
 
 def release_le(device: str, s: LeLink):
@@ -635,20 +653,24 @@ def release_le(device: str, s: LeLink):
 
 
 def _closing(key: str, s: LeLink | RfcommLink, after: float) -> threading.Timer:
-    timer = threading.Timer(after, _close_unused, (key, s))
-    timer.daemon = True
+    timer = threading.Timer(after, lambda: _close_unused(key, s, timer))
+    timer.daemon, timer.at = True, time.monotonic() + after
     timer.start()
     return timer
 
 
-def _close_unused(key: str, s: LeLink | RfcommLink):
+def _close_unused(key: str, s: LeLink | RfcommLink, timer: threading.Timer):
     with _kept_lock:
+        # One release() replaced as it fired leaves the link to the new one
+        if s.timer is not timer:
+            return
         s.timer = None
         if _kept.get(key) is not s:
             return
-        unused = time.monotonic() - s.used
-        if s.busy or unused < KEEP_UNUSED:
-            s.timer = _closing(key, s, KEEP_UNUSED if s.busy else KEEP_UNUSED - unused)
+        keep, unused = _kept_unused(s.device), time.monotonic() - s.used
+        if s.busy or unused < keep:
+            s.timer = _closing(key, s, keep if s.busy else keep - unused)
             return
         del _kept[key]
+        _closed[key] = time.monotonic()
     s.close()

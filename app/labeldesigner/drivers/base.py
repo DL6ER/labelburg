@@ -201,7 +201,7 @@ class Driver:
     def keeps_connection(self, device: str, model: str) -> bool:
         """Whether the driver keeps its connection to the printer between
         uses, as transports.kept_le() and kept_rfcomm() on Bluetooth. Its
-        setting save_energy closes it after each print and status query
+        setting save_energy closes it soon after each print and status query
         instead, see devices.saves_energy() and bluetooth_status()."""
         return False
 
