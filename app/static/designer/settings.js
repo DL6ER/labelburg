@@ -246,7 +246,7 @@ function cuttingHTML(p) {
 }
 
 function cardHTML(p, i) {
-    const st = printerState(p), name = printerLabel(p), office = capsOf(p.model).sheets, calibration = calibrationHTML(p);
+    const st = printerState(p), name = printerLabel(p), office = capsOf(p.model).sheets;
     if (unreachable(p) && !shownAnyway.has(cardKey(p))) {
         return `<section class="set-card off" data-card="${esc(i)}"><div class="set-collapsed">
             <span class="d bad"></span><b>${esc(name)}</b><span class="muted grow" title="${esc(st.text)}">cannot be reached</span>
@@ -257,7 +257,7 @@ function cardHTML(p, i) {
     const warns = (p.weak_connection ? '<small class="set-warn">The Wi-Fi connection seems weak, try moving the printer closer to the Wi-Fi router.</small>' : '')
         + (p.battery_low ? '<small class="set-warn">The battery is low, charge the printer.</small>' : '');
     // Simulators and printers named twice in PRINTERS are one device
-    const same = S.printers.filter(o => o !== p && o.path === p.path).map(printerLabel);
+    const same = S.printers.filter(o => o !== p && o.path === p.path).map(printerLabel), calibration = calibrationHTML(p);
     return `<section class="set-card" data-card="${esc(i)}">
         <div class="set-card-h"><span class="d ${esc(st.cls)}"></span>
             <div class="grow"><b>${esc(name)}</b><small class="muted">${esc(sub)}</small>${warns}</div>
