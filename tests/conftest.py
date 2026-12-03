@@ -2,6 +2,7 @@ import errno
 import ipaddress
 import os
 import socket
+import threading
 
 import pytest
 
@@ -77,6 +78,7 @@ def printer_output(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, 'ARP_TABLE', os.devnull)
     # Nor are the device IDs of its USB printers read
     monkeypatch.setattr(devices, 'USB_DEVICE_ID', str(tmp_path / 'no-usb-device-id-{name}'))
+    monkeypatch.setattr(devices, 'USB_DESCRIPTOR', str(tmp_path / 'no-usb-descriptor-{name}-{field}'))
     # Nor its printers on PyUSB, nor those it shares over USB/IP
     monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
     monkeypatch.setattr(backends, 'USBIP_HOST', str(tmp_path / 'no-usbip-host'))
@@ -107,9 +109,12 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(devices, 'saving_energy', frozenset())
     monkeypatch.setattr(base, '_last_answers', {})
     monkeypatch.setattr(transports, '_kept', {})
+    monkeypatch.setattr(transports, '_closed', {})
     monkeypatch.setattr(devices, '_unreached', {})
+    monkeypatch.setattr(devices, 'classic_search', threading.Event())
     monkeypatch.setattr(escpos_driver, '_told', {})
     monkeypatch.setattr(devices, '_unanswered', {})
+    monkeypatch.setattr(devices, '_looked_for', {})
     monkeypatch.setattr(bluetooth, 'heard_by', {})
 
 

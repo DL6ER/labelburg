@@ -17,7 +17,9 @@ from urllib.parse import urlsplit
 from flask import Config
 from PIL import Image
 
-from . import bluetooth, drivers, mdns, sheets
+from config import Default
+
+from . import bluetooth, drivers, ipp, mdns, sheets
 from .drivers import devices, progress, reach, transports, usbip
 from .drivers.backends import NoLibusb
 from .drivers.base import network_status
@@ -137,6 +139,11 @@ class PrinterQueue:
         self.leaves_first = None
         # mm its labels are moved right and down, as calibrated for the printer
         self.offset = (0.0, 0.0)
+        # How the printer finds the start of each label, one of
+        # diecut.SENSINGS, None as it is set up
+        self.sensing = None
+        # The roll of a printer of two, left or right, None for its first
+        self.side = None
         self._print_queue = []
 
     def add_label_to_queue(self, label, high_res: bool = False, fast: bool = False):
@@ -354,7 +361,10 @@ def _discovered_label_printers() -> list[tuple[str, str]]:
 def _search_bluetooth(classic: bool = False):
     global _last_scan_ts
     found = {}
-    nearby = bluetooth.discover(BLUETOOTH_SEARCH, classic=True) if classic else bluetooth.discover(BLUETOOTH_SEARCH)
+    try:
+        nearby = bluetooth.discover(BLUETOOTH_SEARCH, classic=True) if classic else bluetooth.discover(BLUETOOTH_SEARCH)
+    finally:
+        devices.classic_search.clear()
     for device in nearby:
         printer = next((printer for driver in drivers.DRIVERS if (printer := driver.found_on_bluetooth(device))), None)
         if printer:
@@ -382,6 +392,9 @@ def _bluetooth_printers() -> list[tuple[str, str]]:
         if due and not bluetooth_searching():
             _bluetooth_searched = now
             classic = looked and drivers.classic_bluetooth()
+            if classic:
+                # Before the status queries of this request
+                devices.classic_search.set()
             _bluetooth_thread = threading.Thread(target=_search_bluetooth, args=(classic,), daemon=True)
             _bluetooth_thread.start()
         return list(_bluetooth.items())
@@ -508,7 +521,7 @@ def status_of_printer(config: Config, path: str, added=()) -> dict | None:
         return None
     model, name = listed[path]
     try:
-        driver, known = drivers.resolve(path, model)
+        driver, known = drivers.resolve(path, model, assumed=isinstance(model, Default))
     except Exception as e:
         devices.log_unanswered(path, e)
         state = devices.failed_printer_state(path, e, model)
@@ -660,6 +673,8 @@ def get_ptr_status(config: Config, added=()):
                         devices.log_unanswered(spec, e)
                         printer = devices.failed_printer_state(spec, e, model)
                     if printer is not None:
+                        # A Brother printer on Bluetooth answers as on USB, without its address
+                        printer.setdefault('path', spec)
                         found_list.append(printer)
                         logger.debug('Found network printer at %s -> %s', spec, printer.get('model'))
 
@@ -709,7 +724,12 @@ def get_ptr_status(config: Config, added=()):
             status['selected'] = device_specifier
             return status
         # The label designer offers only the printers of the list
-        printer = device_state(device_specifier, drivers.resolve(device_specifier, default_model)[1])
+        try:
+            model = drivers.resolve(device_specifier, default_model, isinstance(default_model, Default))[1]
+        except (devices.OtherPrinterOnly, ipp.NotOnIpp) as e:
+            printer = devices.failed_printer_state(device_specifier, e, default_model)
+        else:
+            printer = device_state(device_specifier, model)
         status.update(printer)
         status['printers'] = [printer, *_added_states(added), SIMULATOR_PRINTER.copy()]
         status['selected'] = device_specifier

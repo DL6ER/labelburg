@@ -13,7 +13,7 @@ import pytest
 from app.labeldesigner import bluetooth, printer
 from app.labeldesigner.drivers import devices, niimbot, transports
 from app.labeldesigner.drivers.niimbot import protocol
-from tests.helpers import connecting_meanwhile, make_client, outcome
+from tests.helpers import closed, closing_soon, connecting_meanwhile, make_client, outcome
 from tests.printing.test_niimbot import B1_CLOSED, B1_REPLIES, REPLIES, TEXT, FakePrinter
 
 MAC = '00:00:5E:00:53:01'
@@ -170,6 +170,9 @@ def answered(monkeypatch):
     monkeypatch.setattr(devices, 'status_cache', {})
     monkeypatch.setattr(niimbot, '_no_serial', set())
     monkeypatch.setattr(niimbot, '_owed', {})
+    monkeypatch.setattr(niimbot, '_told_models', {})
+    monkeypatch.setattr(niimbot, '_told_ids', {})
+    monkeypatch.setattr(niimbot, '_to_ask', set())
     monkeypatch.setattr(devices, 'looked', 0.0)
     monkeypatch.setattr(protocol, 'PAGE_POLL', 0.01)
 
@@ -306,6 +309,7 @@ def test_kept_connection_is_closed_unused(b1, le, monkeypatch):
         time.sleep(0.01)
     assert le.closed == 1
     # The label designer following it connects again
+    monkeypatch.setattr(transports, 'REOPEN_WAIT', 0)
     b1.get(STATUS + '?printer=' + DEVICE)
     assert len(le.addresses) == 2
 
@@ -428,22 +432,25 @@ def test_b1_on_bluetooth_switched_off_is_told_as_a_d110_m(tmp_path, le):
     assert said['Niimbot/B1'] == said['Niimbot/D110_M'] != []
 
 
-def test_a_b1_that_saves_energy_is_connected_only_while_it_is_asked(b1, le):
+def test_a_b1_that_saves_energy_is_connected_only_while_it_is_asked(b1, le, monkeypatch):
+    closing_soon(monkeypatch)
     answer = b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
     assert answer.get_json()['settings']['save_energy'] == '1'
     printer_ = b1.get(STATUS).get_json()['printers'][0]
-    # Closed right after it was asked, not followed every 2 s: each
+    # Closed soon after it was asked, not followed every 2 s: each
     # connection beeps
-    assert le.closed == len(le.addresses) == 1
+    assert closed(le, 1) and len(le.addresses) == 1
     assert (printer_['can_save_energy'], printer_['follow']) == (True, False)
     response = b1.post('/labeldesigner/api/print', data={'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT})
     assert outcome(b1, response) == ('printed', '')
-    assert le.closed == len(le.addresses) == 2 and transports._kept == {}
+    assert closed(le, 2) and len(le.addresses) == 2 and transports._kept == {}
 
 
-def test_a_b1_that_saves_energy_no_more_keeps_its_connection_again(b1, le):
+def test_a_b1_that_saves_energy_no_more_keeps_its_connection_again(b1, le, monkeypatch):
+    closing_soon(monkeypatch)
     b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
     b1.get(STATUS)
+    assert closed(le, 1)
     b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '0'})
     printer_ = b1.get(STATUS + '?printer=' + DEVICE).get_json()['printers'][0]
     assert printer_['follow'] is True
@@ -451,14 +458,15 @@ def test_a_b1_that_saves_energy_no_more_keeps_its_connection_again(b1, le):
     assert (len(le.addresses), le.closed) == (2, 1)
 
 
-def test_a_b1_that_saves_energy_tells_its_last_state_between_prints(b1, le):
+def test_a_b1_that_saves_energy_tells_its_last_state_between_prints(b1, le, monkeypatch):
     # As one on classic Bluetooth: asked again when the label designer
     # looks for printers
+    closing_soon(monkeypatch)
     b1.post('/labeldesigner/api/settings', data={'printer': DEVICE, 'save_energy': '1'})
     b1.get(STATUS)
     b1.get(STATUS)
     b1.get(STATUS + '?printer=' + DEVICE)
-    assert len(le.addresses) == 1
+    assert closed(le, 1) and len(le.addresses) == 1
     b1.get(STATUS + '?look=1')
     assert len(le.addresses) == 2
 

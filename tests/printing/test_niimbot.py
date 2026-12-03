@@ -15,7 +15,7 @@ import pytest
 from app.labeldesigner import printer, printer_settings
 from app.labeldesigner.drivers import devices, niimbot, progress, transports, usbip
 from app.labeldesigner.drivers.niimbot import calibration, protocol
-from tests.helpers import make_client, outcome, without_status
+from tests.helpers import closed, closing_soon, make_client, outcome, without_status
 
 DEVICE = 'bt://00:F4:BA:17:12:06'
 # A B1 on USB, shared over USB/IP
@@ -41,6 +41,7 @@ B1_REPLIES = {0x40: (0x48, struct.pack('>H', 4096)), (0x40, 0x0b): (0x4b, b'TEST
 class FakePrinter:
     def __init__(self):
         self.commands, self.packets, self.writes, self.pending = [], [], [], b''
+        self.printing = False
 
     def close(self):
         pass
@@ -59,10 +60,11 @@ class FakePrinter:
         command = data[2]
         self.commands.append(command)
         self.packets.append(data)
+        self.printing = command == 0x01 or self.printing and command != 0xf3
         # Some commands answer by their first byte, e.g. 0x40 by what it asks
         key = (command, data[4]) if (command, data[4]) in REPLIES else command
         # The heartbeat while printing is not waited for
-        if key in REPLIES and not (command == 0xdc and 0x01 in self.commands):
+        if key in REPLIES and not (command == 0xdc and self.printing):
             self.pending += protocol.packet(*REPLIES[key])
 
     def recv(self, size):
@@ -73,10 +75,13 @@ class FakePrinter:
 class Rfcomm:
     """Printers on classic Bluetooth in place of the socket module of
     transports.py: each connection a socket pair, the printer's end in ends,
-    served by serve(end) on a thread of its own where given."""
+    served by serve(end) on a thread of its own where given. As the kernel,
+    it refuses a connection to a printer for closing seconds after the last
+    one to it closed."""
 
     def __init__(self, serve=None):
         self.serve, self.ends, self.addresses, self.closed = serve, [], [], 0
+        self.closing, self.free_at, self.refused = 0.0, {}, 0
 
     def socket(self, family, kind, proto):
         return RfcommSocket(self)
@@ -87,10 +92,14 @@ class Rfcomm:
 
 class RfcommSocket:
     def __init__(self, rfcomm):
-        self.rfcomm = rfcomm
+        self.rfcomm, self.address = rfcomm, None
         self.ours, self.theirs = socket.socketpair()
 
     def connect(self, address):
+        if time.monotonic() < self.rfcomm.free_at.get(address[0], 0.0):
+            self.rfcomm.refused += 1
+            raise OSError(errno.EBUSY, os.strerror(errno.EBUSY))
+        self.address = address
         self.rfcomm.addresses.append(address)
         self.rfcomm.ends.append(self.theirs)
         if self.rfcomm.serve:
@@ -102,7 +111,9 @@ class RfcommSocket:
         return 0
 
     def close(self):
-        self.rfcomm.closed += 1
+        if self.address:
+            self.rfcomm.closed += 1
+            self.rfcomm.free_at[self.address[0]] = time.monotonic() + self.rfcomm.closing
         self.ours.close()
 
     def __getattr__(self, name):
@@ -138,6 +149,9 @@ def answered(monkeypatch):
     monkeypatch.setattr(devices, 'status_cache', {})
     monkeypatch.setattr(niimbot, '_no_serial', set())
     monkeypatch.setattr(niimbot, '_owed', {})
+    monkeypatch.setattr(niimbot, '_told_models', {})
+    monkeypatch.setattr(niimbot, '_told_ids', {})
+    monkeypatch.setattr(niimbot, '_to_ask', set())
     monkeypatch.setattr(devices, 'looked', 0.0)
 
 
@@ -557,20 +571,32 @@ def test_job_is_not_sent_again_where_it_may_have_reached_the_printer(client, on_
     assert len(on_rfcomm.addresses) == 1 and link.broken
 
 
-def test_d110_m_that_saves_energy_is_connected_only_to_look_and_to_print(saving, on_rfcomm):
+def test_d110_m_that_saves_energy_is_connected_only_to_look_and_to_print(saving, on_rfcomm, monkeypatch):
+    closing_soon(monkeypatch)
     printer_ = saving.get('/labeldesigner/api/printer_status').get_json()['printers'][0]
-    # Closed right after it was asked, not followed every 2 s
+    # Closed soon after it was asked, not followed every 2 s
     assert (printer_['follow'], printer_['can_save_energy']) == (False, True)
     saving.get('/labeldesigner/api/printer_status?printer=' + DEVICE)
-    assert (len(on_rfcomm.addresses), on_rfcomm.closed) == (1, 1)
+    assert closed(on_rfcomm, 1) and len(on_rfcomm.addresses) == 1
     saving.get('/labeldesigner/api/printer_status?look=1')
-    assert (len(on_rfcomm.addresses), on_rfcomm.closed) == (2, 2)
+    assert closed(on_rfcomm, 2) and len(on_rfcomm.addresses) == 2
     response = saving.post('/labeldesigner/api/print', data={
         'label_size': 'niimbot12x40', 'print_type': 'text', 'text': TEXT})
     assert outcome(saving, response) == ('printed', '')
     # Not asked again right after it printed
     assert saving.get('/labeldesigner/api/printer_status').get_json()['printers'][0]['errors'] == []
-    assert (len(on_rfcomm.addresses), on_rfcomm.closed) == (3, 3) and transports._kept == {}
+    assert closed(on_rfcomm, 3) and len(on_rfcomm.addresses) == 3 and transports._kept == {}
+
+
+def test_d110_m_that_saves_energy_is_asked_and_printed_on_over_one_connection(saving, on_rfcomm):
+    # A print asks the printer first; the kernel refuses a new connection
+    # while it closes the last one
+    on_rfcomm.closing = 1.0
+    for _ in range(2):
+        response = saving.post('/labeldesigner/api/print', data={
+            'label_size': 'niimbot12x40', 'print_type': 'text', 'text': TEXT})
+        assert outcome(saving, response) == ('printed', '')
+    assert (len(on_rfcomm.addresses), on_rfcomm.closed, on_rfcomm.refused) == (1, 0, 0)
 
 
 def beat(lid=1, battery=3):
@@ -578,7 +604,9 @@ def beat(lid=1, battery=3):
     return (0xdd, bytes.fromhex('101f0069006932460000')[:8] + bytes([lid, battery]))
 
 
-@pytest.mark.parametrize('battery, low, percent', [(0, True, 0), (1, True, 25), (2, False, 50), (4, False, 100)])
+# More than 4 is a percentage as niimbluelib reads it (packet_parser.ts:274-276)
+@pytest.mark.parametrize('battery, low, percent', [(0, True, 0), (1, True, 25), (2, False, 50), (4, False, 100),
+                                                   (20, True, 20), (87, False, 87)])
 def test_status_tells_the_battery_in_percent(client, fake, monkeypatch, battery, low, percent):
     monkeypatch.setitem(REPLIES, 0xdc, beat(battery=battery))
     printer_ = client.get('/labeldesigner/api/printer_status').get_json()['printers'][0]
