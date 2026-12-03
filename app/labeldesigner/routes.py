@@ -1924,9 +1924,10 @@ def preview_from_image():
         # a sheet of labels the label alone, the sheet where asked for.
         if sheets.per_sheet(size) > 1 or paper:
             whole = not paper or _whole_or(values.get('whole_sheet'), 0) != 0
-            # Of a whole sheet the lines to cut along as set for its printer,
-            # where the request leaves them out
-            if paper and whole and device is None and values.get('cut_lines') in (None, ''):
+            # Of a whole sheet of several labels the lines to cut along as set
+            # for its printer, where the request leaves them out, as printed
+            lines = paper and whole and sheets.per_sheet(size) > 1
+            if lines and device is None and values.get('cut_lines') in (None, ''):
                 device, model = _resolved_printer(values.get('printer'), values.get('model'))
                 settings = _settings_of(device)
             start, cut_lines, _ = _sheet_options(size.identifier, values.get, settings, device)
@@ -1937,7 +1938,7 @@ def preview_from_image():
                                                   total=total, dates=dates).generate()
                         for i in range(1, min(sheets.per_sheet(size) - (start - 1), copies * per_copy))]
                 im = sheets.page_view(size, [im] + more, start - 1)
-                if cut_lines:
+                if lines and cut_lines:
                     im = sheets.with_cut_lines(size, im)
         # The label designer shows it on the tape in the printer
         colors = _tape_colors(values) if _flag(values, 'tape_colors') else None

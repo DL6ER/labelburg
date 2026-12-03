@@ -414,7 +414,7 @@ def looked_up(monkeypatch) -> list:
     return found
 
 
-@pytest.mark.parametrize('label_size', ['sheet-l7160'])
+@pytest.mark.parametrize('label_size', ['sheet-l7160', 'sheet-a4'])
 def test_a_sheet_preview_asks_for_its_printer_only_where_it_needs_it(tmp_path, laser, monkeypatch, label_size):
     # For the lines to cut along set for it on the whole sheet, or where its
     # sheet goes on; a sheet of one label has none
@@ -1100,6 +1100,13 @@ def test_a_preview_of_the_sheet_has_the_lines_set_for_the_printer(tmp_path, monk
     shown = [client.post(f'{API}/preview', data={**asked, **lines}).data for lines in ({}, {'cut_lines': ''}, {'cut_lines': '1'}, {'cut_lines': '0'})]
     assert shown[0] == shown[1] == shown[2] != shown[3]
 
+
+def test_a_preview_of_a_sheet_of_one_label_has_no_lines_to_cut_along(tmp_path, monkeypatch):
+    # As it is printed, see Ipp._sheets()
+    client = demo_office(tmp_path, monkeypatch, [])
+    asked = {'printer': 'simulation', 'label_size': 'sheet-a4', 'high_res': '0', 'whole_sheet': '1', 'text': BLACK}
+    shown = [client.post(f'{API}/preview', data={**asked, 'cut_lines': lines}).data for lines in ('1', '0')]
+    assert shown[0] == shown[1]
 
 
 @pytest.mark.parametrize('kind', [documents.PDF, documents.PNG])
