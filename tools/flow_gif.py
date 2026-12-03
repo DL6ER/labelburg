@@ -20,7 +20,7 @@ sys.path.insert(0, ROOT)
 
 from app import create_app  # noqa: E402
 from app.labeldesigner import printer  # noqa: E402
-from app.labeldesigner.drivers import devices  # noqa: E402
+from tests.isolation import isolate  # noqa: E402
 
 VIEWPORT = {'width': 1100, 'height': 660}
 # Width of the GIF, and how many colors it has
@@ -92,18 +92,16 @@ def _save(frames, out: str):
 
 def main(out: str):
     app = create_app()
-    # Only the demo printer: no search, no printer of PRINTERS from the environment
+    # Only the demo printer, also where PRINTERS of the environment names others
     app.config['PRINTER_PRINTER'] = 'simulation'
     app.config['PRINTERS'] = []
     app.config['PRINTER_MODEL'] = 'QL-800'
     app.config['LABEL_DEFAULT_SIZE'] = '62x29'
-    printer.USB_PRINTER_DEVICES = []
-    printer.ARP_TABLE = os.devnull
-    printer.NETWORK_DISCOVERY = False
-    printer.BLUETOOTH_DISCOVERY = False
-    devices.found_usb_printers = lambda: ([], [])
-    with tempfile.TemporaryDirectory() as labels:
-        app.config['LABEL_REPOSITORY_DIR'] = labels
+    with tempfile.TemporaryDirectory() as folder:
+        # As the tests do, its demo label not into simulated_labels/ here
+        isolate(setattr, folder)
+        printer.USB_PRINTER_DEVICES = []
+        app.config['LABEL_REPOSITORY_DIR'] = folder
         server = make_server('127.0.0.1', 0, app, threaded=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:

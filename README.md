@@ -4,7 +4,7 @@ Design and print labels 100% offline. You design them in your browser, on a comp
 
 ![Typing a label and printing it](./screenshots/flow.gif)
 
-**Try it without a printer:** the demo printer can be any printer below, so you see how your labels come out before you buy one.
+**Try it without a printer:** choose any printer below for the demo printer in the Settings and see how your labels come out before you buy one.
 
 Free and open source, forever: no cloud, no account, no subscription, no paid version and no app of the printer's maker. Your labels stay on your computer, also through updates.
 
@@ -41,7 +41,7 @@ Your labels are saved in the folder `labels`. To update, run `docker compose pul
 | Brother | QL-500, QL-550, QL-560, QL-570, QL-580N, QL-600, QL-650TD, QL-700, QL-710W, QL-720NW, QL-800, QL-810W, QL-820NWB, QL-1050, QL-1060N, QL-1100, QL-1110NWB, QL-1115NWB |
 | Brother | PT-D410, PT-D460BT, PT-D610BT, PT-E310BT, PT-E550W, PT-E560BT, PT-P700, PT-P710BT, PT-P750W, PT-P900, PT-P900W, PT-P910BT, PT-P950NW |
 | Brother | VC-500W in full color |
-| DYMO | LabelWriter 450, 450 Turbo, 450 Twin Turbo, 450 Duo, 4XL, SE450 |
+| DYMO | LabelWriter 450, 450 Turbo, 450 Twin Turbo, 450 Duo (label side), 4XL, SE450 |
 | Epson and others | ESC/POS receipt printers, e.g., TM-T20II, TM-T20III, TM-P20, TM-P20II, TM-P60II, TM-P80, TM-P80II, TM-m10, TM-m30, TM-m30II, TM-m30III, TM-m50 |
 | Nelko | P21 |
 | Niimbot | B1, B1 Pro, B18, B21, B21 C2B, B21 L2B, B21 Pro, B21S, B21S C2B, B3S, D11, D11-H, D11S, D101, D110, D110_M, H1S, M2-H, N1 |
@@ -59,7 +59,7 @@ Their labels and connections: [Printers](docs/printers.md).
 - **Ready-made labels:** about 740 in English and German, e.g., addresses, safety signs, name badges and pictures for kids.
 - **Printing:** copies, cutting, a print queue, and every label printed can be printed again.
 - **Everywhere:** on phones too, installed like an app, in dark mode.
-- **Several printers:** on USB, the network or Bluetooth, found by themselves.
+- **Several printers:** on USB, the network or Bluetooth, most found by themselves, the others added in the Settings.
 - **[Scan to print](docs/scan.md):** a barcode scanner or the camera prints a label for each code.
 - **Other programs:** [Grocy](docs/grocy.md), [Homebox](docs/homebox.md), [Home Assistant](docs/home-assistant.md), [Paperless-ngx](docs/paperless.md) and [AI assistants](docs/mcp.md) print through Labelburg.
 

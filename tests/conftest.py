@@ -6,11 +6,13 @@ import threading
 
 import pytest
 
-from app.labeldesigner import bluetooth, print_queue, print_store, printer, printer_settings
-from app.labeldesigner.drivers import backends, base, devices, transports, usbip
+from app.labeldesigner import bluetooth, print_queue, print_store, printer
+from app.labeldesigner.drivers import base, devices, transports, usbip
 from app.labeldesigner.drivers.brother import usb
 from app.labeldesigner.drivers import escpos as escpos_driver
 from app.labeldesigner.drivers.escpos import protocol as escpos
+
+from tests.isolation import isolate
 
 
 LABELS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'labels')
@@ -68,25 +70,7 @@ def only_this_host(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def printer_output(tmp_path, monkeypatch):
-    # Keep lock files and simulated labels of the tests out of the system temp
-    # directory and the working tree
-    monkeypatch.setattr(devices, 'LOCK_DIR', str(tmp_path))
-    monkeypatch.setattr(printer, 'SIMULATED_LABELS_DIR', str(tmp_path / 'simulated_labels'))
-    # Network printers of the machine running the tests are neither detected
-    # nor discovered.
-    # Tests of USB detection fake the devices they need.
-    monkeypatch.setattr(printer, 'ARP_TABLE', os.devnull)
-    # Nor are the device IDs of its USB printers read
-    monkeypatch.setattr(devices, 'USB_DEVICE_ID', str(tmp_path / 'no-usb-device-id-{name}'))
-    monkeypatch.setattr(devices, 'USB_DESCRIPTOR', str(tmp_path / 'no-usb-descriptor-{name}-{field}'))
-    # Nor its printers on PyUSB, nor those it shares over USB/IP
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
-    monkeypatch.setattr(backends, 'USBIP_HOST', str(tmp_path / 'no-usbip-host'))
-    monkeypatch.setattr(printer, 'NETWORK_DISCOVERY', False)
-    monkeypatch.setattr(printer, 'BLUETOOTH_DISCOVERY', False)
-    # Nor the printer settings of a server run from here, e.g. with
-    # docker-compose.yml, which keeps them in labels/
-    monkeypatch.setattr(printer_settings, 'FILE', '.printers-of-the-tests.json')
+    isolate(monkeypatch.setattr, str(tmp_path))
     # Nor the status requests the printers of other tests left unanswered
     monkeypatch.setattr(usb, '_unanswered', {})
     monkeypatch.setattr(usb, '_asked', {})
