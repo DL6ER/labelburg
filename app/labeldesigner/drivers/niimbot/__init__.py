@@ -12,7 +12,7 @@ from dataclasses import replace
 
 from PIL import Image
 
-from .. import backends, bitmap, devices, progress
+from .. import backends, bitmap, devices, progress, transports
 from ..base import Driver, network_status
 from ..labels import FormFactor, Label
 from . import calibration, models, protocol
@@ -398,6 +398,8 @@ class Niimbot(Driver):
         known = _told_models.get(devices.lock_key(device))
         if devices.lock_key(device) in _to_ask and known and known[0] and known[0] not in models.PRINTED:
             return self._refused(device, model, known[0])
+        if device.startswith('bt://') and _over_le(model):
+            transports.after_classic_search()
         with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:
             if not acquired:
                 return devices.busy_state(device, network_status(device, model))

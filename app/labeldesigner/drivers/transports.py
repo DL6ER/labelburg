@@ -36,8 +36,8 @@ GIVE_WAY_WITHIN = 0.05
 # the adapter is setting up a link to the printer already, see rfcomm()
 ALREADY_WAIT = 0.5
 # Seconds a connection on Bluetooth LE waits at most for a search of classic
-# Bluetooth to end, see LeLink
-CLASSIC_SEARCH_WAIT = bluetooth.CLASSIC_SEARCH + 2
+# Bluetooth to end beyond the longest one, see after_classic_search()
+SEARCH_ENDS = 2
 
 
 def bt_address(device: str, channel: int) -> tuple[str, int]:
@@ -154,6 +154,17 @@ def rfcomm(device: str, channel: int) -> socket.socket:
             if e.errno != errno.EALREADY or time.monotonic() + ALREADY_WAIT >= deadline:
                 raise
         _pause(ALREADY_WAIT)
+
+
+def after_classic_search():
+    """Wait while classic Bluetooth is searched, giving way as connect() does:
+    Linux holds a connection on Bluetooth LE until the search ends and may
+    fail it then. At most as long as the longest search, which resolves
+    names after CLASSIC_SEARCH, see bluetooth.discover(). A status query
+    waits before it locks the printer, so that a job does not wait for it."""
+    deadline = time.monotonic() + bluetooth.CLASSIC_SEARCH + bluetooth.NAME_WAIT + SEARCH_ENDS
+    while devices.classic_search.is_set() and time.monotonic() < deadline:
+        _pause(GIVE_WAY_WITHIN)
 
 
 def _pause(seconds: float):
@@ -400,11 +411,8 @@ class LeLink:
     def _connected(self) -> socket.socket:
         """A connection to the printer, set up once more where the adapter
         could not, e.g. as a search on it ended: Linux tells ENOSYS. Not while
-        classic Bluetooth is searched, which Linux lets it wait for and then
-        may fail it."""
-        deadline = time.monotonic() + CLASSIC_SEARCH_WAIT
-        while devices.classic_search.is_set() and time.monotonic() < deadline:
-            _pause(GIVE_WAY_WITHIN)
+        classic Bluetooth is searched, see after_classic_search()."""
+        after_classic_search()
         for again in (False, True):
             s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
             s.settimeout(CONNECT_WAIT)

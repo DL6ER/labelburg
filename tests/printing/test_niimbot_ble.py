@@ -272,6 +272,47 @@ def test_b1_is_connected_for_a_print_once_a_search_of_classic_bluetooth_ended(b1
     assert le.tries == 1 and outcome(b1, response[0]) == ('printed', '')
 
 
+def test_b1_is_printed_on_while_its_status_query_waits_for_a_search_of_classic_bluetooth(b1, le, monkeypatch):
+    # The query waits before it locks the printer, the print does not wait
+    # for the lock longer than DEVICE_LOCK_TIMEOUT
+    monkeypatch.setattr(devices, 'DEVICE_LOCK_TIMEOUT', 0.5)
+    monkeypatch.setattr(devices, 'STATUS_LOCK_TIMEOUT', 0.2)
+    devices.classic_search.set()
+    printing, response = b1.application.test_client(), []
+    asked = threading.Thread(target=lambda: b1.get(STATUS), daemon=True)
+    printed = threading.Thread(target=lambda: response.append(printing.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT})), daemon=True)
+    try:
+        asked.start()
+        time.sleep(0.2)
+        printed.start()
+        time.sleep(1.0)
+        assert le.tries == 0
+    finally:
+        devices.classic_search.clear()
+    printed.join(10)
+    asked.join(10)
+    assert outcome(b1, response[0]) == ('printed', '')
+
+
+def test_b1_waits_for_a_search_of_classic_bluetooth_that_resolves_names(le, monkeypatch):
+    # The longest search resolves names for NAME_WAIT after CLASSIC_SEARCH
+    monkeypatch.setattr(bluetooth, 'CLASSIC_SEARCH', 0.3)
+    monkeypatch.setattr(bluetooth, 'NAME_WAIT', 0.6)
+    monkeypatch.setattr(transports, 'SEARCH_ENDS', 0.2)
+    devices.classic_search.set()
+    kept = threading.Thread(target=lambda: transports.release(DEVICE, transports.kept_le(
+        DEVICE, NIIMBOT, error=protocol.NiimbotError, no_answer=protocol.NoAnswer)), daemon=True)
+    try:
+        kept.start()
+        time.sleep(0.8)
+        assert le.tries == 0
+    finally:
+        devices.classic_search.clear()
+    kept.join(5)
+    assert le.tries == 1
+
+
 def test_b1_on_bluetooth_le_tells_it_needs_python_3_14(b1, le, monkeypatch):
     # Before Python 3.14 an L2CAP address has no address type
     monkeypatch.delattr(protocol.socket, 'BDADDR_LE_PUBLIC')
