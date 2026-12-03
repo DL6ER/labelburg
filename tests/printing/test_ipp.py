@@ -338,6 +338,7 @@ def _self_signed(tmp_path):
 
 def test_ipps_takes_the_certificate_of_the_printer(tmp_path):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(_self_signed(tmp_path))
     printer = Recording(context)
     try:
