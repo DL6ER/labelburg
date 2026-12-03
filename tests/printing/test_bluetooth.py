@@ -281,7 +281,7 @@ def test_no_bluetooth_search_without_automatic_detection(detecting):
 def two_adapters(monkeypatch):
     """Two adapters, a search that takes a while and hears the B1 on the
     first, the timeouts it was given. Its event is set as it begins."""
-    monkeypatch.setattr(bluetooth, '_adapters', lambda: 2)
+    monkeypatch.setattr(bluetooth, '_adapters', lambda looked=0.0: 2)
     searches = types.SimpleNamespace(timeouts=[], began=threading.Event())
 
     def searching(timeout, classic):
@@ -322,15 +322,6 @@ def test_a_search_ends_once_the_adapters_stopped_searching(management):
     assert fake.incoming == []
 
 
-def test_a_printer_is_searched_for_again_where_the_adapters_refused_the_search(management, monkeypatch):
-    # e.g. as another program searches, next to Home Assistant
-    monkeypatch.setattr(bluetooth, '_adapters', adapters_on)
-    fake = management(controllers=(1, 0), start_status=0x0a)
-    for _ in range(2):
-        assert bluetooth.adapter_reaching(B1) == socket.BDADDR_ANY
-    assert len([op for op, _, _ in fake.sent if op == 0x0023]) == 4
-
-
 @pytest.mark.parametrize('settings, on', [({}, 3), ({1: 1 << 9, 2: 1 << 0}, 1)])
 def test_only_adapters_on_with_bluetooth_le_are_counted(management, settings, on):
     # The others are not searched either
@@ -346,3 +337,73 @@ def test_adapters_that_cannot_be_read_are_none_and_told(monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger=bluetooth.__name__):
         assert adapters_on() == 0
     assert 'The Bluetooth adapters cannot be read: [Errno 1] Operation not permitted' in caplog.text
+
+
+def test_a_search_without_an_adapter_on_ends_at_once(management, monkeypatch):
+    # Not after its timeout: e.g. a classic search held devices.classic_search
+    fake = management(controllers=(0,), settings={0: 0})
+    waits = []
+    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: waits.append(t) or (r if fake.incoming else [], [], []))
+    assert bluetooth.discover(5, classic=True) == []
+    assert max(waits) <= bluetooth.ADAPTERS_WAIT and not [op for op, _, _ in fake.sent if op == 0x0023]
+
+
+def test_a_search_that_runs_is_not_waited_for_where_told_so(two_adapters):
+    # e.g. by a connection in the printer's lock
+    with bluetooth._searching:
+        assert bluetooth.adapter_reaching(B1, wait=0) == socket.BDADDR_ANY
+    assert two_adapters.timeouts == []
+
+
+def test_adapters_are_counted_again_only_after_a_while_or_a_look(management, monkeypatch, caplog):
+    fake = management(controllers=(1, 0))
+    assert (adapters_on(), adapters_on()) == (2, 2)
+    assert len([op for op, _, _ in fake.sent if op == 0x0003]) == 1
+    assert adapters_on(looked=time.monotonic() + 1) == 2
+    assert len([op for op, _, _ in fake.sent if op == 0x0003]) == 2
+    # Told once while kept, not at each status query
+    monkeypatch.setattr(bluetooth, '_counted', None)
+    monkeypatch.setattr(bluetooth.socket, 'socket', lambda *args: (_ for _ in ()).throw(PermissionError(errno.EPERM, 'Operation not permitted')))
+    with caplog.at_level(logging.INFO, logger=bluetooth.__name__):
+        assert (adapters_on(), adapters_on()) == (0, 0)
+    assert caplog.text.count('cannot be read') == 1
+
+
+class ShortIndexList(Management):
+    """Tells more controllers than its index list holds."""
+
+    def send(self, data):
+        if struct.unpack_from('<H', data)[0] == 0x0003:
+            self.incoming.append(event(0x0001, 0xffff, struct.pack('<HBH', 0x0003, 0, 5) + struct.pack('<H', 0)))
+            return len(data)
+        return super().send(data)
+
+
+def test_adapters_that_tell_too_little_are_none(monkeypatch):
+    fake = ShortIndexList()
+    monkeypatch.setattr(bluetooth.socket, 'socket', fake)
+    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: (r if fake.incoming else [], [], []))
+    assert adapters_on() == 0
+
+
+def test_a_printer_whose_search_was_refused_is_searched_for_again_a_while_later(management, monkeypatch):
+    # Not at each status query while another program keeps searching
+    monkeypatch.setattr(bluetooth, '_adapters', adapters_on)
+    monkeypatch.setattr(bluetooth, 'REFUSED_AGAIN', 0.2)
+    fake = management(controllers=(1, 0), start_status=0x0a)
+    for _ in range(2):
+        bluetooth.adapter_reaching(B1)
+    assert len([op for op, _, _ in fake.sent if op == 0x0023]) == 2
+    time.sleep(0.3)
+    bluetooth.adapter_reaching(B1)
+    assert len([op for op, _, _ in fake.sent if op == 0x0023]) == 4
+
+
+@pytest.mark.parametrize('timeout', [5, 15])
+def test_a_search_of_classic_bluetooth_tells_when_it_ends_at_the_latest(monkeypatch, timeout):
+    # Resolving names after CLASSIC_SEARCH, also one asked for longer
+    told = []
+    monkeypatch.setattr(bluetooth, '_discover', lambda timeout, classic: (told.append(bluetooth.classic_ends - time.monotonic()), ([], True))[1])
+    bluetooth.discover(timeout, classic=True)
+    longest = 2 * bluetooth.ADAPTERS_WAIT + max(timeout, bluetooth.CLASSIC_SEARCH) + bluetooth.NAME_WAIT
+    assert longest - 0.5 < told[0] <= longest and bluetooth.classic_ends is None

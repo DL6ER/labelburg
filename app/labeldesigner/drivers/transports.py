@@ -36,8 +36,8 @@ GIVE_WAY_WITHIN = 0.05
 # the adapter is setting up a link to the printer already, see rfcomm()
 ALREADY_WAIT = 0.5
 # Seconds a connection on Bluetooth LE waits at most for a search of classic
-# Bluetooth to end beyond the longest one, see after_classic_search()
-SEARCH_ENDS = 2
+# Bluetooth beyond the end the search told, see after_classic_search()
+SEARCH_ENDS = 1
 
 
 def bt_address(device: str, channel: int) -> tuple[str, int]:
@@ -157,20 +157,26 @@ def rfcomm(device: str, channel: int) -> socket.socket:
 
 
 def ready_le(device: str):
-    """Ready to connect to a printer on Bluetooth LE: its adapter searched
-    for and no search of classic Bluetooth running. A status query gets so
-    before it locks the printer, which a job waits for meanwhile."""
-    bluetooth.adapter_reaching(bt_address(device, 0)[0], devices.looked)
+    """Ready to connect to a printer on Bluetooth LE, as a status query gets
+    before it locks the printer, which a job waits for meanwhile: its adapter
+    searched for and no search of classic Bluetooth running, see _connected()."""
+    kept = _kept.get(devices.lock_key(device))
+    if kept is not None and not kept.broken:
+        return
+    # A search of classic Bluetooth searches Bluetooth LE too
+    if not devices.classic_search.is_set():
+        bluetooth.adapter_reaching(bt_address(device, 0)[0], devices.looked)
     after_classic_search()
 
 
 def after_classic_search():
     """Wait while classic Bluetooth is searched, which a connection on Bluetooth
-    LE set up meanwhile may fail as it ends, at most the longest search."""
+    LE set up meanwhile may fail as it ends, at most until that search ends."""
     waits = time.monotonic()
     while devices.classic_search.is_set():
-        began = bluetooth.classic_began or waits
-        if time.monotonic() >= began + bluetooth.CLASSIC_SEARCH + bluetooth.NAME_WAIT + SEARCH_ENDS:
+        # One that waits for another search ends at most a search later
+        ends = bluetooth.classic_ends or waits + 2 * bluetooth.search_seconds(bluetooth.CLASSIC_SEARCH, True)
+        if time.monotonic() >= ends + SEARCH_ENDS:
             return
         _pause(GIVE_WAY_WITHIN)
 
@@ -418,24 +424,33 @@ class LeLink:
 
     def _connected(self) -> socket.socket:
         """A connection to the printer, set up once more where the adapter
-        could not, e.g. as a search on it ended: Linux tells ENOSYS."""
+        could not, e.g. as a search on it ended: Linux tells ENOSYS. Not
+        waiting for another search, as the printer is locked."""
         for again in (False, True):
             s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
             s.settimeout(CONNECT_WAIT)
             try:
-                s.bind((bluetooth.adapter_reaching(self.mac, devices.looked), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                s.bind((bluetooth.adapter_reaching(self.mac, devices.looked, wait=0), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
                 after_classic_search()
                 connect(s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
                 return s
             except TimeoutError as e:
                 s.close()
+                bluetooth.forget(self.mac)
                 # Not advertising, e.g. switched off: as classic Bluetooth
                 # tells of a printer it cannot page
                 raise OSError(errno.EHOSTDOWN, 'Host is down') from e
+            except devices.GaveWay:
+                s.close()
+                raise
             except OSError as e:
                 s.close()
                 if e.errno != errno.ENOSYS or again:
+                    bluetooth.forget(self.mac)
                     raise
+            except BaseException:
+                s.close()
+                raise
 
     def _ask(self, op: int, data: bytes) -> bytes | None:
         """The answer to an attribute request, None if the printer has no

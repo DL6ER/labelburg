@@ -85,7 +85,7 @@ def printer_output(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, 'NETWORK_DISCOVERY', False)
     monkeypatch.setattr(printer, 'BLUETOOTH_DISCOVERY', False)
     # Nor are its Bluetooth adapters counted: one, no printer is searched for
-    monkeypatch.setattr(bluetooth, '_adapters', lambda: 1)
+    monkeypatch.setattr(bluetooth, '_adapters', lambda looked=0.0: 1)
     # Nor the printer settings of a server run from here, e.g. with
     # docker-compose.yml, which keeps them in labels/
     monkeypatch.setattr(printer_settings, 'FILE', '.printers-of-the-tests.json')
@@ -117,6 +117,8 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(devices, '_looked_for', {})
     monkeypatch.setattr(bluetooth, 'heard_by', {})
     monkeypatch.setattr(bluetooth, '_sought', {})
+    monkeypatch.setattr(bluetooth, '_refused', {})
+    monkeypatch.setattr(bluetooth, '_counted', None)
 
 
 @pytest.fixture(autouse=True)
