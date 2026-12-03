@@ -13,7 +13,7 @@ from app.labeldesigner import tape
 from app.labeldesigner.drivers import devices, nelko, progress, transports
 from app.labeldesigner.drivers.nelko import protocol
 from app.labeldesigner.drivers.tspl import protocol as tspl
-from tests.helpers import make_client, outcome
+from tests.helpers import closed, closing_soon, make_client, outcome
 from tests.printing.test_rfcomm_printers import DEVICE, MAC, STATUS, TEXT, OnBluetooth, Sockets
 
 MODEL = 'Nelko/P21'
@@ -329,11 +329,13 @@ def test_p21_connection_closes_once_unused(p21, monkeypatch):
 
 
 def test_p21_that_saves_energy_is_connected_for_each_use(p21, monkeypatch):
+    closing_soon(monkeypatch)
     monkeypatch.setattr(devices, 'saving_energy', frozenset({devices.lock_key(DEVICE)}))
     nelko.DRIVER.status(DEVICE, MODEL)
+    assert closed(p21, 1)
     nelko.DRIVER.ask_again(DEVICE)
     nelko.DRIVER.status(DEVICE, MODEL)
-    assert p21.addresses == [(MAC, 1), (MAC, 1)] and p21.closed == 2
+    assert closed(p21, 2) and p21.addresses == [(MAC, 1), (MAC, 1)]
 
 
 @pytest.mark.parametrize('name, found', [('P21', True), ('P21_1234', True), ('P210', False), ('B1-123', False)])
