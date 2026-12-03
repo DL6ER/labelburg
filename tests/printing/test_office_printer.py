@@ -406,14 +406,17 @@ def test_the_settings_are_read_outside_the_lock_of_the_sheets(tmp_path, laser, m
 
 
 def test_a_sheet_preview_asks_for_its_printer_only_where_it_needs_it(tmp_path, laser, monkeypatch):
-    # For the lines to cut along set for it, or where its sheet goes on
+    # For the lines to cut along set for it on the whole sheet, or where its
+    # sheet goes on
     client = client_of(tmp_path, laser)
     resolved, resolve = [], routes._resolved_printer
     monkeypatch.setattr(routes, '_resolved_printer', lambda *a: resolved.append(a) or resolve(*a))
     data = {'label_size': 'sheet-l7160', 'high_res': '0', 'text': BLACK}
-    assert client.post(f'{API}/preview', data={**data, 'cut_lines': '1'}).status_code == 200
+    # As the label designer asks: the label alone
+    assert client.post(f'{API}/preview', data={**data, 'sheet_start': '3'}).status_code == 200
+    assert client.post(f'{API}/preview', data={**data, 'whole_sheet': '1', 'cut_lines': '1'}).status_code == 200
     assert not resolved
-    assert client.post(f'{API}/preview', data=data).status_code == 200
+    assert client.post(f'{API}/preview', data={**data, 'whole_sheet': '1'}).status_code == 200
     assert len(resolved) == 1
 
 

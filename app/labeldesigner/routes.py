@@ -1886,12 +1886,13 @@ def preview_from_image():
         values = request.values.to_dict(flat=True)
         model, settings, device = None, {}, None
         # Made as printed: the label size and the quality the request leaves
-        # out as set for its printer, the label designer sends both; of a
-        # sheet of labels also the lines to cut along, and where it goes on
+        # out as set for its printer, the label designer sends both; where a
+        # sheet goes on, and the lines to cut along of a whole sheet of labels
         start = values.get('sheet_start')
         if (any(values.get(key) in (None, '') for key in ('label_size', 'high_res'))
                 or isinstance(start, str) and start.strip().lower() == 'next'
-                or sheets.is_paper(label_of(values.get('label_size'))) and values.get('cut_lines') in (None, '')):
+                or sheets.is_paper(label_of(values.get('label_size'))) and _whole_or(values.get('whole_sheet'), 0) != 0
+                and values.get('cut_lines') in (None, '')):
             device, model = _resolved_printer(values.get('printer'), values.get('model'))
             settings = _settings_of(device)
             # Without a label size it is made for the loaded tape, as printed
