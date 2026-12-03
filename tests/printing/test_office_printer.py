@@ -599,11 +599,24 @@ def test_queue_of_cups_of_a_label_printer_stays_another_printer(fake_printer):  
     assert adding.identify(f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print', 'local')['model'] == 'Other/IPP'
 
 
-def test_queue_of_cups_of_a_label_printer_that_tells_nothing_loaded_stays_another_printer(fake_printer):  # noqa: F811
+@pytest.mark.parametrize('cups', [attribute(ipp.TAG_URI, 'printer-uri-supported', b'ipp://localhost:631/printers/Zebra'),
+                                  attribute(ipp.TAG_ENUM, 'printer-type', struct.pack('>i', 0x801046))], ids=['uri', 'type'])
+def test_queue_of_cups_of_a_label_printer_that_tells_nothing_loaded_stays_another_printer(fake_printer, monkeypatch, cups):  # noqa: F811
     # A4 among the paper it takes alone makes no office printer
-    fake_printer['body'] = printer_attributes(loaded=None, resolutions=(300,), default=300)[:-1] \
+    fake_printer['body'] = printer_attributes(loaded=None, resolutions=(300,), default=300)[:-1] + cups \
         + keywords('media-supported', 'iso_a4_210x297mm', 'custom_62x100mm_62x100mm') + b'\x03'
+    asked, ask = [], other.ask
+    monkeypatch.setattr(other, 'ask', lambda device, attributes: asked.extend(attributes) or ask(device, attributes))
     assert adding.identify(f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print', 'local')['model'] == 'Other/IPP'
+    assert {'printer-uri-supported', 'printer-type'} <= set(asked)
+
+
+def test_office_printer_that_tells_no_kind_and_nothing_loaded_goes_by_the_paper_it_takes(fake_printer):  # noqa: F811
+    # printer-kind is told by printers of IPP 2.0 on only
+    fake_printer['body'] = printer_attributes(formats=('application/pdf', 'image/pwg-raster'), types=('sgray_8',), resolutions=(300, 600), default=600,
+                                              loaded=None, name=b'HP LaserJet 1320')[:-1] \
+        + attribute(ipp.TAG_URI, 'printer-uri-supported', b'ipp://127.0.0.1/ipp/print') + keywords('media-supported', 'iso_a4_210x297mm') + b'\x03'
+    assert adding.identify(f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print', 'local')['model'] == OFFICE
 
 
 def test_paper_the_printer_leaves_blank_is_told_where_labels_lie_in_it(tmp_path, monkeypatch):

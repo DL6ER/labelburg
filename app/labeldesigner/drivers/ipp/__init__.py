@@ -14,6 +14,7 @@ import logging
 import re
 import time
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 from PIL import Image
 
@@ -69,6 +70,8 @@ NO_PAGES = tuple(NO_PAGE.format(name) for name in catalog.PAGE_NAMES.values())
 # What tells a label printer from others, e.g. an office printer that takes
 # the same formats
 LABEL_SIGNS = ('printer-kind', 'media-ready', 'media-col-ready')
+# What tells a queue of CUPS: its path, and printer-type, which CUPS alone tells
+QUEUE_SIGNS = ('printer-uri-supported', 'printer-type')
 LABEL_KINDS = {'label', 'roll'}
 TIMEOUT = 3.0
 # Seconds to connect for a job, which may then take as long as _waited() tells
@@ -184,16 +187,23 @@ def _roll(media) -> bool:
     return _labels(media) and _page(media) not in documents.PAGES.values()
 
 
+def _queue_of_cups(attributes: dict) -> bool:
+    """Whether a printer is a queue of CUPS, see QUEUE_SIGNS."""
+    uris = [uri for uri in _listed(attributes.get('printer-uri-supported')) if isinstance(uri, str)]
+    return 'printer-type' in attributes or any(urlsplit(uri).path.startswith(('/printers/', '/classes/')) for uri in uris)
+
+
 def office(attributes: dict) -> str | None:
     """OFFICE for a printer of documents with A4 or US Letter paper loaded,
-    also a sheet of labels, of printer-kind document among its media where
-    it tells none loaded, that takes a format pages are sent in, else None.
-    A queue of CUPS of a label printer lists A4 among its media, and a
-    Brother MFC-L3760CDW label among its printer-kind."""
+    also a sheet of labels, among its media where it tells none loaded and
+    printer-kind document, or no printer-kind and is no queue of CUPS, that
+    takes a format pages are sent in, else None. A queue of CUPS of a label
+    printer lists A4 among its media, and a Brother MFC-L3760CDW label among
+    its printer-kind."""
     kinds = set(_listed(attributes.get('printer-kind')))
     ready = [media for key in ('media-ready', 'media-col-ready') for media in _listed(attributes.get(key))]
     told = {_page(media) for media in ready} - {None}
-    if not told and 'document' in kinds:
+    if not told and ('document' in kinds or not kinds and not _queue_of_cups(attributes)):
         told = {name for name in _listed(attributes.get('media-supported')) if isinstance(name, str)}
     if kinds & LABEL_KINDS and 'document' not in kinds or any(map(_roll, ready)) or not told & set(documents.PAGES.values()):
         return None

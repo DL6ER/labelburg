@@ -29,7 +29,7 @@ MAX_LENGTH = 200
 # What a network printer is asked over IPP, also whether it is one for
 # "Other printer"
 IDENTITY = ('printer-make-and-model', 'printer-device-id')
-ASKED_OVER_IPP = tuple(dict.fromkeys((*IDENTITY, *other.OFFERED, *other.LABEL_SIGNS, 'media-supported')))
+ASKED_OVER_IPP = tuple(dict.fromkeys((*IDENTITY, *other.OFFERED, *other.LABEL_SIGNS, *other.QUEUE_SIGNS, 'media-supported')))
 # The fields of a device ID that are told, not its serial number
 FIELDS = ('MFG', 'MDL', 'CMD', 'CLS', 'DES')
 

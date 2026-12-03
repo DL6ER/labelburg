@@ -460,7 +460,7 @@ def test_identity_is_asked_for_over_ipp():
     assert request['requested-attributes'] == [
         'printer-make-and-model', 'printer-device-id', 'printer-state', 'printer-state-reasons', 'media-col-ready',
         'document-format-supported', 'pwg-raster-document-type-supported', 'pwg-raster-document-resolution-supported',
-        'printer-resolution-default', 'printer-kind', 'media-ready', 'media-supported']
+        'printer-resolution-default', 'printer-kind', 'media-ready', 'printer-uri-supported', 'printer-type', 'media-supported']
 
 
 def test_network_printer_no_driver_claims_is_an_other_printer(fake_printer, connections):  # noqa: F811
