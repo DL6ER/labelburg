@@ -2,7 +2,7 @@
 and asks no printer of the machine it runs on and writes only into folder."""
 import os
 
-from app.labeldesigner import printer, printer_settings
+from app.labeldesigner import bluetooth, printer, printer_settings
 from app.labeldesigner.drivers import backends, devices
 
 
@@ -26,6 +26,8 @@ def isolate(patch, folder: str):
     patch(backends, 'USBIP_HOST', os.path.join(folder, 'no-usbip-host'))
     patch(printer, 'NETWORK_DISCOVERY', False)
     patch(printer, 'BLUETOOTH_DISCOVERY', False)
+    # Nor are its Bluetooth adapters counted: one, no printer is searched for
+    patch(bluetooth, '_adapters', lambda looked=0.0: 1)
     # Nor the printer settings of a server run from here, e.g. with
     # docker-compose.yml, which keeps them in labels/
     patch(printer_settings, 'FILE', '.printers-of-the-tests.json')
