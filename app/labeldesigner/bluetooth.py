@@ -9,6 +9,7 @@ import logging
 import select
 import socket
 import struct
+import threading
 import time
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,27 @@ POWERED, LOW_ENERGY = 1 << 0, 1 << 9
 # The adapter that heard each device best at the last search that found it,
 # by the device's address
 heard_by: dict[str, str] = {}
+# Seconds a device on Bluetooth LE no search heard is searched for
+FIND_WAIT = 3.0
+# Seconds a connection waits at most for a search of Bluetooth LE that runs,
+# e.g. the label designer's of 5 s, see adapter_reaching()
+SEARCH_WAIT = 8.0
+# When adapter_reaching() last searched for each device no search heard, by address
+_sought: dict[str, float] = {}
+# Until when a device whose search the adapters refused is not searched for again, by address
+_refused: dict[str, float] = {}
+# Seconds before then, e.g. while another program searches
+REFUSED_AGAIN = 30.0
+# One search at a time: the kernel refuses another on an adapter that searches
+_searching = threading.Lock()
+# When the search of classic Bluetooth that runs ends at the latest, see discover()
+classic_ends: float | None = None
+# Seconds the adapters are given to tell what they are and that they stopped searching
+ADAPTERS_WAIT = 1.0
+# How many adapters are on with Bluetooth LE and when that was read, see _adapters()
+_counted: tuple[float, int] | None = None
+# Seconds that count is kept
+COUNT_KEPT = 60.0
 
 
 def _command(op: int, index: int, params: bytes = b'') -> bytes:
@@ -62,6 +84,89 @@ def adapter_for(address: str) -> str:
     return heard_by.get(address.upper(), socket.BDADDR_ANY)
 
 
+def adapter_reaching(address: str, looked: float = 0.0, wait: float = SEARCH_WAIT) -> str:
+    """adapter_for() a device on Bluetooth LE, searched for first where more
+    than one adapter is on, once until a look at looked. Waits wait seconds at
+    most for a search that runs, whose result may tell it."""
+    address = address.upper()
+    if _to_search(address, looked) and _adapters(looked) > 1 and _searching.acquire(timeout=wait if wait > 0 else -1, blocking=wait > 0):
+        try:
+            if _to_search(address, looked):
+                began = time.monotonic()
+                if _discover(FIND_WAIT, False)[1]:
+                    _sought[address] = began
+                else:
+                    _refused[address] = began + REFUSED_AGAIN
+        finally:
+            _searching.release()
+    return adapter_for(address)
+
+
+def _to_search(address: str, looked: float) -> bool:
+    return (address not in heard_by and _sought.get(address, float('-inf')) < looked
+            and time.monotonic() >= _refused.get(address, float('-inf')))
+
+
+def forget(address: str):
+    """A device not reached through the adapter that heard it, e.g. one
+    removed since: it is searched for again."""
+    heard_by.pop(address.upper(), None)
+
+
+def search_seconds(timeout: float, classic: bool) -> float:
+    """How long discover() searches at most, see _discover()."""
+    return 2 * ADAPTERS_WAIT + (max(timeout, CLASSIC_SEARCH) + NAME_WAIT if classic else timeout)
+
+
+def _adapters(looked: float = 0.0) -> int:
+    """How many adapters are on with Bluetooth LE, as discover() searches them.
+    Read again after COUNT_KEPT seconds or a look at looked."""
+    global _counted
+    now = time.monotonic()
+    if _counted is not None and now - _counted[0] < COUNT_KEPT and _counted[0] >= looked:
+        return _counted[1]
+    try:
+        with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as sock:
+            sock.bind((HCI_DEV_NONE, HCI_CHANNEL_CONTROL))
+            count = len(_le_adapters(sock))
+    except OSError as e:
+        logger.info('The Bluetooth adapters cannot be read: %s', e)
+        count = 0
+    _counted = (now, count)
+    return count
+
+
+def _le_adapters(sock) -> dict[int, str]:
+    """The adapters that are on with Bluetooth LE, by index: their address."""
+    sock.send(_command(READ_INDEX_LIST, HCI_DEV_NONE))
+    adapters, unasked = {}, None
+    deadline = time.monotonic() + ADAPTERS_WAIT
+    while unasked is None or unasked:
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([sock], [], [], left)[0]:
+            break
+        data = sock.recv(1024)
+        if len(data) < 9 or struct.unpack_from('<H', data)[0] != COMMAND_COMPLETE:
+            continue
+        at, (op, status) = struct.unpack_from('<H', data, 2)[0], struct.unpack_from('<HB', data, 6)
+        params = data[6:6 + struct.unpack_from('<H', data, 4)[0]]
+        # One too short for what it tells is left out
+        try:
+            if op == READ_INDEX_LIST and unasked is None:
+                count = struct.unpack_from('<H', params, 3)[0] if not status else 0
+                unasked = set(struct.unpack_from(f'<{count}H', params, 5))
+                for index in unasked:
+                    sock.send(_command(READ_INFO, index))
+            elif op == READ_INFO and unasked and at in unasked:
+                unasked.discard(at)
+                settings = struct.unpack_from('<I', params, 16)[0] if not status and len(params) >= 20 else 0
+                if settings & POWERED and settings & LOW_ENERGY:
+                    adapters[at] = _address(params[3:9])
+        except struct.error:
+            continue
+    return adapters
+
+
 def _device(params: bytes, classic: bool = False) -> dict:
     """A device of a Device Found event: its address, its name and the
     128-bit UUIDs of its services, as far as it advertises them. With
@@ -83,18 +188,35 @@ def discover(timeout: float = 5.0, classic: bool = False) -> list[dict]:
     found by address. With classic on classic Bluetooth too, for
     CLASSIC_SEARCH seconds at least, LE alone on an adapter that refuses
     that. Errors, e.g. without an adapter or the right to search, find
-    nothing."""
-    found, heard = {}, {}
+    nothing. One that another search runs meanwhile waits for it."""
+    global classic_ends
+    with _searching:
+        classic_ends = time.monotonic() + search_seconds(timeout, classic) if classic else None
+        try:
+            return _discover(timeout, classic)[0]
+        finally:
+            classic_ends = None
+
+
+def _discover(timeout: float, classic: bool) -> tuple[list[dict], bool]:
+    """discover(), and whether an adapter searched."""
+    global _counted
+    found, heard, ran = {}, {}, False
     # The adapters searched, by index: their address and what is searched
-    adapters, kinds, unasked, searching = {}, {}, None, set()
+    adapters, kinds, searching = {}, {}, set()
     try:
         with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as sock:
             sock.bind((HCI_DEV_NONE, HCI_CHANNEL_CONTROL))
-            sock.send(_command(READ_INDEX_LIST, HCI_DEV_NONE))
+            adapters = _le_adapters(sock)
+            _counted = (time.monotonic(), len(adapters))
+            for at in adapters:
+                kinds[at] = (LE | CLASSIC) if classic else LE
+                sock.send(_command(START_DISCOVERY, at, bytes([kinds[at]])))
+                searching.add(at)
             deadline = time.monotonic() + (max(timeout, CLASSIC_SEARCH) if classic else timeout)
             waited_for_names = False
             try:
-                while (remaining := deadline - time.monotonic()) > 0:
+                while searching and (remaining := deadline - time.monotonic()) > 0:
                     if not select.select([sock], [], [], remaining)[0]:
                         break
                     data = sock.recv(1024)
@@ -104,20 +226,7 @@ def discover(timeout: float = 5.0, classic: bool = False) -> list[dict]:
                     params = data[6:6 + length]
                     if code in (COMMAND_COMPLETE, COMMAND_STATUS) and len(params) >= 3:
                         op, status = struct.unpack_from('<HB', params)
-                        if op == READ_INDEX_LIST and code == COMMAND_COMPLETE:
-                            count = struct.unpack_from('<H', params, 3)[0] if not status else 0
-                            indexes = struct.unpack_from(f'<{count}H', params, 5)
-                            unasked = set(indexes)
-                            for index in indexes:
-                                sock.send(_command(READ_INFO, index))
-                        elif op == READ_INFO and unasked and at in unasked:
-                            unasked.discard(at)
-                            settings = struct.unpack_from('<I', params, 16)[0] if not status and len(params) >= 20 else 0
-                            if settings & POWERED and settings & LOW_ENERGY:
-                                adapters[at], kinds[at] = _address(params[3:9]), (LE | CLASSIC) if classic else LE
-                                sock.send(_command(START_DISCOVERY, at, bytes([kinds[at]])))
-                                searching.add(at)
-                        elif op == START_DISCOVERY and status and at in searching and kinds[at] != LE:
+                        if op == START_DISCOVERY and status and at in searching and kinds[at] != LE:
                             # An adapter without classic Bluetooth
                             logger.debug('Classic Bluetooth is not searched on %s: the search was refused (%#04x)', adapters[at], status)
                             kinds[at] = LE
@@ -147,15 +256,22 @@ def discover(timeout: float = 5.0, classic: bool = False) -> list[dict]:
                             sock.send(_command(CONFIRM_NAME, at, params[:7] + bytes([bool(known['name'])])))
                             if not known['name'] and not waited_for_names:
                                 waited_for_names, deadline = True, deadline + NAME_WAIT
-                    elif code == DISCOVERING and at in searching and len(params) > 1 and not params[1]:
-                        searching.discard(at)
-                    if unasked is not None and not unasked and not searching:
-                        break
+                    elif code == DISCOVERING and at in searching and len(params) > 1:
+                        if params[1]:
+                            ran = True
+                        else:
+                            searching.discard(at)
             finally:
                 for index in adapters:
                     sock.send(_command(STOP_DISCOVERY, index, bytes([kinds[index]])))
+                # Linux fails a connection set up before they stopped
+                stops = time.monotonic() + ADAPTERS_WAIT
+                while searching and (left := stops - time.monotonic()) > 0 and select.select([sock], [], [], left)[0]:
+                    data = sock.recv(1024)
+                    if len(data) >= 8 and struct.unpack_from('<H', data)[0] == DISCOVERING and not data[7]:
+                        searching.discard(struct.unpack_from('<H', data, 2)[0])
     except OSError as e:
         logger.debug('No Bluetooth search: %s', e)
-        return []
+        return [], False
     heard_by.update({address: adapter for address, (_, adapter) in heard.items()})
-    return list(found.values())
+    return list(found.values()), ran

@@ -11,7 +11,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import devices
+from . import devices, transports
 
 # Printers on USB, also shared over USB/IP, and through usblp
 _USB = re.compile(r'(usb|usbip|file)://|/dev/')
@@ -313,19 +313,22 @@ class Driver:
         devices.note_answer(device)
         return state
 
-    def bluetooth_status(self, device: str, query, fresh: bool = False) -> dict:
+    def bluetooth_status(self, device: str, query, fresh: bool = False, le: bool = False) -> dict:
         """The status of a printer on bt://: its last answer from after someone
         last asked to look for printers or a job, see ask_again(),
         where that told no error, so that an error goes once it is fixed, else
         what query() tells. A fresh query, from followed_status(), asks one
         whose connection is kept, so that the connection closes once no label
         designer follows it, but not one that saves energy, see
-        devices.saves_energy(). Other printers are always asked."""
+        devices.saves_energy(). Other printers are always asked. le: one
+        reached on Bluetooth LE, see transports.ready_le()."""
         asked, state = _last_answers.get(devices.lock_key(device), (-1.0, None))
         told = not fresh or devices.saves_energy(device)
         # Whatever its age while classic Bluetooth is searched, which paging it would end
         if state and (told and not state.get('errors') and asked >= devices.asked_to_look or devices.classic_search.is_set()):
             return dict(state)
+        if le:
+            transports.ready_le(device)
         state = query()
         # One a job holds was not asked
         if state.get('status_type') != devices.BUSY_STATUS_TYPE:
