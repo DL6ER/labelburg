@@ -26,7 +26,7 @@ from werkzeug.datastructures import FileStorage
 from werkzeug.exceptions import HTTPException
 from . import drivers
 from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, usbip
-from .drivers.devices import flock_within, look_again
+from .drivers.devices import flock_within, look_again, looked_within
 from .printer import BUSY, DEMO_NAME, NO_FEED, Drawn, PrinterQueue, configured_printers, device_state, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
@@ -1850,11 +1850,17 @@ def openapi_spec():
 _NOTED: set[str] = set()
 
 
+# Seconds after a look for printers in which look=auto does not look again
+LOOK_AUTO = 60
+
+
 @bp.route('/api/printer_status', methods=['GET'])
 def get_printer_status():
     # Printers on Bluetooth that did not answer are looked for again only
-    # when asked, see devices.note_answer()
-    if request.args.get('look') == '1':
+    # when asked, see devices.note_answer(); as the label designer opens its
+    # list of printers (auto) only where no one looked within LOOK_AUTO
+    look = request.args.get('look')
+    if look == '1' or look == 'auto' and not looked_within(LOOK_AUTO):
         look_again()
     added = _added_printers()
     kept = _kept_settings()

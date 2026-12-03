@@ -238,6 +238,11 @@ def note_answer(device_specifier: str, error: Exception | None = None, followed:
         _unanswered.pop(key, None)
 
 
+def looked_within(seconds: float) -> bool:
+    """Whether the label designer looked for printers within seconds."""
+    return bool(looked) and time.monotonic() - looked < seconds
+
+
 def look_again():
     """Look for the printers that did not answer at the next status query,
     once classic Bluetooth is not searched, see unanswered_when_looked()."""

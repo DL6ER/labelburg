@@ -855,7 +855,7 @@ function keepShown(printers, asked) {
 export async function refreshPrinters(look = false) {
     try {
         const asked = { ...settingsSaves };
-        const r = await fetch(API + '/printer_status' + (look ? '?look=1' : ''));
+        const r = await fetch(API + '/printer_status' + (look ? `?look=${look === true ? '1' : look}` : ''));
         const data = await r.json();
         const printers = printersIn(data);
         for (const p of printers) keepTape(p, S.printers.find(o => o.path === p.path && o.name === p.name));

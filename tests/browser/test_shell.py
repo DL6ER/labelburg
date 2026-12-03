@@ -156,31 +156,63 @@ def test_printers_are_asked_again_while_bluetooth_is_searched(designer):
     assert len(asked) == 2
 
 
-def test_opening_the_printers_looks_for_them_once_a_minute(designer):
-    # A printer switched on meanwhile shows without "Look for printers"
-    looked = []
-    designer.on('request', lambda request: '/api/printer_status?look=1' in request.url and looked.append(request.url))
+def opened(designer):
+    """Open the list of printers and wait until its look for printers answered."""
+    designer.evaluate('() => { window.listedBefore = labelEditor.S.printers; }')
+    designer.click('#printerChip')
+    designer.wait_for_function('() => labelEditor.S.printers !== window.listedBefore')
 
-    def looks(count):
-        for _ in range(50):
-            if len(looked) >= count:
-                break
-            designer.wait_for_timeout(100)
-        designer.wait_for_timeout(300)
-        return len(looked) == count
+
+def test_opening_the_printers_looks_for_them(designer):
+    # A printer switched on meanwhile shows without "Look for printers"; the
+    # server looks unless anyone looked within a minute
+    looks = []
+    designer.on('request', lambda request: 'look=' in request.url and looks.append(request.url.split('look=')[1]))
     for _ in range(2):
-        designer.click('#printerChip')
-        designer.wait_for_selector('.pp #look')
+        opened(designer)
+        # The button stays as it is meanwhile
+        assert designer.is_enabled('.pp #look') and designer.inner_text('.pp #look') == 'Look for printers'
         designer.keyboard.press('Escape')
-    assert looks(1)
-    # The button looks at any time
-    designer.click('#printerChip')
+    assert looks == ['auto', 'auto']
+
+
+def test_looking_for_printers_says_so_until_it_is_done(designer):
+    held, release, asked = [], [], []
+    designer.on('request', lambda request: '/api/printer_status' in request.url and asked.append(request.url))
+    designer.route('**/api/printer_status?look=1', lambda route: held.append(route))
+    opened(designer)
     designer.click('.pp #look')
-    assert looks(2)
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Looking..."')
+    assert not designer.is_enabled('.pp #look')
+    # Also opened again, and the poll waits for it
     designer.keyboard.press('Escape')
-    designer.evaluate('() => { const now = Date.now; Date.now = () => now() + 60000; }')
     designer.click('#printerChip')
-    assert looks(3)
+    assert designer.inner_text('.pp #look') == 'Looking...' and not designer.is_enabled('.pp #look')
+    before = len(asked)
+    designer.evaluate('() => { labelEditor.poll(); }')
+    designer.wait_for_timeout(300)
+    assert len(asked) == before
+    while not held:
+        designer.wait_for_timeout(50)
+    held[0].continue_()
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
+    assert designer.is_enabled('.pp #look')
+    # Then the poll asks
+    for _ in range(50):
+        if len(asked) > before:
+            break
+        designer.wait_for_timeout(100)
+    assert len(asked) > before
+
+
+def test_the_printers_drawn_again_keep_the_focus(designer):
+    opened(designer)
+    path = designer.evaluate('() => labelEditor.S.printers[0].path')
+    designer.focus('.pp [data-p="0"]')
+    # As every 20 s in a tab that is shown
+    designer.evaluate('() => { window.listedBefore = labelEditor.S.printers; Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
+    designer.wait_for_function('() => labelEditor.S.printers !== window.listedBefore')
+    assert designer.evaluate('() => document.activeElement.dataset.path') == path
 
 
 @pytest.mark.parametrize('ask', ['poll', 'follow'])
@@ -224,9 +256,7 @@ def test_the_printer_followed_is_asked_at_once_in_focus_again(designer, back):
 
 def test_an_unchanged_status_of_the_printer_followed_leaves_the_printers_as_they_are(designer):
     # Drawn anew every 2 s, the list would lose what is focused or hovered
-    designer.click('#printerChip')
-    # Once the look for printers at opening them answered
-    designer.wait_for_selector('.pp #look:not([disabled])')
+    opened(designer)
     told = designer.evaluate('() => { labelEditor.S.printer.follow = true; return JSON.parse(JSON.stringify(labelEditor.S.printer)); }')
     asked = []
     designer.route('**/api/printer_status?printer=*', lambda route: (asked.append(route.request.url), route.fulfill(json={'printers': [told]})))

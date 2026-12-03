@@ -72,8 +72,16 @@ function renderChip() {
 
 // The printer chosen in this browser that is not there: said once, until it
 // is back
-let goneSaid = null, searchAgain = null;
-async function refresh(look = false) {
+let goneSaid = null, searchAgain = null, refreshing = Promise.resolve();
+// One at a time, each from the state the one before left: two at once,
+// e.g. a look for printers and the poll, would both place the label anew.
+// look: true looks for printers, auto unless anyone looked within a minute.
+function refresh(look = false) {
+    const run = refreshing.then(() => refreshNow(look));
+    refreshing = run.catch(() => { });
+    return run;
+}
+async function refreshNow(look) {
     const before = tapeState();
     await refreshPrinters(look);
     // While the server looks for printers on Bluetooth, asked again soon: one
@@ -114,6 +122,9 @@ async function follow() {
 function drawPrinters() {
     const box = $('.pp');
     if (!box) return;
+    // Drawn again, e.g. as a look for printers answers, the focus stays
+    const had = box.contains(document.activeElement) ? document.activeElement : null;
+    const path = had ? had.dataset.path : undefined, id = had && had.id;
     const list = S.printers.map((p, k) => {
         const st = printerState(p);
         const on = S.printer === p;
@@ -123,7 +134,7 @@ function drawPrinters() {
         const asks = !gone && asksLength(p);
         const tape = gone || !t.id ? '' : isDemo(p) ? sizeName(t.id) : t.known ? `${sizeName(t.id)} ${t.manual ? 'set by hand' : 'in the printer'}`
             : asks ? `${unsizedRoll(p)}, ${ASK_LENGTH}` : (t.candidates || []).length ? `measures labels ${t.unknown}` : t.unknown ? `reports ${t.unknown} tape` : 'does not say which tape it has';
-        return `<button class="prow${on ? ' on' : ''}" type="button" data-p="${esc(k)}"${gone ? ` title="${esc(st.text)}"` : ''}><span class="d ${esc(st.cls)}"></span>
+        return `<button class="prow${on ? ' on' : ''}" type="button" data-p="${esc(k)}" data-path="${esc(p.path || '')}"${gone ? ` title="${esc(st.text)}"` : ''}><span class="d ${esc(st.cls)}"></span>
             <span class="grow"><b>${esc(printerLabel(p))}</b><small>${esc([p.name ? printerName(p) : '', gone ? 'Cannot be reached' : st.text, tape, gone || asks ? '' : rollOf(p), tape && tapeColors(p), tapeLeft(p), p.battery != null ? `Battery ${p.battery}%` : ''].filter(Boolean).join(', '))}</small>
                 ${p.weak_connection ? '<small class="warn">The Wi-Fi connection seems weak, try moving the printer closer to the Wi-Fi router.</small>' : ''}
                 ${p.battery_low ? '<small class="warn">The battery is low, charge the printer.</small>' : ''}</span>
@@ -131,7 +142,7 @@ function drawPrinters() {
     }).join('') || '<p class="muted">No printer answered.</p>';
     box.innerHTML = `<h4>Printers</h4><div class="plist">${list}</div>${S.printerHints.map(h => `<p class="muted small">${esc(h)}</p>`).join('')}
         ${calibrationHTML(S.printer)}
-        <div class="pp-acts"><button class="btn ghost" type="button" id="look">${icon('search')}Look for printers</button>
+        <div class="pp-acts"><button class="btn ghost" type="button" id="look"${looking ? ' disabled' : ''}>${icon('search')}${looking ? 'Looking...' : 'Look for printers'}</button>
         <a class="btn ghost" href="#settings/printers" id="toSettings">Printer settings ${icon('arrow')}</a></div>`;
     $$('[data-p]', box).forEach(b => b.onclick = () => {
         const before = tapeState();
@@ -146,15 +157,22 @@ function drawPrinters() {
     $('#look').onclick = look;
     $('#toSettings').onclick = () => closeLayer(true);
     if (S.printer) bindCalibration(box, S.printer, () => shown(tapeState()));
+    const again = path !== undefined ? $$('[data-path]', box).find(b => b.dataset.path === path) : id ? $('#' + id, box) : null;
+    if (again) again.focus();
 }
-// Opening the printers also looks for them, at most once a minute: a printer
-// on Bluetooth that was off is paged again each time
-const LOOK_ON_OPEN = 60000;
-let lookedAt = null;
-function look() {
-    lookedAt = Date.now();
-    $('#look').disabled = true;
-    return refresh(true);
+// Looks for printers asked for here, the button says so until they are done
+let looking = 0;
+async function look() {
+    const focused = document.activeElement && document.activeElement.id === 'look';
+    looking++;
+    drawPrinters();
+    try {
+        await refresh(true);
+    } finally {
+        looking--;
+        drawPrinters();
+        if (focused && $('#look')) $('#look').focus();
+    }
 }
 function openPrinters() {
     if (phone()) openLayer('<div class="pp pop-card" role="dialog" aria-label="Printers"></div>', 'sheet');
@@ -163,7 +181,9 @@ function openPrinters() {
         openLayer(`<div class="pp pop-card" role="dialog" aria-label="Printers" style="top:${esc(r.bottom + 8)}px;right:${esc(Math.max(8, innerWidth - r.right))}px"></div>`, 'clear');
     }
     drawPrinters();
-    if (lookedAt === null || Date.now() - lookedAt >= LOOK_ON_OPEN) look();
+    // Opened, it looks for printers unless anyone looked within a minute: a
+    // printer on Bluetooth that was off is paged again each time
+    refresh('auto');
 }
 
 // --- Search -----------------------------------------------------------------------------

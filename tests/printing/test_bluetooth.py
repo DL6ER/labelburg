@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from app.labeldesigner import bluetooth, printer
+from app.labeldesigner import bluetooth, printer, routes
 from app.labeldesigner.drivers import devices, niimbot
 from tests.helpers import make_client
 
@@ -265,3 +265,18 @@ def test_no_bluetooth_search_without_automatic_detection(detecting):
     client.application.config['PRINTER_PRINTER'] = 'simulation'
     client.get('/labeldesigner/api/printer_status?look=1')
     assert searches == []
+
+
+def test_a_look_as_the_list_of_printers_opens_is_one_a_minute_for_all(tmp_path, monkeypatch):
+    # The label designer looks as its list of printers opens, in any tab or
+    # browser: looking for a printer that is off keeps the radio busy
+    monkeypatch.setattr(devices, 'looked', 0.0)
+    looks, look_again = [], routes.look_again
+    monkeypatch.setattr(routes, 'look_again', lambda: looks.append(1) or look_again())
+    client = make_client(tmp_path, empty_repo=True)
+    for look in ('auto', 'auto', '1', 'auto'):
+        client.get(f'/labeldesigner/api/printer_status?look={look}')
+    assert len(looks) == 2
+    monkeypatch.setattr(devices, 'looked', devices.looked - routes.LOOK_AUTO)
+    client.get('/labeldesigner/api/printer_status?look=auto')
+    assert len(looks) == 3
