@@ -565,7 +565,7 @@ def test_a_failed_status_query_is_logged_once(monkeypatch, caplog, followed):
         asked.append(device)
         raise OSError(errno.EHOSTDOWN, 'Host is down')
     driver = SimpleNamespace(status=fails, followed_status=fails)
-    monkeypatch.setattr(printer.drivers, 'resolve', lambda device, model: (driver, model))
+    monkeypatch.setattr(printer.drivers, 'resolve', lambda device, model, assumed=False: (driver, model))
     config = {'PRINTER_PRINTER': NET, 'PRINTER_MODEL': 'QL-820NWB'}
     caplog.set_level(logging.INFO, logger='app.labeldesigner')
     for _ in range(3):

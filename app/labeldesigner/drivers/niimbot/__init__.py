@@ -262,7 +262,8 @@ class Niimbot(Driver):
     models = MODELS
     labels = LABELS
     label_names = NAMES
-    shown_as = SHOWN_AS
+    # As texts name them, e.g. Niimbot B1 Pro for Niimbot/B1_PRO
+    names = {model: shown.replace('/', ' ') for model, shown in SHOWN_AS.items()}
     # bt://<MAC>[/<RFCOMM channel>], a B1 also on USB: usblp on Linux, else
     # through PyUSB, e.g. usb://0x3513:0x0002
     device_patterns = (re.compile(r'bt://([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(/\d+)?'),
@@ -336,12 +337,12 @@ class Niimbot(Driver):
         return dpi, dpi
 
     def resolution_problem(self, model, high_res):
-        return f'The {self.shown_as.get(model, model)} cannot print at 600 dpi, turn off 600 dpi printing' if high_res else ''
+        return f'The {SHOWN_AS.get(model, model)} cannot print at 600 dpi, turn off 600 dpi printing' if high_res else ''
 
     def capabilities(self, model):
         # The labels are torn off, their top leaves it first
         return dict(super().capabilities(model), qualities=['quality'], cutter=False, leaves_turned=True,
-                    calibration=model == 'Niimbot/B1', model_shown=self.shown_as.get(model, model).split('/')[-1])
+                    calibration=model == 'Niimbot/B1', model_shown=SHOWN_AS.get(model, model).split('/')[-1])
 
     def keeps_connection(self, device, model):
         return device.startswith('bt://')
