@@ -50,13 +50,14 @@ def _until(designer, condition):
     raise AssertionError('not reached')
 
 
-def _printer(designer, model='Niimbot/B1', roll='PZ1TEST00002', path='simulation', follow=False, width=50, length=30):
+def _printer(designer, model='Niimbot/B1', roll='PZ1TEST00002', path='simulation', follow=False, width=50, length=30, **told):
     """The printer chosen as the server tells it, by default a B1 with a
     50 x 30 mm roll calibrated on another one. One to follow is asked on its
-    own, as the server tells of one on USB."""
+    own, as the server tells of one on USB. told: what else it tells, e.g.
+    its calibration_kind."""
     printer = with_tape({'path': path, 'name': '', 'model': model, 'status_type': 'Reply to status request', 'errors': [], 'settings': {},
                          'roll': roll, 'calibration': {'across': 0, 'along': 0, 'roll': 'PZ1TEST00001'},
-                         'media_width': width, 'media_length': length, 'follow': follow})
+                         'media_width': width, 'media_length': length, 'follow': follow, **told})
     designer.evaluate('p => { labelEditor.S.printers = [p]; labelEditor.S.printer = p; }', printer)
     # Also as the server lists the printers, e.g. at the look as they open
     designer.route(lambda url: '/api/printer_status' in url and 'printer=' not in url,
@@ -98,10 +99,7 @@ def test_calibration_is_offered_only_where_the_printer_has_it(designer, calibrat
 @pytest.mark.parametrize('model, offered', [('Niimbot/B1', 1), ('Other/Office', 0)])
 def test_calibration_is_not_offered_on_a_sheet_that_cannot_be_calibrated(designer, calibration, model, offered):
     # e.g. a sheet of one label; a B1 keeps it whatever its roll
-    _printer(designer, model=model)
-    designer.evaluate('() => { labelEditor.S.printer.calibration_kind = ""; }')
-    designer.click('#printerChip')
-    designer.wait_for_selector('.pp .plist')
+    _panel(designer, model=model, calibration_kind='')
     assert designer.locator('[data-cal-open]').count() == offered
 
 
