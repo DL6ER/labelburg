@@ -9,7 +9,7 @@ import time
 import pytest
 
 from app.labeldesigner import printer_settings
-from tests.browser.helpers import png, with_tape
+from tests.browser.helpers import opened, png, polled, with_tape
 from tests.browser.test_editor import sent, type_label, wait_for_preview
 
 
@@ -157,13 +157,6 @@ def test_printers_are_asked_again_while_bluetooth_is_searched(designer):
     assert len(asked) == 2
 
 
-def opened(designer):
-    """Open the list of printers and wait until its look for printers answered."""
-    designer.evaluate('() => { window.listedBefore = labelEditor.S.printers; }')
-    designer.click('#printerChip')
-    designer.wait_for_function('() => labelEditor.S.printers !== window.listedBefore')
-
-
 def test_opening_the_printers_looks_for_them(designer):
     # One that did not answer and was switched on meanwhile shows without
     # "Look for printers"; the server asks unless anyone looked within a minute
@@ -206,12 +199,6 @@ def test_looking_for_printers_says_so_until_it_is_done(designer):
             break
         designer.wait_for_timeout(100)
     assert len(asked) > before
-
-
-def polled(designer):
-    """Ask for the printers as every 20 s in a tab that is shown, and wait for the answer."""
-    designer.evaluate('() => { window.listedBefore = labelEditor.S.printers; Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
-    designer.wait_for_function('() => labelEditor.S.printers !== window.listedBefore')
 
 
 @pytest.mark.parametrize('row', [0, 1])

@@ -37,3 +37,18 @@ def shown_again(page):
             Object.defineProperty(document, 'visibilityState', { value: hidden ? 'hidden' : 'visible', configurable: true });
             document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
         })""")
+
+
+def opened(page):
+    """Open the list of printers and wait until its look for printers answered
+    and is drawn."""
+    page.evaluate('() => { window.listedBefore = labelEditor.S.printers; }')
+    with page.expect_response(lambda r: '/api/printer_status?look=' in r.url):
+        page.click('#printerChip')
+    page.wait_for_function('() => labelEditor.S.printers !== window.listedBefore')
+
+
+def polled(page):
+    """Ask for the printers as every 20 s in a tab that is shown, and wait for the answer."""
+    page.evaluate('() => { window.listedBefore = labelEditor.S.printers; Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
+    page.wait_for_function('() => labelEditor.S.printers !== window.listedBefore')
