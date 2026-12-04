@@ -14,7 +14,7 @@ from PIL import Image
 
 from .. import backends, bitmap, devices, progress
 from ..base import Driver, network_status
-from ..labels import FormFactor, Label
+from ..labels import FormFactor, Grid, Label
 from . import calibration, models, protocol
 
 logger = logging.getLogger(__name__)
@@ -138,9 +138,11 @@ def _label(width: int, length: int, model: str, form: FormFactor = FormFactor.DI
 
 
 def _page(width: int, length: int, across: int, along: int, gap: float, model: str) -> Label:
-    """The page of a roll of several labels, named by one of them."""
+    """The page of a roll of several labels, named by one of them, the
+    labels laid out without margins."""
     page = _label(across * width + (across - 1) * gap, along * length, model)
-    return replace(page, identifier=f'niimbot{width}x{length}-{across}x{along}', pieces=(across, along, gap))
+    grid = Grid((width, length), across, along, step=(width + gap, length))
+    return replace(page, identifier=f'niimbot{width}x{length}-{across}x{along}', grid=grid)
 
 
 def _rolls(model: str) -> list[Label]:
@@ -368,7 +370,7 @@ class Niimbot(Driver):
         return [placed(page, protocol.B1_HEAD, B1_SHIFT - round(queue.offset[0] * DOTS_PER_MM),
                        B1_FEED + round(queue.offset[1] * DOTS_PER_MM))]
 
-    def calibration_example(self, kind):
+    def calibration_example(self, kind, label_size=''):
         return calibration.example(kind)
 
     def found_on_bluetooth(self, device):

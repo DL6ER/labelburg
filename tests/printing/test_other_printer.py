@@ -279,7 +279,7 @@ def test_page_of_one_bit_as_pwg_5102_4_compresses_it():
         img.putpixel((x, 1), 0)
     for x in (0, 2, 4, 6, 9):
         img.putpixel((x, 2), 0)
-    document = documents.pwg_raster([img], 203, (150, 50), 'black_1')
+    document = documents.spooled_pwg_raster([img], 203, (150, 50), 'black_1', 1).read()
     # 4.2: the synchronization word "RaS2", then the page header (4.3)
     assert document[:4] == b'RaS2' and document[4:1800] == documents.page_header(12, 4, 203, (150, 50), 1, 'black_1')
     assert document[1800:] == bytes([
@@ -302,7 +302,7 @@ def test_page_of_8_bit_gray_as_pwg_5102_4_compresses_it():
         img.putpixel((x, 1), 0)
     for x in (0, 2, 4, 6, 9):
         img.putpixel((x, 2), 0)
-    document = documents.pwg_raster([img], 203, (150, 50), 'sgray_8')
+    document = documents.spooled_pwg_raster([img], 203, (150, 50), 'sgray_8', 1).read()
     assert document[4:1800] == documents.page_header(12, 4, 203, (150, 50), 1, 'sgray_8')
     assert document[1800:] == bytes([
         # Two equal lines: 4 black dots repeated (4 - 1, 0), 8 white ones (8 - 1, 255)

@@ -20,11 +20,14 @@ Every printer Labelburg prints on, with its labels and how it connects. How to s
 | TSC | TSPL printers (USB, network or Bluetooth): TSC printers and shipping label printers like the Rollo X1038, Marklife X4, Phomemo PM-241-BT and VEVOR Y428BT | common metric and inch die-cut labels up to 104 mm wide, e.g. 4 x 6 in or A6, also with black marks on the back or on a continuous roll, torn off |
 | Zebra | ZPL printers (USB or network), e.g., the GK420t\*, also the Datamax E-4204B\*, the 4BARCODE 4B-2054A (Arkscan 2054A) and the HP KE103, but not high-resolution models | common metric and inch die-cut labels up to 104 mm wide, e.g. 4 x 6 in or A6, torn off |
 | Other printer | Label printers set up in CUPS, driven by LPrint or offered over AirPrint (over IPP, on the network or on this computer) | common die-cut labels, e.g. 4 x 6 in or DYMO address labels, the loaded ones known where the printer tells them, cut or torn off as set on the printer |
+| Office printer | Any office printer (network over IPP, or a queue of CUPS) | A4 sheets of labels, e.g. Avery L7160 or Herma 4226, then US Letter ones, e.g. Avery 5160, and plain paper with thin lines to cut along |
 
 \* Tried on a real printer.
 
 **Not sure which printer to buy?** Try it first: the demo printer can be any printer in this list. Choose its model and roll in the Settings, design your labels and see how they fit on that printer's labels before you buy it. It needs no printer at all.
 
 Labelburg finds printers plugged in with USB by itself, most network printers too. Printers the search does not find can be added in the Settings of the label designer. It sees which labels are loaded and offers only the sizes that fit, on the QL-800 series it knows whether the roll is black and red, and on P-touch printers the preview shows the colors of the tape, e.g., white on black. A USB printer can also stand somewhere else, plugged into a small board on your network, see [USB printer on another device](usbip.md).
+
+Office printers print on sheets of labels, A4 ones like Avery L7160 or Herma 4226 and US Letter ones like Avery 5160, or on plain paper with thin lines to cut along. Add one in the Settings as "Office printer" and choose the number on the pack of your sheets. A print can start at any label of a sheet, and Labelburg remembers where the last one ended.
 
 The PT-D410, PT-D460BT, PT-D610BT, PT-E310BT and PT-E560BT, for which Brother publishes no command reference, get the jobs [ptouch-print](https://github.com/probonopd/ptouch-print) sends them. They are known on USB by their product IDs `0x20df`, `0x20e0`, `0x20e1`, `0x2201` and `0x2203`, take labels of at most 300 mm (PT-D) or 999 mm (PT-E) and are not told to cut: the automatic cutter of the PT-D610BT and PT-E560BT cuts after each label, the others are cut by hand.

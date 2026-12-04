@@ -195,12 +195,14 @@ class Driver:
         position is calibrated with a calibration label, whether it is
         told how it finds its labels, see diecut.SENSINGS, whether it
         has two rolls to print on, the one chosen in its settings (side),
-        the model it is shown as, see shown_as, empty for none, and, of one
-        without a cutter here, whether it cuts as it is set up itself."""
+        the model it is shown as, see shown_as, empty for none, of one
+        without a cutter here, whether it cuts as it is set up itself, and
+        whether it prints sheets of labels, an office printer."""
         return {'qualities': ['fast', 'quality'], 'high_res': False, 'cutter': True, 'manual_cutter': False,
                 'cuts_each': False, 'half_cut': False, 'chain': False, 'feed_waste': False, 'colors': self.colors(model),
                 'never_cut': '', 'leaves_turned': False, 'lead_mm': 0, 'vendor': self.vendor, 'calibration': False,
-                'sensing': False, 'two_rolls': False, 'shown_as': self.shown_as.get(model, ''), 'cut_on_printer': False}
+                'sensing': False, 'two_rolls': False, 'shown_as': self.shown_as.get(model, ''), 'cut_on_printer': False,
+                'sheets': False}
 
     def keeps_connection(self, device: str, model: str) -> bool:
         """Whether the driver keeps its connection to the printer between
@@ -226,9 +228,10 @@ class Driver:
         the queue, moved as its offset says, as send() takes it."""
         raise NotImplementedError
 
-    def calibration_example(self, kind: str) -> bytes:
-        """A PNG of a calibration label of the kind printed off-center, which
-        shows where to read it. ValueError for an unknown kind."""
+    def calibration_example(self, kind: str, label_size: str = '') -> bytes:
+        """A PNG of a calibration label of the kind for label_size printed
+        off-center, which shows where to read it. ValueError for an unknown
+        kind."""
         raise NotImplementedError
 
     def feed_kind(self, model: str, label_size: str) -> str:
