@@ -5,6 +5,8 @@ import errno
 import json
 import socket
 import struct
+import threading
+import time
 
 import pytest
 
@@ -222,6 +224,23 @@ def test_status_through_the_label_designer(client, fake):
     printer_ = client.get('/labeldesigner/api/printer_status').get_json()['printers'][0]
     assert (printer_['model'], printer_['path']) == ('PUQU/Q00', DEVICE)
     assert printer_['errors'] == ['The cover of the printer is open']
+
+
+def test_status_waits_for_a_search_of_classic_bluetooth_before_it_locks_the_printer(client, fake):
+    # Linux holds a connection on Bluetooth LE until the search ends, a job
+    # waits for the lock meanwhile
+    printer_ = fake()
+    devices.classic_search.set()
+    asked = threading.Thread(target=lambda: client.get('/labeldesigner/api/printer_status'), daemon=True)
+    try:
+        asked.start()
+        time.sleep(0.3)
+        with devices.device_lock(DEVICE, timeout=0) as acquired:
+            assert acquired and printer_.connected == []
+    finally:
+        devices.classic_search.clear()
+    asked.join(5)
+    assert printer_.connected == [DEVICE]
 
 
 def test_600_dpi_is_refused(client, fake):

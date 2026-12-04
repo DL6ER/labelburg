@@ -449,7 +449,6 @@ def test_looking_for_printers_finds_a_pt_p710bt(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(printer, '_bluetooth_thread', None)
-    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(devices, 'looked', 0.0)
     monkeypatch.setattr(devices, '_unanswered', {})
     client = make_client(tmp_path)

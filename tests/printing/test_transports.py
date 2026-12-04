@@ -33,6 +33,13 @@ DEVICE = f'bt://{MAC}'
 STATUS = '/labeldesigner/api/printer_status'
 
 
+def search_began(fake) -> bool:
+    """Whether a search began on the management channel fake, so that the
+    waits of a search are told apart from those for the adapters to tell
+    what they are."""
+    return any(op == 0x0023 for op, _, _ in fake.sent)
+
+
 @pytest.fixture
 def pty():
     """A pseudo terminal: the serial port's end, by its path, and the printer's end."""
@@ -1645,7 +1652,7 @@ def test_search_on_an_adapter_without_classic_bluetooth_still_finds_le(monkeypat
     fake = LeOnly([found(MAC, name='B1-TEST0001')])
     waits = []
     monkeypatch.setattr(bluetooth.socket, 'socket', fake)
-    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: waits.append(t) or (r if fake.incoming else [], [], []))
+    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: (search_began(fake) and waits.append(t)) or (r if fake.incoming else [], [], []))
     assert [(d['address'], d['name']) for d in bluetooth.discover(5, classic=True)] == [(MAC, 'B1-TEST0001')]
     assert [(op, params) for op, _, params in fake.sent] == [(0x0003, b''), (0x0004, b''), (0x0023, b'\x07'), (0x0023, b'\x06'), (0x0024, b'\x06')]
     # As long as a search of LE alone
@@ -1670,7 +1677,7 @@ def test_classic_search_goes_on_on_the_adapter_that_has_it(monkeypatch):
                      controllers=(1, 0))
     waits = []
     monkeypatch.setattr(bluetooth.socket, 'socket', fake)
-    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: waits.append(t) or (r if fake.incoming else [], [], []))
+    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: (search_began(fake) and waits.append(t)) or (r if fake.incoming else [], [], []))
     assert {d['address'] for d in bluetooth.discover(5, classic=True)} == {MAC, classic}
     started = [(index, params) for op, index, params in fake.sent if op == 0x0023]
     assert sorted(started) == [(0, b'\x07'), (1, b'\x06'), (1, b'\x07')]
@@ -1685,7 +1692,7 @@ def test_classic_search_lasts_until_the_kernel_searched_both(monkeypatch, classi
     fake = Management([found(MAC, name='B1-TEST0001')])
     waits = []
     monkeypatch.setattr(bluetooth.socket, 'socket', fake)
-    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: waits.append(t) or (r if fake.incoming else [], [], []))
+    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: (search_began(fake) and waits.append(t)) or (r if fake.incoming else [], [], []))
     bluetooth.discover(5, classic=classic)
     assert longest - 1 < waits[0] <= longest
 
@@ -1729,7 +1736,6 @@ def searches(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(printer, '_bluetooth_thread', None)
-    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(devices, 'looked', 0.0)
     client = make_client(tmp_path)
     client.application.config['PRINTER_PRINTER'] = '?'

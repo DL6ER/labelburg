@@ -33,6 +33,13 @@ PRINTED = b'PRINT 1,1\r\n'
 ESCPOS_LABEL = {'label_size': 'escpos58', 'print_type': 'text', 'text': TEXT, 'print_count': '2', 'cut': 'last'}
 
 
+def search_began(fake) -> bool:
+    """Whether a search began on the management channel fake, so that the
+    waits of a search are told apart from those for the adapters to tell
+    what they are."""
+    return any(op == 0x0023 for op, _, _ in fake.sent)
+
+
 class FakeEscpos:
     """What a receipt printer answers: a status byte to each DLE EOT
     request, nothing where it does not answer them, e.g. a clone."""
@@ -374,7 +381,6 @@ def nearby(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
-    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
     monkeypatch.setattr(devices, 'looked', 0.0)
     client = make_client(tmp_path)
@@ -464,7 +470,6 @@ def searches(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(printer, '_bluetooth_thread', None)
-    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(devices, 'looked', 0.0)
     client = make_client(tmp_path)
     client.application.config['PRINTER_PRINTER'] = '?'
@@ -564,7 +569,7 @@ def test_classic_device_that_told_no_name_is_asked_for_it(monkeypatch):
     monkeypatch.setattr(bluetooth, 'socket', Sockets(fake))
     waits = []
     monkeypatch.setattr(bluetooth, 'select', types.SimpleNamespace(
-        select=lambda r, w, x, t=None: waits.append(t) or (r if fake.incoming else [], [], [])))
+        select=lambda r, w, x, t=None: (search_began(fake) and waits.append(t)) or (r if fake.incoming else [], [], [])))
     nearby = {device['address']: device for device in bluetooth.discover(1, classic=True)}
     assert nearby[MAC]['name'] == 'TM-P20_123456' and nearby[MAC]['device_class'] == PRINTER_CLASS
     assert escpos.DRIVER.found_on_bluetooth(nearby[MAC]) == (DEVICE, 'Epson/ESC-POS')
@@ -594,7 +599,6 @@ def test_b1_found_on_bluetooth_prints_without_a_model_named(tmp_path, monkeypatc
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(printer, '_bluetooth_thread', None)
-    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(niimbot.DRIVER, 'status', lambda device, model, unconfirmed=False: {
         'errors': [], 'path': device, 'model': model, 'status_type': 'Reply to status request'})
     printed = []

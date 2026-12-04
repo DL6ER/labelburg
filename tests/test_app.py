@@ -227,7 +227,8 @@ def test_label_designer_below_a_path_behind_a_proxy(monkeypatch):
 def test_label_designer_is_its_page():
     client = create_app().test_client()
     html = client.get('/labeldesigner/').get_data(as_text=True)
-    assert re.search(r'<script type="module" src="/static/designer/main\.js\?v=\d+">', html)
+    # Loaded once more where a part of it did not load
+    assert re.search(r'<script type="module" src="/static/designer/main\.js\?v=\d+" onerror="designerNotLoaded\(\)">', html)
     assert 'designer/main.css' in html
     assert 'designer/designer.js' not in html
     # The font menu takes its families, the server's list went with the page before
