@@ -1,6 +1,6 @@
 services:
   labelburg:
-    image: ghcr.io/dl6er/labelburg:latest # newest release, see "Image tags" in the README
+    image: ghcr.io/dl6er/labelburg:latest # newest release, see "Image tags" in docs/setup.md
     # build: . # building locally from source (see git clone below))
     container_name: labelburg
     restart: always

@@ -381,7 +381,6 @@ def nearby(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
-    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
     monkeypatch.setattr(devices, 'looked', 0.0)
     client = make_client(tmp_path)
@@ -471,7 +470,6 @@ def searches(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(printer, '_bluetooth_thread', None)
-    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(devices, 'looked', 0.0)
     client = make_client(tmp_path)
     client.application.config['PRINTER_PRINTER'] = '?'
@@ -601,7 +599,6 @@ def test_b1_found_on_bluetooth_prints_without_a_model_named(tmp_path, monkeypatc
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(printer, '_bluetooth_thread', None)
-    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(niimbot.DRIVER, 'status', lambda device, model, unconfirmed=False: {
         'errors': [], 'path': device, 'model': model, 'status_type': 'Reply to status request'})
     printed = []
