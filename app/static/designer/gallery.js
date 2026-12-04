@@ -7,9 +7,10 @@ import {
     $, $$, esc, icon, clone, debounce, toast, storeQuiet, S, C, L, sizeName, placed, fitsTape, allTags, hasTag, tagsOf,
     savedItem, demoItem, itemDesign, thumbUrl, drawThumb, preview, defaults, blanksOf, fieldType, blankChoices, valuesNow,
     printJob, entryName, saveLabel, loadSaved, postJSON, post, openLayer, closeLayer, templateOf, dateFormat, baseDesign, setWide, originOf, savedNow,
-    sheetNote, untold, loadPrinted, keptSub, printKeptAgain, announceKept, keptLabel, IMAGE_GONE, blankRequest
+    sheetNote, untold, loadPrinted, keptSub, printKeptAgain, announceKept, keptLabel, IMAGE_GONE, blankRequest, isPaper, takesSheets, maxCopies, onTape
 } from './core.js';
 import { perCopyOf } from './media.js';
+import { paperLine, openSheet, sheetShown, chosenSheet } from './sheet.js';
 
 let ctx = null;
 // printed: the labels printed as the server lists them, null where it keeps none
@@ -212,7 +213,8 @@ function selectItem(item) {
     return box;
 }
 const copiesHTML = n => `<span class="az"><button type="button" class="azb" data-cp="-1" aria-label="One copy less">${icon('minus', '')}</button><input class="anum num" id="tplCopies" value="${esc(n)}" inputmode="numeric" aria-label="Copies"><button type="button" class="azb" data-cp="1" aria-label="One copy more">${icon('plus', '')}</button></span>`;
-const copiesNow = () => Math.min(100, Math.max(1, parseInt($('#tplCopies').value, 10) || 1));
+// The copies typed, a whole sheet of labels of label size id at most
+const copiesOf = (id, by = 0) => Math.min(maxCopies(id), Math.max(1, (parseInt($('#tplCopies').value, 10) || 1) + by));
 const printedDone = (entry, kept) => { announceKept(entry, kept); loadKept(); };
 // The question of printing again in the panel, Templates stay open
 function askHere(same, next, choose) {
@@ -236,8 +238,9 @@ function showPrinted(item) {
         <p class="muted">${esc(item.sub)}</p>
         <div class="tpl-print">${copiesHTML(h.copies || 1)}<button class="btn primary" type="button" id="tplPrint"${h.again ? '' : ` disabled title="${esc(IMAGE_GONE)}"`}>${icon('refresh')}Print again</button></div>`;
     $('[data-unsel]', box).onclick = hideDetail;
-    $$('[data-cp]', box).forEach(b => b.onclick = () => { const c = $('#tplCopies'); c.value = Math.min(100, Math.max(1, (parseInt(c.value, 10) || 1) + +b.dataset.cp)); });
-    $('#tplPrint').onclick = () => printKeptAgain(h, printedDone, { copies: copiesNow() });
+    // Printed again on the tape in the printer
+    $$('[data-cp]', box).forEach(b => b.onclick = () => { $('#tplCopies').value = copiesOf(S.tape, +b.dataset.cp); });
+    $('#tplPrint').onclick = () => printKeptAgain(h, printedDone, { copies: copiesOf(S.tape) });
 }
 async function showDetail(item, values = null) {
     if (item.kind === 'printed' && !item.entry.open) { showPrinted(item); return; }
@@ -273,6 +276,8 @@ async function showDetail(item, values = null) {
         </div>
         <div id="tplMore"></div>`;
     $('[data-unsel]', box).onclick = hideDetail;
+    const copiesNow = () => copiesOf(onTape(work.design).label_size);
+    let lastSheet = null;
     // Only the answer to the last preview asked is shown, earlier ones may come later
     let asked = 0;
     // A label printed is shown as "Same date" prints it, at the time it
@@ -286,8 +291,13 @@ async function showDetail(item, values = null) {
         const img = $('#tplShot'), note = $('#tplSheet');
         if (!img || G.sel !== item || mine !== asked) return;
         img.src = p.url;
-        note.innerHTML = sheetNote(p.sheet);
+        const paper = isPaper(p.labelSize) && takesSheets();
+        lastSheet = p.sheet;
+        note.innerHTML = paper ? paperLine(p.sheet, p.labelSize) : sheetNote(p.sheet);
         note.hidden = !note.innerHTML;
+        note.classList.toggle('paperline', paper);
+        note.classList.toggle('warn', paper && !chosenSheet(S.printer));
+        if (paper) sheetShown();
     };
     shot();
     const later = debounce(shot, 250);
@@ -326,13 +336,16 @@ async function showDetail(item, values = null) {
         inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', () => { work.values[inp.dataset.blank] = inp.value; later(); });
         inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) print(); } });
     });
-    $$('[data-cp]', box).forEach(b => b.onclick = () => { const c = $('#tplCopies'); c.value = Math.min(100, Math.max(1, (parseInt(c.value, 10) || 1) + +b.dataset.cp)); later(); });
+    $$('[data-cp]', box).forEach(b => b.onclick = () => { $('#tplCopies').value = copiesOf(onTape(work.design).label_size, +b.dataset.cp); later(); });
     $('#tplCopies').addEventListener('input', later);
+    const fillTo = n => { $('#tplCopies').value = n; shot(); };
     $('#tplSheet').onclick = e => {
+        if (e.target.closest('[data-sheet]')) {
+            openSheet(S.printer, { state: () => lastSheet, fill: fillTo, changed: shot });
+            return;
+        }
         const fill = e.target.closest('[data-fill]');
-        if (!fill) return;
-        $('#tplCopies').value = fill.dataset.fill;
-        shot();
+        if (fill) fillTo(fill.dataset.fill);
     };
     $('#tplPrint').onclick = print;
     $('#tplOpen').onclick = async () => {

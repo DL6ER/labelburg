@@ -62,7 +62,7 @@ def test_the_demo_printer_offers_every_model(designer):
     open_settings(designer)
     assert designer.input_value(MODEL) == 'QL-800'
     assert designer.eval_on_selector_all(f'{MODEL} optgroup', 'gs => gs.map(g => g.label)') == [
-        'Brother', 'DYMO', 'Epson', 'Nelko', 'Niimbot', 'PUQU', 'TSC', 'Zebra']
+        'Brother', 'DYMO', 'Epson', 'Nelko', 'Niimbot', 'Other', 'PUQU', 'TSC', 'Zebra']
     # Once each name: not the models shown as another one, nor "Other printer"
     shown_as = {model for driver in drivers.DRIVERS for model in driver.shown_as}
     assert shown_as == {'Epson/ESC-POS-180', 'TSC/TSPL-300', 'Zebra/ZPL-300', 'DYMO/LabelWriter-SE450',
@@ -79,6 +79,8 @@ def test_the_demo_printer_offers_every_model(designer):
     assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Niimbot"] option', 'os => os.map(o => o.textContent)') == [
         'B1', 'B1 Pro', 'B3S', 'B18', 'B21', 'B21 C2B', 'B21 L2B', 'B21 Pro', 'B21S', 'B21S C2B', 'D11', 'D11-H', 'D11S',
         'D101', 'D110', 'D110_M', 'H1S', 'M2-H', 'N1']
+    # An office printer, to try sheets of labels
+    assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Other"] option', 'os => os.map(o => o.textContent)') == ['Office printer']
 
 
 def test_the_model_chosen_brings_its_tapes_and_prints_as_it(designer):

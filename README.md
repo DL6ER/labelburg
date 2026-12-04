@@ -50,6 +50,7 @@ Your labels are saved in the folder `labels`. To update, run `docker compose pul
 | TSC and others | TSPL label printers, e.g., Rollo X1038, Marklife X4, Phomemo PM-241-BT, VEVOR Y428BT |
 | Zebra and others | ZPL label printers, e.g., GK420t, Datamax E-4204B, 4BARCODE 4B-2054A (Arkscan 2054A), HP KE103 |
 | Other printer | Label printers in CUPS, LPrint or AirPrint |
+| Office printer | Office printers in CUPS or AirPrint, for A4 or US Letter sheets of labels |
 
 Their labels and connections: [Printers](docs/printers.md).
 

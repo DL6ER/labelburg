@@ -8,6 +8,7 @@ Print-Job and Get-Job-Attributes requests for printers that take jobs over
 IPP, with the standard library only."""
 
 import functools
+import io
 import re
 import socket
 import ssl
@@ -173,6 +174,15 @@ def printer_at(device: str) -> Printer:
     return printer
 
 
+def told_size(media) -> tuple:
+    """x-dimension and y-dimension of the media-size of media of
+    media-col-ready in hundredths of a millimeter, each None where it is not
+    told as a number."""
+    size = media.get('media-size') if isinstance(media, dict) else None
+    size = size if isinstance(size, dict) else {}
+    return tuple(value if isinstance(value, int) else None for value in (size.get('x-dimension'), size.get('y-dimension')))
+
+
 def loaded_media(media) -> tuple:
     """Width across the print head and length of the loaded labels in mm
     (length 0 for endless rolls), and their type, from media-col-ready.
@@ -184,14 +194,13 @@ def loaded_media(media) -> tuple:
     if not isinstance(media, dict):
         return None, 0, None
     # Values of other types than asked for tell nothing
-    size, source = media.get('media-size'), media.get('media-source-properties')
-    size = size if isinstance(size, dict) else {}
-    x, y = size.get('x-dimension'), size.get('y-dimension')
-    if not isinstance(x, int) or x <= 0:
+    x, y = told_size(media)
+    if x is None or x <= 0:
         return None, 0, None
+    source = media.get('media-source-properties')
     feed = source.get('media-source-feed-direction') if isinstance(source, dict) else None
     kind = media.get('media-type')
-    endless = isinstance(kind, str) and kind in ENDLESS_MEDIA_TYPES or not isinstance(y, int) or y <= 0
+    endless = isinstance(kind, str) and kind in ENDLESS_MEDIA_TYPES or y is None or y <= 0
     if endless:
         return round(x / 100), 0, 'Continuous length tape'
     across, along = (max(x, y), min(x, y)) if feed == 'long-edge-first' else (x, y)
@@ -255,21 +264,34 @@ def encode_request(uri: str, attributes=STATUS_ATTRIBUTES) -> bytes:
     return _operation(GET_PRINTER_ATTRIBUTES, uri) + _keywords('requested-attributes', attributes) + bytes([TAG_END])
 
 
-def encode_print_job(uri: str, document_format: str, media_size: tuple[int, int]) -> bytes:
+class Paper(NamedTuple):
+    """How a job asks for its paper, see encode_print_job(): its margins in
+    hundredths of a millimeter, None for none told, its name for a printer
+    that takes no media-col, empty for one that does, and the sides printed
+    on, empty for the printer's default."""
+    margins: int | None = 0
+    name: str = ''
+    sides: str = ''
+
+
+def encode_print_job(uri: str, document_format: str, media_size: tuple[int, int], paper: Paper = Paper()) -> bytes:
     """A Print-Job request (RFC 8011 4.2.1), its document follows it: the
     media of media_size, width and length in hundredths of a millimeter,
-    without margins (media-col, PWG 5100.7), and the document printed as
-    large as it is (print-scaling, PWG 5100.16)."""
+    with the margins of paper (media-col, PWG 5100.7), or by its name
+    where paper names it, and the document printed as large as it is
+    (print-scaling, PWG 5100.16)."""
     size = _member('x-dimension', TAG_INTEGER, _integer(media_size[0])) + _member('y-dimension', TAG_INTEGER, _integer(media_size[1]))
+    margins = () if paper.margins is None else ('bottom', 'left', 'right', 'top')
     media = (_attribute(TAG_MEMBER_NAME, '', b'media-size') + _collection('', size)
-             + b''.join(_member(f'media-{side}-margin', TAG_INTEGER, _integer(0)) for side in ('bottom', 'left', 'right', 'top')))
+             + b''.join(_member(f'media-{side}-margin', TAG_INTEGER, _integer(paper.margins)) for side in margins))
     return (_operation(PRINT_JOB, uri)
             + _attribute(TAG_NAME, 'requesting-user-name', USER)
             + _attribute(TAG_NAME, 'job-name', JOB_NAME)
             + _attribute(TAG_MIME_TYPE, 'document-format', document_format.encode())
             + bytes([TAG_JOB])
-            + _collection('media-col', media)
+            + (_attribute(TAG_KEYWORD, 'media', paper.name.encode()) if paper.name else _collection('media-col', media))
             + _attribute(TAG_KEYWORD, 'print-scaling', b'none')
+            + (_attribute(TAG_KEYWORD, 'sides', paper.sides.encode()) if paper.sides else b'')
             + bytes([TAG_END]))
 
 
@@ -400,12 +422,12 @@ def get_printer_attributes(host: str, port: int = PORT, path: str = DEFAULT_PATH
     return ask(printer, encode_request(printer.uri, attributes), timeout)
 
 
-def print_job(printer: Printer, document_format: str, media_size: tuple[int, int], document: bytes,
-              wait: float, timeout: float = 10.0) -> dict:
-    """Print a document, see encode_print_job() and ask(): the printer may
-    take wait seconds, it may read the document while it prints. The answer
-    has job-id and job-state."""
-    return ask(printer, encode_print_job(printer.uri, document_format, media_size) + document, timeout, wait)
+def print_job(printer: Printer, document_format: str, media_size: tuple[int, int], document,
+              wait: float, timeout: float = 10.0, paper: Paper = Paper()) -> dict:
+    """Print a document, bytes or a file, see encode_print_job() and ask():
+    the printer may take wait seconds, it may read the document while it
+    prints. The answer has job-id and job-state."""
+    return ask(printer, [encode_print_job(printer.uri, document_format, media_size, paper), document], timeout, wait)
 
 
 def get_job_attributes(printer: Printer, job_id: int, timeout: float = 3.0) -> dict:
@@ -413,8 +435,24 @@ def get_job_attributes(printer: Printer, job_id: int, timeout: float = 3.0) -> d
     return ask(printer, encode_get_job_attributes(printer.uri, job_id), timeout)
 
 
-def ask(printer: Printer, body: bytes, timeout: float, wait: float | None = None) -> dict:
-    """Send a request to a printer and decode its answer. Raises OSError if
+# Bytes a document of a file is read in as it is sent, e.g. 90 MB of a job of pages
+BLOCK = 1 << 20
+
+
+def length(part) -> int:
+    """The bytes of a document or a part of a request, bytes or a file from
+    where it is at."""
+    if isinstance(part, bytes):
+        return len(part)
+    at = part.tell()
+    end = part.seek(0, io.SEEK_END)
+    part.seek(at)
+    return end - at
+
+
+def ask(printer: Printer, body, timeout: float, wait: float | None = None) -> dict:
+    """Send a request to a printer, bytes or a list of parts, bytes or files
+    sent as they are read, and decode its answer. Raises OSError if
     it does not answer, e.g. ConnectionRefusedError without IPP, and
     IPPError for an answer that is not one, refuses the request, is longer
     than MAX_ANSWER, or not there within twice the timeout after
@@ -424,9 +462,9 @@ def ask(printer: Printer, body: bytes, timeout: float, wait: float | None = None
     # Imported here: the drivers import this module
     from .drivers import reach
     if printer.tls:
-        connection = http.client.HTTPSConnection(printer.host, printer.port, timeout=timeout, context=_tls())
+        connection = http.client.HTTPSConnection(printer.host, printer.port, timeout=timeout, context=_tls(), blocksize=BLOCK)
     else:
-        connection = http.client.HTTPConnection(printer.host, printer.port, timeout=timeout)
+        connection = http.client.HTTPConnection(printer.host, printer.port, timeout=timeout, blocksize=BLOCK)
     # To the host of an added printer only where ADD_PRINTERS allows
     connection._create_connection = reach.create_connection
     try:
@@ -445,14 +483,16 @@ def ask(printer: Printer, body: bytes, timeout: float, wait: float | None = None
     try:
         connection.putrequest('POST', printer.path)
         connection.putheader('Content-Type', 'application/ipp')
-        connection.putheader('Content-Length', str(len(body)))
+        parts = body if isinstance(body, list) else [body]
+        connection.putheader('Content-Length', str(sum(map(length, parts))))
         connection.endheaders()
         # A printer may print what it read of a job it took no more of
         sent = True
-        connection.send(body)
+        for part in parts:
+            connection.send(part)
         response = connection.getresponse()
-        length = response.getheader('Content-Length') or ''
-        if length.strip().isdigit() and int(length) > MAX_ANSWER:
+        told = response.getheader('Content-Length') or ''
+        if told.strip().isdigit() and int(told) > MAX_ANSWER:
             raise IPPError('The answer is too long')
         data = b''
         while chunk := response.read1(65536):
