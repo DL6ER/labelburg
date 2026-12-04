@@ -50,14 +50,6 @@
     --shadow: 0 10px 30px rgba(0, 0, 0, .5);
     color-scheme: dark;
 }
-/* Screenshots of the label designer in light or dark, see website/build.py */
-.dark-only { display: none !important; }
-@media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) .light-only { display: none !important; }
-    :root:not([data-theme="light"]) .dark-only { display: block !important; }
-}
-:root[data-theme="dark"] .light-only { display: none !important; }
-:root[data-theme="dark"] .dark-only { display: block !important; }
 
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; scroll-padding-top: 4.5rem; }

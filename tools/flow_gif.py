@@ -12,15 +12,14 @@ import tempfile
 import threading
 
 from PIL import Image
-from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from app import create_app  # noqa: E402
-from app.labeldesigner import printer  # noqa: E402
-from app.labeldesigner.drivers import devices  # noqa: E402
+from config import Config  # noqa: E402
+from tests.isolation import isolate  # noqa: E402
 
 VIEWPORT = {'width': 1100, 'height': 660}
 # Width of the GIF, and how many colors it has
@@ -36,6 +35,7 @@ def _preview(page):
 
 def _record(url: str) -> list[tuple[Image.Image, int]]:
     """The frames of the flow, each with how long it shows in ms."""
+    from playwright.sync_api import sync_playwright
     frames = []
 
     def shot(page, ms):
@@ -90,20 +90,25 @@ def _save(frames, out: str):
                    loop=0, optimize=True, disposal=1)
 
 
-def main(out: str):
+def make_app(folder: str, patch=setattr):
+    """The label designer of the recording, isolated as the tests are, see
+    tests/isolation.py, with its labels in folder."""
     app = create_app()
-    # Only the demo printer: no search, no printer of PRINTERS from the environment
+    # The defaults, not instance/application.py or the variables of this machine
+    app.config.from_object(Config)
+    # Only the demo printer
     app.config['PRINTER_PRINTER'] = 'simulation'
     app.config['PRINTERS'] = []
     app.config['PRINTER_MODEL'] = 'QL-800'
     app.config['LABEL_DEFAULT_SIZE'] = '62x29'
-    printer.USB_PRINTER_DEVICES = []
-    printer.ARP_TABLE = os.devnull
-    printer.NETWORK_DISCOVERY = False
-    printer.BLUETOOTH_DISCOVERY = False
-    devices.found_usb_printers = lambda: ([], [])
-    with tempfile.TemporaryDirectory() as labels:
-        app.config['LABEL_REPOSITORY_DIR'] = labels
+    app.config['LABEL_REPOSITORY_DIR'] = folder
+    isolate(patch, folder)
+    return app
+
+
+def main(out: str):
+    with tempfile.TemporaryDirectory() as folder:
+        app = make_app(folder)
         server = make_server('127.0.0.1', 0, app, threaded=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
