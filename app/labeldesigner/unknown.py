@@ -13,7 +13,7 @@ import uuid
 
 from .adding import FIELDS
 from .drivers import MODELS, devices
-from .drivers.brother import models as brother_models
+from .drivers.brother import USB_VENDOR as BROTHER_VENDOR, models as brother_models
 from .drivers.dymo import VENDOR_ID as DYMO
 from .drivers.niimbot.protocol import NIIMBOT_SERVICE
 from .issue_forms import form_url, version
@@ -123,11 +123,11 @@ def brother(fields: dict) -> bool:
     return fields.get('MFG', '').strip().upper().startswith('BROTHER')
 
 
-def raster(fields: dict) -> bool:
-    """Whether a printer may take Brother's raster commands: it names none
-    or those, PT-CBP, whose status tells the model."""
-    commands = _commands(fields)
-    return not commands or any('PT-' in command.upper() for command in commands)
+def asks_brother(fields: dict, ids: tuple[int, int] | None) -> bool:
+    """Whether a printer no driver claims gets Brother's status request, which
+    tells its model: one of Brother's that names PT-CBP or tells no device ID."""
+    of_brother = brother(fields) or (ids[0] == BROTHER_VENDOR if ids else not fields)
+    return of_brother and (not fields or 'PT-CBP' in _commands(fields))
 
 
 def label_maker(ids: tuple[int, int]) -> bool:

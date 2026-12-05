@@ -22,7 +22,6 @@ from config import Default
 from . import bluetooth, drivers, ipp, mdns, sheets, unknown
 from .drivers import devices, progress, reach, transports, usbip
 from .drivers.backends import NO_DEVICES, NoLibusb
-from .drivers.brother import USB_VENDOR as BROTHER_VENDOR
 from .drivers.base import network_status
 from .label_names import check_label_size, label_of
 
@@ -43,8 +42,6 @@ logger = logging.getLogger(__name__)
 # Where printers are looked for when PRINTER_PRINTER is '?'. The tests point
 # them elsewhere, so that they never find, let alone print on, a real printer.
 USB_PRINTER_DEVICES = [f'/dev/usb/lp{i}' for i in range(0, 11)]
-# Brother printers on USB, which the Brother driver asks for their model
-BROTHER_USB = 'usb://0x04f9:'
 ARP_TABLE = '/proc/net/arp'
 # Network printers that announce themselves (DNS-SD, as for Bonjour and
 # CUPS). Asking takes a second, the answer is kept for a minute.
@@ -462,10 +459,9 @@ def _usblp_printers() -> tuple[dict[str, tuple | None], list[dict], list[str]]:
         device_id = devices.usb_device_id(dev)
         fields = devices.device_id_fields(device_id)
         ids = devices.usb_ids(dev)
-        brother = unknown.brother(fields) or (ids[0] == BROTHER_VENDOR if ids else not device_id)
         if (resolved := drivers.resolve(f'file://{dev}', 'Unknown'))[1] in drivers.MODELS:
             asked[f'file://{dev}'] = resolved
-        elif brother and unknown.raster(fields):
+        elif unknown.asks_brother(fields, ids):
             asked[f'file://{dev}'] = None
         elif unknown.office(fields):
             logger.debug('Not asking %s, an office printer', dev)
@@ -712,9 +708,7 @@ def get_ptr_status(config: Config, added=()):
                         # Only where its driver reaches it, a VC-500W only through usblp
                         if not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
                             continue
-                        # A Brother printer telling no device ID or Brother's raster commands tells its model in the status
-                        raster = spec.startswith(BROTHER_USB) and (not fields or 'PT-CBP' in fields.get('CMD', '').split(','))
-                        if model in drivers.MODELS or raster:
+                        if model in drivers.MODELS or unknown.asks_brother(fields, ids):
                             specs[spec] = None
                         elif unknown.label_printer(fields, ids):
                             other.append(unknown.on_usb(device_id, ids))

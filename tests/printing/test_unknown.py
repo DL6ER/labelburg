@@ -332,9 +332,18 @@ def test_usblp_printer_without_a_device_id_is_asked_only_where_it_may_be_a_broth
 
 def test_usblp_printer_with_brothers_vendor_id_is_asked_also_where_its_device_id_names_no_maker(usblp):
     plug, client = usblp
-    plug('lp0', 'MDL:QL-1234;CLS:PRINTER;', (0x04f9, 0x2099))
+    plug('lp0', 'CMD:PT-CBP;MDL:QL-1234;CLS:PRINTER;', (0x04f9, 0x2099))
     status(client)
     assert UsbPrinter.written == [('file:///dev/usb/lp0', STATUS_REQUEST)]
+
+
+@pytest.mark.parametrize('device_id', ['MFG:Brother;MDL:QL-1234;CLS:PRINTER;', 'MFG:Brother;CMD:PT-RASTER;MDL:QL-1234;'])
+def test_brother_printer_with_a_device_id_is_sent_brothers_status_request_only_for_pt_cbp(usblp, device_id):
+    plug, client = usblp
+    # As on PyUSB: Brother's raster commands exactly, or no device ID at all
+    plug('lp0', device_id, (0x04f9, 0x2099))
+    status(client)
+    assert UsbPrinter.written == []
 
 
 def test_brother_printer_naming_other_commands_is_not_sent_brothers_status_request(usblp):
