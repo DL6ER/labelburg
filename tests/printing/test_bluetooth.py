@@ -237,6 +237,47 @@ def test_detection_lists_a_b1_found_on_bluetooth(detecting):
     assert searches == [printer.BLUETOOTH_SEARCH]
 
 
+def test_status_query_that_waited_for_a_detection_lists_a_printer_found_on_bluetooth_meanwhile(detecting, monkeypatch):
+    # Found after that detection asked the printers on Bluetooth, before the query got its turn
+    client, searches, release = detecting
+    release.clear()
+    inside, go_on = threading.Event(), threading.Event()
+
+    def found():
+        inside.set()
+        go_on.wait(5)
+        return [], []
+    monkeypatch.setattr(devices, 'found_usb_printers', found)
+
+    class Arriving:
+        """printer._detecting, telling each query that comes to it."""
+        lock, came = threading.Lock(), threading.Semaphore(0)
+
+        def __enter__(self):
+            self.came.release()
+            return self.lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self.lock.__exit__(*exc)
+    arriving = Arriving()
+    monkeypatch.setattr(printer, '_detecting', arriving)
+    told = {}
+
+    def asked(name):
+        told[name] = _listed(client.application.test_client())[0]
+    first, second = threading.Thread(target=asked, args=('first',)), threading.Thread(target=asked, args=('second',))
+    first.start()
+    assert inside.wait(5)
+    second.start()
+    assert arriving.came.acquire(timeout=5) and arriving.came.acquire(timeout=5)
+    release.set()
+    printer._bluetooth_thread.join(5)
+    go_on.set()
+    first.join(5)
+    second.join(5)
+    assert told == {'first': [], 'second': [(f'bt://{B1}', 'Niimbot/B1')]}
+
+
 def test_bluetooth_is_searched_again_only_when_looking_for_printers(detecting, monkeypatch):
     client, searches, release = detecting
     monkeypatch.setattr(printer, 'BLUETOOTH_INTERVAL', 0)

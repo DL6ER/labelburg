@@ -289,6 +289,46 @@ def test_status_queries_that_waited_for_a_detection_take_its_printers(client, mo
     assert len(detected) == 2
 
 
+def test_status_query_that_waited_for_a_detection_detects_again_after_a_look_made_meanwhile(client, monkeypatch):
+    # The printers that look asks again are told in its answer
+    _only_lp0(monkeypatch)
+    monkeypatch.setattr(printer, '_last_scan_ts', 0)
+    monkeypatch.setattr(printer, '_cached_printers', [])
+    client.application.config['PRINTER_PRINTER'] = '?'
+    inside, go_on, detected = threading.Event(), threading.Event(), []
+
+    def found():
+        detected.append(1)
+        if len(detected) == 1:
+            inside.set()
+            go_on.wait(5)
+        return [], []
+    monkeypatch.setattr(devices, 'found_usb_printers', found)
+
+    class Arriving:
+        """printer._detecting, telling each query that comes to it."""
+        lock, came = threading.Lock(), threading.Semaphore(0)
+
+        def __enter__(self):
+            self.came.release()
+            return self.lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self.lock.__exit__(*exc)
+    arriving = Arriving()
+    monkeypatch.setattr(printer, '_detecting', arriving)
+    queries = [threading.Thread(target=client.application.test_client().get, args=('/labeldesigner/api/printer_status',)) for _ in range(2)]
+    queries[0].start()
+    assert inside.wait(5)
+    queries[1].start()
+    assert arriving.came.acquire(timeout=5) and arriving.came.acquire(timeout=5)
+    monkeypatch.setattr(devices, 'retried', time.monotonic())
+    go_on.set()
+    for query in queries:
+        query.join(5)
+    assert len(detected) == 2
+
+
 def test_configured_usb_printer_is_listed(client):
     # The label designer offers only the printers of the list
     status = client.get('/labeldesigner/api/printer_status').get_json()

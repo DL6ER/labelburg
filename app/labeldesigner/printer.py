@@ -379,7 +379,7 @@ def _discovered_label_printers() -> list[tuple[str, str]]:
 
 
 def _search_bluetooth(classic: bool = False):
-    global _last_scan_ts
+    global _bluetooth_found
     found = {}
     try:
         nearby = bluetooth.discover(BLUETOOTH_SEARCH, classic=True) if classic else bluetooth.discover(BLUETOOTH_SEARCH)
@@ -391,8 +391,8 @@ def _search_bluetooth(classic: bool = False):
             found[printer[0]] = printer[1]
     with _bluetooth_lock:
         _bluetooth.update(found)
-        # Listed at the next status query
-        _last_scan_ts = 0
+        # Listed at the next status query, see get_ptr_status()
+        _bluetooth_found = time.monotonic()
 
 
 def bluetooth_searching() -> bool:
@@ -428,6 +428,8 @@ _last_scan_ts = 0
 # When the last detection began, on the clock of devices.retried: a look for
 # printers made since is told by the next status query
 _scan_began = 0.0
+# When the last search on Bluetooth ended, on the same clock
+_bluetooth_found = 0.0
 _detecting = threading.Lock()
 _cached_printers = []
 # What the search for printers could not do, e.g. look on USB without libusb
@@ -625,8 +627,8 @@ def get_ptr_status(config: Config, added=()):
             with _detecting:
                 on_bluetooth = _bluetooth_printers()
                 now = time.time()
-                # Refresh cache every 10 seconds and after a look for printers
-                if (_scan_began == seen and now - _last_scan_ts > 10) or devices.retried > _scan_began:
+                # Refresh cache every 10 seconds, after a look for printers and a search on Bluetooth
+                if (_scan_began == seen and now - _last_scan_ts > 10) or max(devices.retried, _bluetooth_found) > _scan_began:
                     began = time.monotonic()
                     logger.debug('Auto-detecting printers: scanning local USB and network')
                     found_list = []
