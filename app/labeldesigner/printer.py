@@ -449,10 +449,11 @@ _cached_unknown = []
 
 def _usblp_printers() -> tuple[list[str], list[dict]]:
     """usblp's devices to ask for their status, as file://..., and the
-    label printers among them that no driver prints on. Brother's status
-    request goes to Brother printers and those that tell no device ID unless
-    their vendor ID names another maker, never to office printers: another
-    printer may print it, a receipt printer takes ESC i as a cut."""
+    label printers among them that no driver prints on. Asked are those a
+    driver knows by their device ID or USB IDs, and Brother's status request
+    goes to Brother printers and those that tell no device ID unless their
+    vendor ID names another maker, never to office printers: another printer
+    may print it, a receipt printer takes ESC i as a cut."""
     asked, other = [], []
     for dev in USB_PRINTER_DEVICES:
         if not os.path.exists(dev):
@@ -463,7 +464,7 @@ def _usblp_printers() -> tuple[list[str], list[dict]]:
         brother = unknown.brother(fields) if device_id else ids is None or ids[0] == BROTHER_VENDOR
         if unknown.office(fields):
             logger.debug('Not asking %s, an office printer', dev)
-        elif drivers.told_model(device_id) or brother:
+        elif brother or drivers.resolve(f'file://{dev}', 'Unknown')[1] in drivers.MODELS:
             asked.append(f'file://{dev}')
         elif unknown.label_printer(fields, ids):
             other.append(unknown.on_usb(device_id, ids))

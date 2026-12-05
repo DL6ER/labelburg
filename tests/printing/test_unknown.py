@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from app.labeldesigner import printer, unknown
-from app.labeldesigner.drivers import backends, devices, niimbot
+from app.labeldesigner.drivers import backends, devices, dymo, niimbot
 from tests.helpers import make_client
 from tests.printing.test_bluetooth import NIIMBOT
 from tests.printing.test_printer import _status_packet
@@ -300,6 +300,16 @@ def test_usblp_printer_without_a_device_id_is_asked_only_where_it_may_be_a_broth
     assert [p['path'] for p in told['printers']] == ['file:///dev/usb/lp1', 'file:///dev/usb/lp2', 'simulation']
     assert UsbPrinter.written == [('file:///dev/usb/lp1', STATUS_REQUEST), ('file:///dev/usb/lp2', STATUS_REQUEST)]
     assert [found['name'] for found in told['unknown']] == ['DYMO printer']
+
+
+def test_usblp_printer_a_driver_knows_by_its_usb_ids_is_asked(usblp, monkeypatch):
+    plug, client = usblp
+    monkeypatch.setattr(dymo.DRIVER, 'status', lambda device, model, unconfirmed=False: {
+        'errors': [], 'path': device, 'model': model, 'status_type': 'Waiting to receive'})
+    # A DYMO LabelWriter 450 that tells no device ID
+    plug('lp0', ids=(0x0922, 0x0020))
+    told = status(client)
+    assert [p['path'] for p in told['printers']] == ['file:///dev/usb/lp0', 'simulation'] and told['unknown'] == []
 
 
 def test_usblp_printer_of_no_maker_of_label_printers_is_neither_asked_nor_reported(usblp):
