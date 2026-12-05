@@ -2,7 +2,7 @@
 // prints off to one side by how the roll sits, the server keeps how far its
 // labels are moved. Offered at the printer chip and in the Settings.
 
-import { $, $$, esc, icon, S, C, API, post, capsOf, toast, followJob, lineBusy, openLayer, closeLayer, changedHere, UNREACHABLE } from './core.js';
+import { $, $$, esc, icon, C, API, post, capsOf, toast, followJob, lineBusy, openLayer, closeLayer, changedHere, byPath, UNREACHABLE } from './core.js';
 
 const svg = paths => `<svg class="ic s" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
 const RULER = svg('<path d="M3 15 15 3l6 6L9 21z"/><path d="m7 11 2 2M10 8l2 2M13 5l2 2"/>');
@@ -55,7 +55,7 @@ async function postCalibration(p, extra, shown = toast, trying = false) {
         const j = await r.json().catch(() => ({}));
         if (!r.ok) return shown(j.message || 'The calibration could not be saved'), null;
         if (!trying) {
-            [S.printer, ...S.printers].forEach(o => { if (o && o.path === p.path) o.calibration = j.calibration; });
+            byPath(p.path).forEach(o => { o.calibration = j.calibration; });
             changedHere(p.path, ['calibration']);
         }
         return j;

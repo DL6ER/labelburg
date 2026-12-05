@@ -1,7 +1,7 @@
 // Sheets of labels on office printers: the line under the label, the "Label
 // sheet" dialog and where a partly used sheet goes on, as the server tells it
 
-import { $, $$, esc, icon, S, SIZES, kept, isDemo, isPaper, perSheet, takesSheets, keptStart, sheetStartOf, printHooks, changedHere } from './core.js';
+import { $, $$, esc, icon, S, SIZES, kept, isDemo, isPaper, perSheet, takesSheets, keptStart, sheetStartOf, printHooks, changedHere, byPath } from './core.js';
 
 // Set by settings.js: keeps printer settings on the server, see
 // saveSettings(); by the editor: shows where the sheet goes on now; by
@@ -173,9 +173,10 @@ async function askStart(id, at) {
 // Before each print on a sheet of labels: the label chosen for it, else
 // asked where a sheet is partly used, else the first. Prints on a printer
 // take their turn at once and ask once the one before was answered; where
-// that answer did not come, on a new sheet.
+// that answer did not come, on a new sheet. A sheet of one label goes as
+// any other label, each print takes a new one.
 printHooks.start = (p, id, take) => {
-    if (!isPaper(id) || !takesSheets(p)) return undefined;
+    if (!isPaper(id) || !takesSheets(p) || perSheet(id) === 1) return undefined;
     const before = take();
     const chosen = S.sheetStart;
     if (chosen && chosen.path === p.path && chosen.id === id) {
@@ -183,7 +184,7 @@ printHooks.start = (p, id, take) => {
         return chosen.at;
     }
     return before.then(answered => {
-        const now = [S.printer, ...S.printers].find(o => o && o.path === p.path) || p, at = answered ? keptStart(now, id) : 1;
+        const now = byPath(p.path)[0] || p, at = answered ? keptStart(now, id) : 1;
         return at > 1 ? askStart(id, at) : 1;
     });
 };
@@ -191,10 +192,10 @@ printHooks.start = (p, id, take) => {
 // tells after the jobs before it
 printHooks.taken = (p, answer) => {
     if (!answer.continue_at) return;
-    [S.printer, ...S.printers].forEach(o => { if (o && o.path === p.path) o.settings = { ...o.settings, continue_at: { ...kept(o).continue_at, ...answer.continue_at } }; });
+    byPath(p.path).forEach(o => { o.settings = { ...o.settings, continue_at: { ...kept(o).continue_at, ...answer.continue_at } }; });
     changedHere(p.path, ['settings']);
     if (sheetHooks.changed) sheetHooks.changed();
 };
 // Once a job on a sheet ended, where the sheets go on as the status tells,
 // e.g. less far than its answer told where it failed
-printHooks.ended = () => sheetHooks.refresh().then(() => { if (sheetHooks.changed) sheetHooks.changed(); });
+printHooks.ended = () => sheetHooks.refresh && sheetHooks.refresh().then(() => { if (sheetHooks.changed) sheetHooks.changed(); });

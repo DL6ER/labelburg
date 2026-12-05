@@ -462,6 +462,48 @@ def test_a_print_waits_for_the_answer_of_the_last_one_no_longer_than_it_comes(de
     designer.keyboard.press('Escape')
 
 
+def test_a_print_waits_for_the_answer_of_the_last_one_from_when_that_was_sent(designer, server, app):  # noqa: F811
+    # Not while it waited behind a print before it on the printer, e.g. three
+    # in a row, the first answered late
+    office(designer, server, app, label_size='sheet-l7160')
+    designer.evaluate('() => { labelEditor.waits.follow = 1500; }')
+    status = held_status(designer)
+    held = []
+    designer.route('**/api/print', lambda route: held.append(route))
+    designer.click('#print')
+    until(designer, lambda: held)
+    designer.click('#print')
+    designer.click('#print')
+    # The second takes a new sheet without the answer of the first, sent after it
+    designer.wait_for_function('() => labelEditor.S.history.length === 2', timeout=5000)
+    designer.wait_for_timeout(2500)
+    assert designer.evaluate('() => labelEditor.S.history.length') == 2
+    held[0].fulfill(json={'success': True})
+    until(designer, lambda: len(held) > 1)
+    assert sent(held[1].request)['sheet_start'] == '1'
+    held[1].fulfill(json={'success': True, 'continue_at': {'sheet-l7160': 4}})
+    designer.wait_for_selector('.sheet-dialog[aria-label="Where to continue?"]', timeout=3000)
+    assert designer.inner_text('.sheet-dialog .btn.primary') == 'Continue at label 4'
+    designer.keyboard.press('Escape')
+    given_up(status)
+
+
+def test_prints_on_sheets_of_one_label_wait_for_no_answer(designer, server, app):  # noqa: F811
+    # Each takes a new sheet, e.g. two in a row, the first answered late
+    office(designer, server, app, label_size='sheet-a4')
+    designer.evaluate('() => { labelEditor.waits.follow = 60000; }')
+    held = []
+    designer.route('**/api/print', lambda route: held.append(route))
+    designer.click('#print')
+    until(designer, lambda: held)
+    designer.click('#print')
+    designer.wait_for_function('() => labelEditor.S.history.length === 2', timeout=3000)
+    held[0].fulfill(json={'success': True})
+    until(designer, lambda: len(held) > 1)
+    held[1].continue_()
+    designer.wait_for_function("() => labelEditor.S.history.every(h => h.state === 'printed')")
+
+
 def test_a_print_whose_question_was_closed_holds_the_next_one_no_longer(designer, server, app):  # noqa: F811
     office(designer, server, app, continue_at=7, label_size='sheet-l7160')
     designer.evaluate('() => { labelEditor.waits.follow = 60000; }')
@@ -494,6 +536,44 @@ def test_a_failing_hook_of_sheets_leaves_the_job_as_the_server_took_it(browser, 
         page.wait_for_function("() => labelEditor.S.history.length && labelEditor.S.history[0].state !== 'printing'")
         assert page.evaluate('() => labelEditor.S.history[0].state') == 'printed'
         assert errors
+    finally:
+        context.close()
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(kept)
+
+
+@pytest.mark.parametrize('again', [False, True])
+def test_a_print_that_failed_before_it_was_sent_holds_the_next_one_no_longer(browser, server, app, again):
+    # e.g. an error of the page, told as one; also a label printed again
+    kept = os.path.join(app.config['LABEL_REPOSITORY_DIR'], printer_settings.FILE)
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(kept)
+    if again:
+        printed_before(server, app)
+    context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
+    page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    try:
+        page.goto(server + '/labeldesigner/')
+        page.wait_for_selector('#field .ln')
+        office(page, server, app, continue_at=7, label_size='sheet-l7160')
+        asked = []
+        page.route('**/api/history/*/print' if again else '**/api/print', lambda route: (asked.append(route), route.fulfill(json={'success': True})))
+        button = '#setHist .set-hrow >> nth=0 >> [data-again]' if again else '#print'
+        if again:
+            open_settings(page, 'printed')
+        page.evaluate("""async () => {
+            const { QUEUE } = await import('/static/designer/core.js'), follow = QUEUE.follow;
+            QUEUE.follow = () => { QUEUE.follow = follow; throw new Error('Not followed'); };
+        }""")
+        page.click(button)
+        page.click('.sheet-dialog .btn.primary')
+        until(page, lambda: errors)
+        page.click(button)
+        page.wait_for_selector('.sheet-dialog[aria-label="Where to continue?"]', timeout=3000)
+        page.click('.sheet-dialog .btn.primary')
+        until(page, lambda: asked)
     finally:
         context.close()
         with contextlib.suppress(FileNotFoundError):

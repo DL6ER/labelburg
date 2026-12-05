@@ -7,7 +7,7 @@ import {
     printerLabel, printerName, isDemo, printerState, tapeLeft, sizeName, asksLength, isPtouch, isColorTape, detectTape, tapeState, CUTS, noCutter, cutShort,
     neverWhy, halfOf, chainOf, baseDesign, L, runsAlong, printerCaps, printJob, browserDateFormat, dateCodeExamples, settingsSaves,
     itemDesign, demoItem, originOf, kept, printerCut, cutText, leavesFirst, announcePrint, lineBusy, followJob, QUEUE, UNREACHABLE, SOURCE,
-    openLayer, closeLayer, loadPrinted, keptSub, printKeptAgain, IMAGE_GONE, keptLabel, withColors, SIZES, isPaper, changedHere
+    openLayer, closeLayer, loadPrinted, keptSub, printKeptAgain, IMAGE_GONE, keptLabel, withColors, SIZES, isPaper, changedHere, byPath
 } from './core.js';
 import { openEditor, printerChanged } from './editor.js';
 import { fontButton, openFontMenu } from './fontmenu.js';
@@ -518,8 +518,7 @@ function saveSettings(p, changes) {
         settingsSaves.tapes++;
         const told = Object.assign({ tape: answer.tape }, model ? { model: answer.model, takes: answer.takes, settings: answer.settings } : {},
             'calibration_kind' in answer ? { calibration_kind: answer.calibration_kind } : {});
-        [S.printer, ...S.printers].forEach(o => {
-            if (!o || o.path !== path) return;
+        byPath(path).forEach(o => {
             if (model) delete o.calibration_kind;
             Object.assign(o, told);
         });

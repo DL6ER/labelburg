@@ -851,6 +851,9 @@ export const tapeState = () => JSON.stringify([S.tape, S.tapeAssumed, S.tapeUnkn
 
 // The printers of a status, a status of one printer alone lists none
 const printersIn = data => Array.isArray(data.printers) ? data.printers : [data];
+// The printers shown at path, the one chosen first: it may be missing from
+// the list, and several may share a path, e.g. demo printers
+export const byPath = path => [S.printer, ...S.printers].filter(o => o && o.path === path);
 // A printer that does not answer for a moment keeps the tape it told
 function keepTape(p, was) {
     if (was && p.errors && p.errors.length && !(p.tape && p.tape.known) && was.tape && was.tape.known) p.tape = was.tape;
@@ -872,7 +875,7 @@ export function changedHere(path, fields) {
 function keepShown(printers, asked) {
     const saving = settingsSaves.pending || asked.answered !== settingsSaves.answered;
     for (const p of printers) {
-        const shown = [S.printer, ...S.printers].find(o => o && o.path === p.path);
+        const shown = byPath(p.path)[0];
         if (!shown) continue;
         if (saving) p.settings = shown.settings;
         if (saving && asked.tapes !== settingsSaves.tapes) p.tape = shown.tape;
@@ -1166,11 +1169,9 @@ function sheetTurn(printer) {
     return turn;
 }
 // Where a print on printer starts on a sheet of labelSize, see
-// printHooks.start; its turn ends where it is not printed
+// printHooks.start; its turn ends with printJob() or sendAgain()
 function startOn(printer, labelSize, turn) {
-    const start = printHooks.start && printer ? printHooks.start(printer, labelSize, turn.take) : undefined;
-    if (!(start instanceof Promise)) return start;
-    return start.then(at => { if (at === null) turn.end(); return at; }, e => { turn.end(); throw e; });
+    return printHooks.start && printer ? printHooks.start(printer, labelSize, turn.take) : undefined;
 }
 // A hook of sheets that fails leaves the job as it is, told as an error not caught
 function hooked(hook, ...args) {
@@ -1197,28 +1198,33 @@ export async function printJob(job, onDone, printer = S.printer, onAccepted = nu
     // closed; other labels go on at once. One tried again goes on where the
     // server says, its turn holds the next one.
     const turn = sheetTurn(printer);
-    if (job.sheetStart) turn.take();
-    let start = job.sheetStart || startOn(printer, (printer === S.printer ? onTape(job.design) : onTapeOf(job.design, printer)).label_size, turn);
-    if (start instanceof Promise) start = await start;
-    if (start === null) return null;
-    // On a sheet of labels (sheet), which a print tried again goes on on
-    const entry = Object.assign(newEntry(printer, job.copies || 1), {
-        title: job.title, design: clone(job.design), values: Object.assign({}, job.values || {}), source: job.source || null
-    }, start ? { sheet: true } : {});
-    S.history.unshift(entry);
-    saveHistory();
-    return sendJob(entry, printer, () => {
-        const placedOn = printer === S.printer ? onTape(job.design) : onTapeOf(job.design, printer);
-        const form = formFor(placedOn, entry.copies, true, job.values, false, undefined, printer);
-        // Named by the server by its first line or code as printed, a label
-        // of neither by job.name, else its title once it has one
-        const worded = (job.design.text || []).some(l => String(l.text || '').trim()) || (withCode(job.design) && String(job.design.code_text || '').trim());
-        const name = job.name || (!worded && job.title !== 'New label' ? job.title : '');
-        if (name) form.set('title', name);
-        form.set('source', 'designer');
-        if (start) form.set('sheet_start', String(start));
-        return ['/print', form];
-    }, onDone, onAccepted, turn);
+    // Ended also where it fails before it is sent, else the next print waits for it
+    try {
+        if (job.sheetStart) turn.take();
+        let start = job.sheetStart || startOn(printer, (printer === S.printer ? onTape(job.design) : onTapeOf(job.design, printer)).label_size, turn);
+        if (start instanceof Promise) start = await start;
+        if (start === null) return null;
+        // On a sheet of labels (sheet), which a print tried again goes on on
+        const entry = Object.assign(newEntry(printer, job.copies || 1), {
+            title: job.title, design: clone(job.design), values: Object.assign({}, job.values || {}), source: job.source || null
+        }, start ? { sheet: true } : {});
+        S.history.unshift(entry);
+        saveHistory();
+        return await sendJob(entry, printer, () => {
+            const placedOn = printer === S.printer ? onTape(job.design) : onTapeOf(job.design, printer);
+            const form = formFor(placedOn, entry.copies, true, job.values, false, undefined, printer);
+            // Named by the server by its first line or code as printed, a label
+            // of neither by job.name, else its title once it has one
+            const worded = (job.design.text || []).some(l => String(l.text || '').trim()) || (withCode(job.design) && String(job.design.code_text || '').trim());
+            const name = job.name || (!worded && job.title !== 'New label' ? job.title : '');
+            if (name) form.set('title', name);
+            form.set('source', 'designer');
+            if (start) form.set('sheet_start', String(start));
+            return ['/print', form];
+        }, onDone, onAccepted, turn);
+    } finally {
+        turn.end();
+    }
 }
 const newEntry = (printer, copies) => ({
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), time: Date.now(), copies,
@@ -1234,10 +1240,10 @@ async function sendJob(entry, printer, request, onDone, onAccepted = null, turn 
     QUEUE.follow();
     try {
         const [to, form] = request();
-        const sent = (sending.get(path) || Promise.resolve()).then(() => post(to, form));
+        // Counted as sent once it leaves, not while it waits behind another print
+        const sent = (sending.get(path) || Promise.resolve()).then(() => { if (turn) turn.sent(); return post(to, form); });
         const settled = sent.catch(() => { }).then(() => { if (sending.get(path) === settled) sending.delete(path); });
         sending.set(path, settled);
-        if (turn) turn.sent();
         const r = await sent;
         let data = {};
         try { data = await r.json(); } catch (e) { }
@@ -1437,20 +1443,25 @@ export function printKeptAgain(h, onDone = announceKept, opts = {}) {
 }
 async function sendAgain(h, asBefore, onDone, opts = {}) {
     const printer = S.printer, turn = sheetTurn(printer);
-    // On the sheet of labels in the printer, as a print from the editor
-    let start = startOn(printer, ((printer && printer.tape) || {}).id, turn);
-    if (start instanceof Promise) start = await start;
-    if (start === null) return null;
-    const entry = Object.assign(newEntry(printer, opts.copies || h.labels), { title: h.title }, start ? { sheet: true } : {});
-    return sendJob(entry, printer, () => {
-        const form = new URLSearchParams({ as_before: asBefore ? '1' : '0', source: 'designer' });
-        if (printer && printer.path) form.set('printer', printer.path);
-        if (printer && printer.model) form.set('model', printer.model);
-        if (opts.copies) form.set('print_count', String(opts.copies));
-        if (opts.blanks) form.set('blanks', JSON.stringify(opts.blanks));
-        if (start) form.set('sheet_start', String(start));
-        return [`/history/${encodeURIComponent(h.id)}/print`, form];
-    }, entry => onDone(entry, h), opts.accepted, turn);
+    // Its turn ends however it ends, see printJob()
+    try {
+        // On the sheet of labels in the printer, as a print from the editor
+        let start = startOn(printer, ((printer && printer.tape) || {}).id, turn);
+        if (start instanceof Promise) start = await start;
+        if (start === null) return null;
+        const entry = Object.assign(newEntry(printer, opts.copies || h.labels), { title: h.title }, start ? { sheet: true } : {});
+        return await sendJob(entry, printer, () => {
+            const form = new URLSearchParams({ as_before: asBefore ? '1' : '0', source: 'designer' });
+            if (printer && printer.path) form.set('printer', printer.path);
+            if (printer && printer.model) form.set('model', printer.model);
+            if (opts.copies) form.set('print_count', String(opts.copies));
+            if (opts.blanks) form.set('blanks', JSON.stringify(opts.blanks));
+            if (start) form.set('sheet_start', String(start));
+            return [`/history/${encodeURIComponent(h.id)}/print`, form];
+        }, entry => onDone(entry, h), opts.accepted, turn);
+    } finally {
+        turn.end();
+    }
 }
 export function announceKept(entry, h) {
     announcePrint(entry, () => printKeptAgain(h));
