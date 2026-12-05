@@ -452,14 +452,9 @@ _cached_unknown = []
 
 
 def _usblp_printers() -> tuple[dict[str, tuple | None], list[dict], list[str]]:
-    """usblp's devices to ask for their status, as file://... with their
-    driver and model where they were resolved, the label printers among them
-    that no driver prints on and the hints for the other printers, see
-    unknown.left_out(). Asked are those a
-    driver knows by their device ID or USB IDs, and Brother's status request
-    goes to printers that Brother's vendor ID or device ID names and those
-    that tell neither, never to office printers: another printer may print
-    it, a receipt printer takes ESC i as a cut."""
+    """usblp's devices to ask, the label printers no driver prints on and hints
+    for the rest. Brother's status request goes only to Brother printers of
+    its raster commands: another printer may print it, a receipt printer cuts."""
     asked, other, hints = {}, [], []
     for dev in USB_PRINTER_DEVICES:
         if not os.path.exists(dev):

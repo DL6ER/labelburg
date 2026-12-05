@@ -14,6 +14,7 @@ import uuid
 from .adding import FIELDS
 from .drivers import MODELS, devices
 from .drivers.brother import models as brother_models
+from .drivers.dymo import VENDOR_ID as DYMO
 from .drivers.niimbot.protocol import NIIMBOT_SERVICE
 from .issue_forms import form_url, version
 
@@ -21,13 +22,13 @@ TEMPLATE = 'new_printer.yml'
 # Makers of label printers by their USB vendor ID as usb.ids names them,
 # Niimbot by its B1. Their devices without a printer interface are found
 # too, e.g. a DYMO LabelManager PnP.
-LABEL_MAKERS = {0x0922: 'DYMO', 0x1203: 'TSC', 0x3513: 'Niimbot', 0x0a5f: 'Zebra', 0x0b0b: "Datamax-O'Neil",
+LABEL_MAKERS = {DYMO: 'DYMO', 0x1203: 'TSC', 0x3513: 'Niimbot', 0x0a5f: 'Zebra', 0x0b0b: "Datamax-O'Neil",
                 0x0828: 'SATO', 0x0985: 'cab', 0x0d8a: 'King Jim'}
 # Their products usb.ids names that have no printer interface
-PRODUCTS = {(0x0922, 0x0013): 'LabelManager 400', (0x0922, 0x1001): 'LabelManager PnP',
+PRODUCTS = {(DYMO, 0x0013): 'LabelManager 400', (DYMO, 0x1001): 'LabelManager PnP',
             (0x0d8a, 0x0101): 'TEPRA PRO', (0x0d8a, 0x4001): 'KL-P1000'}
 # DYMO's postal scales
-NOT_PRINTERS = {0x0922: range(0x8000, 0x10000)}
+NOT_PRINTERS = {DYMO: range(0x8000, 0x10000)}
 # Command sets of office printers: PCL, PostScript, PDF, AirPrint, IPP
 # Everywhere, Epson and Canon inkjets, Canon lasers, PJL, and lasers the
 # computer draws for (Brother, Samsung, HP, Canon, GDI)
@@ -56,6 +57,12 @@ NIIMBOT_NAME = re.compile(r'(?P<model>[A-Z0-9_]+)-(?=[A-Z]*[0-9])[A-Z0-9]{4,}', 
 # Brother's printers tell their model and serial number, e.g.
 # PT-P300BT<serial>: P-touch printers of other models by this
 PTOUCH_NAME = re.compile(r'(?P<model>PT-[A-Z][0-9]{3}BT)[A-Z0-9]*', re.IGNORECASE)
+# Brother's models by their names in capitals, and a name of one, the longest first
+_BROTHER = {model.upper(): model for model in brother_models.MODELS}
+_BROTHER_NAME = re.compile('(?P<model>' + '|'.join(re.escape(model) for model in sorted(_BROTHER, key=len, reverse=True))
+                           + ')[A-Z0-9]*', re.IGNORECASE)
+# The models Labelburg prints on in capitals, e.g. NIIMBOT/B21
+_PRINTED = frozenset(model.upper() for model in MODELS)
 # What a field must not tell: everything after a word that names a serial
 # number, an address or an owner, MAC addresses as 12 hex digits with or
 # without separators, IPv4 and IPv6 addresses, host names, paths
@@ -159,10 +166,8 @@ def left_out(found: dict) -> str:
 def _brother(name: str) -> tuple[str, bool] | None:
     """The model of a Brother printer a Bluetooth name tells and whether
     Labelburg prints on it, None for other names."""
-    known = next((model for model in sorted(brother_models.MODELS, key=len, reverse=True)
-                  if re.fullmatch(re.escape(model) + '[A-Z0-9]*', name, re.IGNORECASE)), None)
-    if known:
-        return known, True
+    if known := _BROTHER_NAME.fullmatch(name):
+        return _BROTHER[known['model'].upper()], True
     ptouch = PTOUCH_NAME.fullmatch(name)
     return (ptouch['model'].upper(), False) if ptouch else None
 
@@ -178,7 +183,7 @@ def on_bluetooth(device: dict) -> dict | None:
     shown = ''
     # A model Labelburg prints on, also where its driver did not claim it,
     # e.g. a B21 heard on classic Bluetooth only
-    if niimbot and f'NIIMBOT/{model}' in {known.upper() for known in MODELS}:
+    if niimbot and f'NIIMBOT/{model}' in _PRINTED:
         return None
     if niimbot and (model in NIIMBOT_NAMES or service and model in NIIMBOT_MODELS):
         maker = 'Niimbot'
