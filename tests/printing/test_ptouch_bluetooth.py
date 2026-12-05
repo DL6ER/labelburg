@@ -24,7 +24,7 @@ from app.labeldesigner.drivers.brother.labels import BY_ID
 from app.labeldesigner.drivers.brother.raster import _add_job, convert
 from app.labeldesigner.drivers.brother.status import parse_status
 from tests.helpers import EXAMPLE_FORMDATA, make_client, outcome, search_ended
-from tests.printing.test_bluetooth import Management, found
+from tests.printing.test_bluetooth import Management, adapter, found
 from tests.printing.test_transports import PRINTER_CLASS, class_of_device
 
 MAC = '00:00:5E:00:53:01'
@@ -250,7 +250,7 @@ class FakeBrother:
 
     def __init__(self, model_code: int, width: int = 12, refused: int | None = None, media: int = 0x01):
         self.model_code, self.width, self.refused, self.media = model_code, width, refused, media
-        self.addresses, self.jobs, self.requests = [], [], 0
+        self.addresses, self.jobs, self.requests, self.bound = [], [], 0, []
 
     def __call__(self, family, kind, proto):
         assert (family, kind, proto) == (socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
@@ -289,6 +289,9 @@ class FakeBrother:
 class Connection:
     def __init__(self, printer_: FakeBrother, ours: socket.socket, theirs: socket.socket):
         self.printer, self.end, self.theirs = printer_, ours, theirs
+
+    def bind(self, address):
+        self.printer.bound.append(address)
 
     def connect(self, address):
         self.printer.addresses.append(address)
@@ -450,6 +453,8 @@ def test_looking_for_printers_finds_a_pt_p710bt(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(devices, 'looked', 0.0)
     monkeypatch.setattr(devices, '_unanswered', {})
+    # The kernel's first adapter is another one than the one that hears it
+    monkeypatch.setattr(bluetooth, 'classic_adapters', lambda looked=0.0: [adapter(1), adapter(0)])
     client = make_client(tmp_path)
     client.application.config['PRINTER_PRINTER'] = '?'
 
@@ -462,4 +467,5 @@ def test_looking_for_printers_finds_a_pt_p710bt(tmp_path, monkeypatch):
     assert listed() == []
     assert listed(look=True) == [(DEVICE, 'PT-P710BT', True)]
     assert [params for op, _, params in management.sent if op == 0x0023] == [b'\x06', b'\x07']
-    assert fake.addresses == [(MAC, 1)] and fake.requests == 1
+    # Through the adapter that heard it
+    assert fake.addresses == [(MAC, 1)] and fake.bound == [(adapter(0), 0)] and fake.requests == 1

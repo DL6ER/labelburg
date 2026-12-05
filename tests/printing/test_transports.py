@@ -18,11 +18,12 @@ import pytest
 from PIL import Image
 
 from app.labeldesigner import bluetooth, drivers, printer, printer_settings, refusals
+from app.labeldesigner.bluetooth import classic_adapters
 from app.labeldesigner.drivers import backends, devices, niimbot, transports
 from app.labeldesigner.drivers.base import Driver
 from app.labeldesigner.drivers.brother import commands as brother_commands, models as brother_models, raster as brother_raster, usb as brother_usb
 from tests.helpers import EXAMPLE_FORMDATA, closed, closing_soon, connecting_meanwhile, make_client, outcome, search_ended
-from tests.printing.test_bluetooth import Management, event, found
+from tests.printing.test_bluetooth import ON, Management, event, found
 from tests.printing.test_niimbot import FakePrinter, Rfcomm, RfcommSocket
 from tests.printing.test_niimbot_ble import NIIMBOT, LePrinter
 from tests.printing.test_printer import _status_packet
@@ -376,11 +377,14 @@ class Peer:
     """One end of a socket pair in place of an RFCOMM socket."""
 
     def __init__(self, end):
-        self.end, self.made, self.addresses = end, [], []
+        self.end, self.made, self.addresses, self.bound = end, [], [], []
 
     def __call__(self, family, kind, proto):
         self.made.append((family, kind, proto))
         return self
+
+    def bind(self, address):
+        self.bound.append(address)
 
     def connect(self, address):
         self.addresses.append(address)
@@ -722,7 +726,7 @@ class Off:
     RFCOMM socket: paging it fails, with error from the kernel."""
 
     def __init__(self):
-        self.tries, self.closed, self.error = 0, 0, errno.EHOSTDOWN
+        self.tries, self.closed, self.error, self.bound = 0, 0, errno.EHOSTDOWN, []
 
     def __call__(self, *args):
         return self
@@ -730,8 +734,13 @@ class Off:
     def settimeout(self, timeout):
         pass
 
+    def bind(self, address):
+        self.bound.append(address)
+
     def connect(self, address):
         self.tries += 1
+        if isinstance(self.error, OSError):
+            raise self.error
         raise OSError(self.error, os.strerror(self.error))
 
     def close(self):
@@ -752,6 +761,271 @@ def test_printer_on_classic_bluetooth_that_is_off(off):
     assert raised.value.errno == errno.EHOSTDOWN and off.closed == 1
     assert not isinstance(raised.value, backends.NotPaired)
     assert devices.unanswered(raised.value) == 'The printer cannot be reached'
+
+
+# Adapters on classic Bluetooth: the far one, e.g. on USB/IP in another room,
+# is the one the kernel lists first; one with Bluetooth LE only
+FAR, NEAR, LE_ONLY = '00:00:5E:00:53:F1', '00:00:5E:00:53:F2', '00:00:5E:00:53:F3'
+
+
+class ThroughAdapters:
+    """A printer on classic Bluetooth in place of socket.socket: told[adapter]
+    is what paging through it tells, 0 where it reaches it; listed as
+    bluetooth.classic_adapters() reads them, kernel as the kernel has them."""
+
+    def __init__(self, told):
+        self.told, self.listed, self.kernel, self.paged = told, [FAR, NEAR], [FAR, NEAR], []
+
+    def __call__(self, *args):
+        return Through(self)
+
+
+class Through:
+    def __init__(self, fake):
+        self.fake, self.adapter = fake, None
+
+    def settimeout(self, timeout):
+        pass
+
+    def bind(self, address):
+        self.adapter = address[0]
+
+    def connect(self, address):
+        adapter = (self.fake.kernel or [None])[0] if self.adapter == socket.BDADDR_ANY else self.adapter
+        self.fake.paged.append(adapter)
+        error = self.fake.told.get(adapter, 0) if adapter in self.fake.kernel else errno.EHOSTUNREACH
+        if isinstance(error, OSError):
+            raise error
+        if error:
+            raise OSError(error, os.strerror(error))
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def through(monkeypatch):
+    def install(**told):
+        fake = ThroughAdapters({{'far': FAR, 'near': NEAR}[name]: error for name, error in told.items()})
+        monkeypatch.setattr(transports.socket, 'socket', fake)
+        # Giving way or not, see the tests of connect()
+        monkeypatch.setattr(transports, 'connect', lambda s, address, classic=False: s.connect(address))
+        monkeypatch.setattr(bluetooth, 'classic_adapters', lambda looked=0.0: list(fake.listed))
+        monkeypatch.setattr(devices, '_unanswered', {})
+        return fake
+    return install
+
+
+def paged_error(asked_again=False):
+    """The error of connecting to the printer, None once it connected; asked
+    again by the label designer that follows it, see devices.giving_way()."""
+    try:
+        with devices.giving_way(DEVICE) if asked_again else contextlib.nullcontext():
+            transports.rfcomm(DEVICE, 1)
+    except OSError as e:
+        return e.errno
+    return None
+
+
+def test_printer_on_classic_bluetooth_no_search_heard_is_paged_through_each_adapter_until_one_reaches_it(through):
+    # E.g. a Nelko P21 next to the computer, set up by its address
+    fake = through(far=errno.EHOSTDOWN)
+    assert paged_error() is None and fake.paged == [FAR, NEAR]
+    # Then through the one that reached it
+    assert paged_error() is None and fake.paged == [FAR, NEAR, NEAR]
+
+
+def test_printer_on_classic_bluetooth_switched_off_is_paged_through_each_adapter_each_time(through):
+    fake = through(far=errno.EHOSTDOWN, near=errno.EHOSTDOWN)
+    assert [paged_error(asked_again=True), paged_error()] == [errno.EHOSTDOWN] * 2 and fake.paged == [FAR, NEAR] * 2
+    # Switched on again
+    fake.told[NEAR] = 0
+    assert paged_error() is None and fake.paged[4:] == [FAR, NEAR]
+
+
+@pytest.mark.parametrize('error', [TimeoutError('timed out'), errno.ETIMEDOUT, errno.EOPNOTSUPP, errno.ECONNRESET, errno.ECONNREFUSED])
+def test_printer_on_classic_bluetooth_that_fails_otherwise_through_its_adapter_is_paged_through_another(through, monkeypatch, error):
+    # E.g. at the edge of its range, or refused as not paired; the adapter is not gone
+    fake = through(near=error)
+    monkeypatch.setitem(bluetooth.heard_by, MAC, NEAR)
+    read_again = []
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: read_again.append(True))
+    assert paged_error() is None and fake.paged == [NEAR, FAR] and bluetooth.heard_by[MAC] == NEAR and read_again == []
+
+
+def test_printer_on_classic_bluetooth_whose_link_its_adapter_ended_keeps_that_adapter(through, monkeypatch):
+    # E.g. a failed security check: the printer was reached
+    fake = through(near=errno.ECONNABORTED, far=errno.EHOSTDOWN)
+    monkeypatch.setitem(bluetooth.heard_by, MAC, NEAR)
+    monkeypatch.setitem(transports._paged_through, MAC, NEAR)
+    assert paged_error() == errno.EHOSTDOWN and fake.paged == [NEAR, FAR]
+    assert bluetooth.heard_by[MAC] == NEAR and transports._paged_through[MAC] == NEAR
+
+
+def test_printer_on_classic_bluetooth_is_not_paged_through_an_adapter_switched_off_as_it_paged(adapters, monkeypatch):
+    # The host ended its link: once read again, the adapter is no longer on
+    fake, management = adapters
+    management.controllers = (1, 2)
+    fake.told[NEAR] = errno.ECONNABORTED
+    monkeypatch.setitem(bluetooth.heard_by, MAC, NEAR)
+    assert paged_error() == errno.EHOSTDOWN and fake.paged == [NEAR, FAR]
+    management.controllers = (1,)
+    assert paged_error() == errno.EHOSTDOWN and fake.paged[2:] == [FAR]
+
+
+def test_printer_on_classic_bluetooth_that_timed_out_through_each_adapter_has_them_read_again(through, monkeypatch):
+    fake = through(far=TimeoutError('timed out'), near=TimeoutError('timed out'))
+    read_again = []
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: read_again.append(True))
+    with pytest.raises(TimeoutError):
+        transports.rfcomm(DEVICE, 1)
+    assert fake.paged == [FAR, NEAR] and read_again == [True]
+
+
+@pytest.mark.parametrize('error', [errno.EACCES, errno.ECONNREFUSED, errno.ECONNRESET])
+def test_printer_on_classic_bluetooth_that_an_adapter_reached_keeps_the_adapters_read(through, monkeypatch, error):
+    # Not paired, or refusing the connection
+    fake = through(far=errno.EHOSTDOWN, near=error)
+    read_again = []
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: read_again.append(True))
+    assert paged_error() == error and fake.paged == [FAR, NEAR] and read_again == []
+
+
+@pytest.mark.parametrize('listed, told', [([], errno.EHOSTUNREACH), ([FAR], errno.EHOSTDOWN)])
+def test_printer_on_classic_bluetooth_no_adapter_reached_has_them_read_again_once(through, monkeypatch, listed, told):
+    # E.g. none plugged in, or one switched on again meanwhile
+    fake = through(far=errno.EHOSTDOWN)
+    fake.listed, fake.kernel = listed, listed
+    read_again = []
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: read_again.append(True))
+    assert paged_error() == told and read_again == [True]
+    # Not where one reached it
+    fake.listed = fake.kernel = [NEAR]
+    assert paged_error() is None and read_again == [True]
+
+
+def test_printer_on_classic_bluetooth_is_paged_through_the_adapter_that_heard_it_first(through, monkeypatch):
+    fake = through()
+    monkeypatch.setitem(bluetooth.heard_by, MAC, NEAR)
+    assert paged_error() is None and fake.paged == [NEAR]
+
+
+def test_printer_on_classic_bluetooth_is_paged_through_the_adapter_that_last_reached_it_first(through, monkeypatch):
+    fake = through()
+    monkeypatch.setitem(bluetooth.heard_by, MAC, NEAR)
+    assert paged_error() is None
+    # Its Bluetooth LE heard best through the other one since
+    bluetooth.heard_by[MAC] = FAR
+    assert paged_error() is None and fake.paged == [NEAR, NEAR]
+
+
+def test_printer_on_classic_bluetooth_is_not_paged_through_an_adapter_without_classic_bluetooth(through, monkeypatch):
+    # One that heard it on Bluetooth LE only
+    fake = through()
+    monkeypatch.setitem(bluetooth.heard_by, MAC, LE_ONLY)
+    assert paged_error() is None and fake.paged == [FAR]
+
+
+def test_printer_on_classic_bluetooth_is_paged_through_any_adapter_where_they_cannot_be_read(through, monkeypatch):
+    fake = through()
+    fake.listed = []
+    monkeypatch.setitem(bluetooth.heard_by, MAC, NEAR)
+    assert paged_error() is None and fake.paged == [FAR]
+
+
+def test_printer_on_classic_bluetooth_paired_through_another_adapter_is_paged_through_that_one(through, monkeypatch):
+    # A pairing holds for one adapter only
+    fake = through(near=errno.EACCES)
+    monkeypatch.setitem(bluetooth.heard_by, MAC, NEAR)
+    assert paged_error() is None and paged_error() is None and fake.paged == [NEAR, FAR, FAR]
+
+
+def test_printer_on_classic_bluetooth_paired_through_no_adapter_is_told_so(through):
+    fake = through(near=errno.EACCES, far=errno.EHOSTDOWN)
+    with pytest.raises(backends.NotPaired):
+        transports.rfcomm(DEVICE, 1)
+    assert fake.paged == [FAR, NEAR]
+
+
+class Adapters(Management):
+    """The adapters FAR and NEAR, on as controllers says; those in late tell
+    what they are too late."""
+
+    def __init__(self):
+        super().__init__(controllers=(1,), settings={1: ON | bluetooth.BR_EDR, 2: ON | bluetooth.BR_EDR})
+        self.late = set()
+
+    def send(self, data):
+        op, index, _ = struct.unpack_from('<HHH', data)
+        if op == 0x0004 and index in self.late:
+            return len(data)
+        return super().send(data)
+
+
+@pytest.fixture
+def adapters(through, monkeypatch):
+    """The printer next to NEAR, the adapters as the management channel reads them."""
+    fake, management = through(far=errno.EHOSTDOWN), Adapters()
+    monkeypatch.setattr(bluetooth, 'classic_adapters', classic_adapters)
+    monkeypatch.setattr(transports.socket, 'socket', lambda family, kind, proto: (management if proto == socket.BTPROTO_HCI else fake)(family, kind, proto))
+    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: (r if management.incoming else [], [], []))
+    monkeypatch.setattr(bluetooth, 'ADAPTERS_WAIT', 0.05)
+    return fake, management
+
+
+def test_printer_on_classic_bluetooth_is_paged_through_an_adapter_switched_on_since_a_connection_failed(adapters):
+    fake, management = adapters
+    assert paged_error() == errno.EHOSTDOWN and fake.paged == [FAR]
+    management.controllers = (1, 2)
+    assert paged_error() is None and fake.paged[1:] == [FAR, NEAR]
+
+
+def test_printer_on_classic_bluetooth_is_paged_through_an_adapter_that_told_what_it_is_too_late_once_a_connection_failed(adapters):
+    fake, management = adapters
+    management.controllers, management.late = (1, 2), {2}
+    assert paged_error() == errno.EHOSTDOWN and fake.paged == [FAR]
+    management.late = set()
+    assert paged_error() is None and fake.paged[1:] == [FAR, NEAR]
+
+
+@pytest.mark.parametrize('first, told', [
+    (TimeoutError('timed out'), errno.EHOSTDOWN), (errno.ETIMEDOUT, errno.EHOSTDOWN), (errno.EBUSY, errno.EHOSTDOWN),
+    (errno.ENODEV, errno.EHOSTDOWN), (errno.ECONNABORTED, errno.EHOSTDOWN), (errno.ECONNREFUSED, errno.ECONNREFUSED),
+    (errno.ECONNRESET, errno.ECONNRESET), (errno.EALREADY, errno.EHOSTDOWN)])
+def test_printer_on_classic_bluetooth_is_told_switched_off_unless_it_answered_otherwise(through, monkeypatch, first, told):
+    # EALREADY is paged again until CONNECT_WAIT
+    monkeypatch.setattr(transports, 'CONNECT_WAIT', 0.05)
+    monkeypatch.setattr(transports, 'ALREADY_WAIT', 0.01)
+    fake = through(far=first, near=errno.EHOSTDOWN)
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: None)
+    assert paged_error() == told and fake.paged[0] == FAR and fake.paged[-1] == NEAR and fake.paged.count(NEAR) == 1
+
+
+@pytest.mark.parametrize('gone', [errno.EHOSTUNREACH, errno.ENETDOWN, errno.ENODEV, errno.EADDRNOTAVAIL])
+def test_printer_on_classic_bluetooth_is_paged_through_another_adapter_once_its_own_is_gone(through, monkeypatch, gone):
+    # E.g. unplugged, switched off or without classic Bluetooth since
+    fake = through(near=gone)
+    monkeypatch.setitem(bluetooth.heard_by, MAC, NEAR)
+    read_again = []
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: read_again.append(True))
+    assert paged_error() is None and fake.paged == [NEAR, FAR]
+    assert MAC not in bluetooth.heard_by and read_again == [True] and transports._paged_through[MAC] == FAR
+
+
+def test_printer_on_classic_bluetooth_whose_adapters_are_gone_cannot_be_reached(through):
+    fake = through(far=errno.ENETDOWN, near=errno.EADDRNOTAVAIL)
+    with pytest.raises(OSError) as raised:
+        transports.rfcomm(DEVICE, 1)
+    assert raised.value.errno == errno.EHOSTUNREACH and fake.paged == [FAR, NEAR]
+    assert devices.unanswered(raised.value) == 'The printer cannot be reached'
+
+
+def test_printer_on_classic_bluetooth_that_gave_way_is_not_paged_through_another_adapter(through, monkeypatch):
+    fake = through(near=devices.GaveWay(errno.ECANCELED, 'gave way'))
+    monkeypatch.setitem(bluetooth.heard_by, MAC, NEAR)
+    with pytest.raises(devices.GaveWay):
+        transports.rfcomm(DEVICE, 1)
+    assert fake.paged == [NEAR] and bluetooth.heard_by[MAC] == NEAR
 
 
 @pytest.mark.parametrize('error', [errno.EACCES, errno.EBADE])
@@ -987,6 +1261,9 @@ class Paging:
 
     def setblocking(self, flag):
         self.timeout = None if flag else 0.0
+
+    def bind(self, address):
+        pass
 
     def connect_ex(self, address):
         self.paged += 1
@@ -1310,6 +1587,28 @@ def test_paging_goes_on_without_the_right_to_control_the_adapter(adapter, monkey
     monkeypatch.setattr(transports.socket, 'socket', adapter)
     transports.cancel_paging(MAC)
     assert adapter.paged == [MAC]
+
+
+def test_printer_on_classic_bluetooth_that_timed_out_is_paged_no_longer(adapter, monkeypatch):
+    # E.g. before it is paged through another adapter
+    timing_out = Off()
+    timing_out.error = TimeoutError('timed out')
+    monkeypatch.setattr(transports.socket, 'socket', lambda family, kind, proto: adapter if proto == socket.BTPROTO_HCI else timing_out)
+    # Before the next connection has the turn
+    in_turn = []
+    send = adapter.send
+
+    def sent(data):
+        try:
+            with devices.bluetooth_turn.if_free():
+                in_turn.append(False)
+        except devices.GaveWay:
+            in_turn.append(True)
+        return send(data)
+    monkeypatch.setattr(adapter, 'send', sent)
+    with pytest.raises(TimeoutError):
+        transports.rfcomm(DEVICE, 1)
+    assert adapter.sent == [CANCEL] and adapter.paged == [] and in_turn == [True]
 
 
 def test_printer_asked_again_on_classic_bluetooth_stops_its_paging_as_it_gives_way(paging, adapter):

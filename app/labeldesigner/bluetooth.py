@@ -31,8 +31,8 @@ CLASSIC_SEARCH = 11.0
 # asked for it after the inquiry, a page of up to 5.12 s the search waits for
 CONFIRM_NAME_FLAG = 0x01
 NAME_WAIT = 5.12
-# The settings an adapter is searched with
-POWERED, LOW_ENERGY = 1 << 0, 1 << 9
+# The settings an adapter is searched with, and classic Bluetooth (BR/EDR)
+POWERED, LOW_ENERGY, BR_EDR = 1 << 0, 1 << 9, 1 << 7
 
 # The adapter that heard each device best at the last search that found it,
 # by the device's address
@@ -54,10 +54,17 @@ _searching = threading.Lock()
 classic_ends: float | None = None
 # Seconds the adapters are given to tell what they are and that they stopped searching
 ADAPTERS_WAIT = 1.0
-# How many adapters are on with Bluetooth LE and when that was read, see _adapters()
-_counted: tuple[float, int] | None = None
-# Seconds that count is kept
-COUNT_KEPT = 60.0
+# When the adapters that are on were read, until when they are kept, and by
+# index in the kernel's order their address and settings, see _powered()
+_read: tuple[float, float, dict[int, tuple[str, int]]] | None = None
+# Seconds they are kept
+ADAPTERS_KEPT = 60.0
+# Seconds they are kept where an adapter did not tell what it is in time
+PARTLY_KEPT = 10.0
+# Whether the log already tells that they cannot be read, see _keep()
+_told_unreadable = False
+# One thread at a time keeps or forgets them
+_keeping = threading.Lock()
 
 
 def _command(op: int, index: int, params: bytes = b'') -> bytes:
@@ -120,26 +127,70 @@ def search_seconds(timeout: float, classic: bool) -> float:
 
 def _adapters(looked: float = 0.0) -> int:
     """How many adapters are on with Bluetooth LE, as discover() searches them.
-    Read again after COUNT_KEPT seconds or a look at looked."""
-    global _counted
-    now = time.monotonic()
-    if _counted is not None and now - _counted[0] < COUNT_KEPT and _counted[0] >= looked:
-        return _counted[1]
+    Read again after ADAPTERS_KEPT seconds or a look at looked."""
+    return sum(1 for _, settings in _powered(looked).values() if settings & LOW_ENERGY)
+
+
+def classic_adapters(looked: float = 0.0) -> list[str]:
+    """The addresses of the adapters that are on with classic Bluetooth, in
+    the order the kernel takes them in, as _adapters() reads them."""
+    return [address for address, settings in _powered(looked).values() if settings & BR_EDR]
+
+
+def forget_adapters():
+    """An adapter is gone or none reached a printer: they are read again,
+    also where a read began before, see _keep()."""
+    global _read
+    with _keeping:
+        now = time.monotonic()
+        _read = (now, now, {})
+
+
+def _powered(looked: float) -> dict[int, tuple[str, int]]:
+    read = _read
+    if read is not None and time.monotonic() < read[1] and read[0] >= looked:
+        return read[2]
+    started = time.monotonic()
     try:
         with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as sock:
             sock.bind((HCI_DEV_NONE, HCI_CHANNEL_CONTROL))
-            count = len(_le_adapters(sock))
+            return _read_adapters(sock, started)
     except OSError as e:
-        logger.info('The Bluetooth adapters cannot be read: %s', e)
-        count = 0
-    _counted = (now, count)
-    return count
+        _keep(started, {}, None, e)
+        return {}
 
 
-def _le_adapters(sock) -> dict[int, str]:
-    """The adapters that are on with Bluetooth LE, by index: their address."""
+def _read_adapters(sock, started: float | None = None) -> dict[int, tuple[str, int]]:
+    """_powered_adapters(), kept, of a read that began at started, now if None."""
+    started = time.monotonic() if started is None else started
+    powered, complete = _powered_adapters(sock)
+    _keep(started, powered, complete)
+    return powered
+
+
+def _keep(started: float, powered: dict[int, tuple[str, int]], complete: bool | None, error: OSError | None = None):
+    """Keep the adapters of a read that began at started, see _powered_adapters(),
+    unless they were forgotten or another thread began reading since."""
+    global _read, _told_unreadable
+    told = None
+    with _keeping:
+        if error is not None:
+            # Told once while they stay unreadable
+            told, _told_unreadable = logging.DEBUG if _told_unreadable else logging.INFO, True
+        elif complete is not None:
+            _told_unreadable = False
+        if _read is None or _read[0] <= started:
+            _read = (started, started + (ADAPTERS_KEPT if complete or error else PARTLY_KEPT), powered)
+    if told is not None:
+        logger.log(told, 'The Bluetooth adapters cannot be read: %s', error)
+
+
+def _powered_adapters(sock) -> tuple[dict[int, tuple[str, int]], bool | None]:
+    """The adapters that are on, by index in the order the kernel takes
+    them in: their address and settings. Whether each told what it is, None
+    where none answered."""
     sock.send(_command(READ_INDEX_LIST, HCI_DEV_NONE))
-    adapters, unasked = {}, None
+    adapters, unasked, order = {}, None, []
     deadline = time.monotonic() + ADAPTERS_WAIT
     while unasked is None or unasked:
         left = deadline - time.monotonic()
@@ -154,17 +205,18 @@ def _le_adapters(sock) -> dict[int, str]:
         try:
             if op == READ_INDEX_LIST and unasked is None:
                 count = struct.unpack_from('<H', params, 3)[0] if not status else 0
-                unasked = set(struct.unpack_from(f'<{count}H', params, 5))
+                order = list(struct.unpack_from(f'<{count}H', params, 5))
+                unasked = set(order)
                 for index in unasked:
                     sock.send(_command(READ_INFO, index))
             elif op == READ_INFO and unasked and at in unasked:
                 unasked.discard(at)
                 settings = struct.unpack_from('<I', params, 16)[0] if not status and len(params) >= 20 else 0
-                if settings & POWERED and settings & LOW_ENERGY:
-                    adapters[at] = _address(params[3:9])
+                if settings & POWERED:
+                    adapters[at] = (_address(params[3:9]), settings)
         except struct.error:
             continue
-    return adapters
+    return {index: adapters[index] for index in order if index in adapters}, None if unasked is None else not unasked
 
 
 def _device(params: bytes, classic: bool = False) -> dict:
@@ -200,15 +252,13 @@ def discover(timeout: float = 5.0, classic: bool = False) -> list[dict]:
 
 def _discover(timeout: float, classic: bool) -> tuple[list[dict], bool]:
     """discover(), and whether an adapter searched."""
-    global _counted
     found, heard, ran = {}, {}, False
     # The adapters searched, by index: their address and what is searched
     adapters, kinds, searching = {}, {}, set()
     try:
         with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as sock:
             sock.bind((HCI_DEV_NONE, HCI_CHANNEL_CONTROL))
-            adapters = _le_adapters(sock)
-            _counted = (time.monotonic(), len(adapters))
+            adapters = {index: address for index, (address, settings) in _read_adapters(sock).items() if settings & LOW_ENERGY}
             for at in adapters:
                 kinds[at] = (LE | CLASSIC) if classic else LE
                 sock.send(_command(START_DISCOVERY, at, bytes([kinds[at]])))

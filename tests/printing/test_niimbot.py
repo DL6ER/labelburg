@@ -95,6 +95,9 @@ class RfcommSocket:
         self.rfcomm, self.address = rfcomm, None
         self.ours, self.theirs = socket.socketpair()
 
+    def bind(self, address):
+        pass
+
     def connect(self, address):
         if time.monotonic() < self.rfcomm.free_at.get(address[0], 0.0):
             self.rfcomm.refused += 1
@@ -753,6 +756,9 @@ def test_bluetooth_connections_are_set_up_one_at_a_time(monkeypatch):
             pass
 
         def settimeout(self, timeout):
+            pass
+
+        def bind(self, address):
             pass
 
         def connect(self, address):
