@@ -12,6 +12,7 @@ import stat
 import tempfile
 import threading
 import time
+from typing import NamedTuple
 
 from werkzeug.security import safe_join
 
@@ -113,12 +114,41 @@ classic_search = threading.Event()
 # Wi-Fi, which shares it, slowed down to seconds. Why, and when it was last
 # asked, by lock key.
 _unanswered: dict[str, tuple[Exception, float]] = {}
-# Those of _unanswered when the label designer last looked for printers
+# Those of _unanswered when the label designer looked for printers, until
+# they answer: a second look during the search of the first leaves them alone
 _looked_for: dict[str, tuple[Exception, float]] = {}
 ASK_AGAIN = 10
-# When the label designer last asked to look for printers. Printers that beep
-# at each connection are asked only then and when printing.
+# When the label designer last looked for printers, when someone asked it to,
+# when it loaded, and when any look asked those that did not answer again
 looked = 0.0
+asked_to_look = 0.0
+loaded = 0.0
+retried = 0.0
+# Seconds after a look in which loading the label designer or opening its list
+# of printers does not look again
+LOOK_AUTO = 60
+# Seconds after which a printer that saves energy, which beeps at each
+# connection, is asked again as the label designer loads
+LOADED_AGE = 3600
+
+
+class Look(NamedTuple):
+    """What a look for printers does: look on Bluetooth, ask printers that save
+    energy again ('all', 'old' over LOADED_AGE, ''), wait for printers to give
+    way, and not within LOOK_AUTO after a look ('searched', 'any', '')."""
+    searches: bool
+    saving: str
+    waits: bool
+    after: str
+
+
+# By look= of a status request: asked for, as the label designer loads, as its
+# list of printers opens
+LOOKS = {'1': Look(True, 'all', True, ''), 'load': Look(True, 'old', True, 'searched'), 'auto': Look(False, '', False, 'any')}
+# When printers were forgotten, by lock key, and who else keeps what they
+# told by lock key, see forget()
+_forgotten: dict[str, float] = {}
+forgetting: list = []
 # The printers, by lock key, whose drivers close the connection soon after each
 # print and status query instead of keeping it, as their settings say
 saving_energy: frozenset = frozenset()
@@ -222,32 +252,72 @@ NOT_FOUND = (errno.EHOSTDOWN, errno.EHOSTUNREACH)
 DROPPED = (errno.ENOTCONN, errno.ECONNRESET, errno.ECONNABORTED, errno.EPIPE)
 
 
-def note_answer(device_specifier: str, error: Exception | None = None, followed: bool = False):
+def note_answer(device_specifier: str, error: Exception | None = None, followed: bool = False,
+                started: float | None = None):
     """Note that the printer answered, or that it was not found or is not
     paired, which it is not until someone pairs it. A followed one whose
     connection dropped is noted as well, to be asked again at once the first
-    time, see ask_again_now()."""
+    time, see ask_again_now(). started: when the query that failed began."""
     key = lock_key(device_specifier)
     code = getattr(error, 'errno', None)
-    if code in NOT_FOUND or isinstance(error, NotPaired) or (followed and code in DROPPED):
-        asked = time.monotonic()
-        if code in DROPPED and key not in _unanswered:
-            asked -= ASK_AGAIN
-        _unanswered[key] = (error, asked)
-    else:
-        _unanswered.pop(key, None)
+    # Not while a look moves them, see look_again()
+    with _waits:
+        # Looked for or forgotten since it was asked, it is asked anew
+        if error is not None and started is not None and started < max(retried, _forgotten.get(key, 0.0)):
+            return
+        # One that saves energy is asked again on a look and a print anyway
+        if code in NOT_FOUND or isinstance(error, NotPaired) or (followed and code in DROPPED) \
+                or error is not None and key in saving_energy:
+            asked = time.monotonic()
+            if code in DROPPED and key not in _unanswered:
+                asked -= ASK_AGAIN
+            _unanswered[key] = (error, asked)
+        else:
+            _unanswered.pop(key, None)
+            if error is None:
+                _looked_for.pop(key, None)
+            elif key in _looked_for:
+                # Told while classic Bluetooth is searched
+                _looked_for[key] = (error, time.monotonic())
 
 
-def look_again():
-    """Look for the printers that did not answer at the next status query,
-    once classic Bluetooth is not searched, see unanswered_when_looked()."""
-    global looked, _looked_for
-    looked = time.monotonic()
-    _looked_for = dict(_unanswered)
-    _unanswered.clear()
-    # The search for them does not start while a printer is paged
-    with _asked_again_done:
-        _asked_again_done.wait_for(lambda: not _asked_again, timeout=GIVING_WAY)
+def forget(device_specifier: str):
+    """Forget what a printer told, e.g. one removed from the settings."""
+    key = lock_key(device_specifier)
+    with _waits:
+        _forgotten[key] = time.monotonic()
+        for told in (_unanswered, _looked_for, _unreached, status_cache):
+            told.pop(key, None)
+    for forget_in in forgetting:
+        forget_in(key)
+
+
+def look_again(mode: str = '1') -> bool:
+    """Ask the printers that did not answer again at the next status query,
+    and the others as LOOKS[mode] says; False where it was not made."""
+    global looked, asked_to_look, loaded, retried
+    if mode not in LOOKS:
+        raise ValueError(f'No such look for printers: {mode!r}')
+    look = LOOKS[mode]
+    with _waits:
+        now = time.monotonic()
+        last = {'searched': looked, 'any': retried}.get(look.after, 0.0)
+        if last and now - last < LOOK_AUTO:
+            return False
+        retried = now
+        if look.searches:
+            looked = now
+        if look.saving == 'all':
+            asked_to_look = now
+        elif look.saving == 'old':
+            loaded = now
+        _looked_for.update(_unanswered)
+        _unanswered.clear()
+    # A search does not start while a printer is paged
+    if look.waits:
+        with _asked_again_done:
+            _asked_again_done.wait_for(lambda: not _asked_again, timeout=GIVING_WAY)
+    return True
 
 
 def lock_key(device_specifier: str) -> str:

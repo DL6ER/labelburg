@@ -2,7 +2,7 @@
 // prints off to one side by how the roll sits, the server keeps how far its
 // labels are moved. Offered at the printer chip and in the Settings.
 
-import { $, $$, esc, icon, S, C, API, post, capsOf, toast, followJob, lineBusy, openLayer, closeLayer, UNREACHABLE } from './core.js';
+import { $, $$, esc, icon, C, API, post, capsOf, toast, followJob, lineBusy, openLayer, closeLayer, changedHere, byPath, UNREACHABLE } from './core.js';
 
 const svg = paths => `<svg class="ic s" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
 const RULER = svg('<path d="M3 15 15 3l6 6L9 21z"/><path d="m7 11 2 2M10 8l2 2M13 5l2 2"/>');
@@ -17,8 +17,8 @@ const tapeOf = p => (p.tape && p.tape.id) || C.default_label_size;
 // The button that opens the calibration of printer p, after another roll
 // with the hint and a button that dismisses it
 export function calibrationHTML(p) {
-    // Not on a sheet that cannot be calibrated, e.g. of one label
-    if (!p || !capsOf(p.model).calibration || (capsOf(p.model).sheets && p.calibration_kind === '')) return '';
+    // On sheets only where the server tells they can be calibrated, not e.g. on a sheet of one label
+    if (!p || !capsOf(p.model).calibration || (capsOf(p.model).sheets && p.calibration_kind !== 'sheet')) return '';
     const fresh = newRoll(p);
     return `<div class="cal">${fresh ? `<p class="cal-hint">${esc(NEW_ROLL)}</p>` : ''}
         <div class="row"><button class="btn sm ${fresh ? 'attention' : 'soft'}" type="button" data-cal-open>${RULER}Calibrate printer</button>
@@ -54,7 +54,10 @@ async function postCalibration(p, extra, shown = toast, trying = false) {
         const r = await post('/calibration', form(p, trying ? { ...extra, save: 0 } : extra, !trying));
         const j = await r.json().catch(() => ({}));
         if (!r.ok) return shown(j.message || 'The calibration could not be saved'), null;
-        if (!trying) [S.printer, ...S.printers].forEach(o => { if (o && o.path === p.path) o.calibration = j.calibration; });
+        if (!trying) {
+            byPath(p.path).forEach(o => { o.calibration = j.calibration; });
+            changedHere(p.path, ['calibration']);
+        }
         return j;
     } catch (e) {
         return shown(UNREACHABLE), null;
@@ -126,6 +129,8 @@ export async function openCalibration(p, changed) {
         return toast(UNREACHABLE);
     }
     if (kept.kind === 'sheet') return openSheetCalibration(p, changed);
+    // Why a sheet has none, e.g. one of one label put in meanwhile; a B1 keeps its dialog whatever its roll
+    if (kept.message) return toast(kept.message);
     // Round labels are read as wide ones, on a ring instead of strips
     const round = kept.kind === 'round', narrow = kept.kind !== 'wide' && !round, step = narrow ? 0.5 : 0.25;
     const kind = narrow ? 'narrow' : round ? 'round' : 'wide';

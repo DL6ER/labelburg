@@ -10,10 +10,10 @@ import types
 
 import pytest
 
-from app.labeldesigner import bluetooth, printer
+from app.labeldesigner import bluetooth, printer, routes
 from app.labeldesigner.bluetooth import _adapters as adapters_on, classic_adapters as classic_adapters_on
 from app.labeldesigner.drivers import devices, niimbot
-from tests.helpers import make_client
+from tests.helpers import Arriving, make_client, search_ended
 
 NIIMBOT = bytes.fromhex('e7810a7173ae499d8c15faa9aef0c3f2')[::-1]
 B1 = '00:00:5E:00:53:01'
@@ -299,7 +299,6 @@ def detecting(tmp_path, monkeypatch):
     monkeypatch.setattr(printer.bluetooth, 'discover', discover)
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
-    monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
     monkeypatch.setattr(devices, 'looked', 0.0)
@@ -316,7 +315,7 @@ def _listed(client):
 
 
 def _searched(client):
-    printer._bluetooth_thread.join(5)
+    search_ended(started=True)
     printer._last_scan_ts = 0
 
 
@@ -329,6 +328,93 @@ def test_detection_lists_a_b1_found_on_bluetooth(detecting):
     _searched(client)
     assert _listed(client) == ([(f'bt://{B1}', 'Niimbot/B1')], False)
     assert searches == [printer.BLUETOOTH_SEARCH]
+
+
+def test_status_query_that_waited_for_a_detection_lists_a_printer_found_on_bluetooth_meanwhile(detecting, monkeypatch):
+    # Found after that detection asked the printers on Bluetooth, before the query got its turn
+    client, searches, release = detecting
+    release.clear()
+    inside, go_on = threading.Event(), threading.Event()
+
+    def found():
+        inside.set()
+        go_on.wait(5)
+        return [], []
+    monkeypatch.setattr(devices, 'found_usb_printers', found)
+    arriving = Arriving()
+    monkeypatch.setattr(printer, '_detecting', arriving)
+    told = {}
+
+    def asked(name):
+        told[name] = _listed(client.application.test_client())[0]
+    first, second = threading.Thread(target=asked, args=('first',)), threading.Thread(target=asked, args=('second',))
+    first.start()
+    assert inside.wait(5)
+    second.start()
+    assert arriving.came.acquire(timeout=5) and arriving.came.acquire(timeout=5)
+    release.set()
+    search_ended(started=True)
+    go_on.set()
+    first.join(5)
+    second.join(5)
+    assert told == {'first': [], 'second': [(f'bt://{B1}', 'Niimbot/B1')]}
+
+
+def _search_ending(monkeypatch, before: bool) -> list:
+    """printer._bluetooth_printers() of a detection, a search on Bluetooth
+    ending the first time just before or just after it takes the printers
+    found; with each detection."""
+    monkeypatch.setattr(printer, '_bluetooth_searched', time.monotonic())
+    found, ended, detected = printer._bluetooth_printers, [], []
+
+    def taken(*args):
+        if before and not ended:
+            ended.append(printer._search_bluetooth())
+        printers = found(*args)
+        if not ended:
+            ended.append(printer._search_bluetooth())
+        return printers
+    monkeypatch.setattr(printer, '_bluetooth_printers', taken)
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda: detected.append(1) or ([], []))
+    return detected
+
+
+def test_printer_found_on_bluetooth_as_a_detection_began_is_listed_by_the_next_status_query(detecting, monkeypatch):
+    # The search ended after the detection took the printers found, which lists none
+    client, *_ = detecting
+    _search_ending(monkeypatch, before=False)
+    assert _listed(client)[0] == []
+    assert _listed(client)[0] == [(f'bt://{B1}', 'Niimbot/B1')]
+
+
+def test_printer_found_on_bluetooth_before_a_detection_took_them_is_not_detected_again(detecting, monkeypatch):
+    # That detection lists it, the next status query takes it from there
+    client, *_ = detecting
+    detected = _search_ending(monkeypatch, before=True)
+    assert _listed(client)[0] == [(f'bt://{B1}', 'Niimbot/B1')]
+    assert _listed(client)[0] == [(f'bt://{B1}', 'Niimbot/B1')]
+    assert len(detected) == 1
+
+
+def test_a_search_on_bluetooth_a_test_left_running_is_waited_for(monkeypatch):
+    # search_ended() waits until it ended, as no_known_printers does after each test
+    go_on, ended = threading.Event(), threading.Event()
+
+    def search():
+        go_on.wait(5)
+        ended.set()
+    thread = threading.Thread(target=search, daemon=True)
+    monkeypatch.setattr(printer, '_bluetooth_thread', thread)
+    thread.start()
+    timer = threading.Timer(0.2, go_on.set)
+    timer.start()
+    try:
+        search_ended()
+        assert ended.is_set()
+    finally:
+        timer.cancel()
+        go_on.set()
+        thread.join(5)
 
 
 def test_bluetooth_is_searched_again_only_when_looking_for_printers(detecting, monkeypatch):
@@ -363,11 +449,114 @@ def test_a_b1_found_stays_listed_when_it_no_longer_advertises(detecting, monkeyp
     assert _listed(client)[0] == [(f'bt://{B1}', 'Niimbot/B1')]
 
 
+@pytest.mark.parametrize('look, searched', [('auto', 1), ('load', 2), ('1', 2)])
+def test_bluetooth_is_searched_again_as_the_label_designer_loads_not_as_its_list_opens(detecting, monkeypatch, look, searched):
+    client, searches, release = detecting
+    monkeypatch.setattr(printer, 'BLUETOOTH_INTERVAL', 0)
+    _listed(client)
+    _searched(client)
+    client.get(f'/labeldesigner/api/printer_status?look={look}')
+    _searched(client)
+    assert len(searches) == searched
+
+
 def test_no_bluetooth_search_without_automatic_detection(detecting):
     client, searches, release = detecting
     client.application.config['PRINTER_PRINTER'] = 'simulation'
     client.get('/labeldesigner/api/printer_status?look=1')
     assert searches == []
+
+
+def test_a_look_as_the_list_of_printers_opens_is_one_a_minute_for_all(tmp_path, monkeypatch):
+    # The label designer looks as its list of printers opens, in any tab or
+    # browser: looking for a printer that is off keeps the radio busy
+    monkeypatch.setattr(devices, 'looked', 0.0)
+    looks, look_again = [], routes.look_again
+    monkeypatch.setattr(routes, 'look_again', lambda mode: looks.append(look_again(mode)))
+    client = make_client(tmp_path, empty_repo=True)
+    for look in ('auto', 'auto', '1', 'auto'):
+        client.get(f'/labeldesigner/api/printer_status?look={look}')
+    assert looks.count(True) == 2
+    monkeypatch.setattr(devices, 'retried', devices.retried - devices.LOOK_AUTO)
+    client.get('/labeldesigner/api/printer_status?look=auto')
+    assert looks.count(True) == 3
+
+
+@pytest.mark.parametrize('before, looks', [('1', False), ('load', False), ('auto', True)])
+def test_the_label_designer_loaded_looks_unless_anyone_looked_on_bluetooth_within_a_minute(before, looks):
+    devices.look_again(before)
+    assert devices.look_again('load') is looks
+
+
+def test_a_look_as_the_list_of_printers_opens_makes_no_printer_that_connects_give_way():
+    # It does not search Bluetooth, which paging would end
+    with devices.giving_way(f'bt://{B1}/1'):
+        devices.look_again('auto')
+        assert not devices.wanted()
+
+
+def test_a_look_as_the_list_of_printers_opens_does_not_wait_for_printers_to_give_way():
+    with devices.giving_way(f'bt://{B1}/1'):
+        began = time.monotonic()
+        devices.look_again('auto')
+        assert time.monotonic() - began < devices.GIVING_WAY / 2
+
+
+def test_looks_as_lists_of_printers_open_at_once_are_one(monkeypatch):
+    # e.g. the tabs of a browser restored together
+    class Slow:
+        """A lock taken a while after it is asked for"""
+        lock = threading.Lock()
+
+        def __enter__(self):
+            time.sleep(0.05)
+            self.lock.acquire()
+
+        def __exit__(self, *raised):
+            self.lock.release()
+    monkeypatch.setattr(devices, '_waits', Slow())
+    together, looks = threading.Barrier(4), []
+
+    def opened():
+        together.wait()
+        looks.append(devices.look_again('auto'))
+    opening = [threading.Thread(target=opened) for _ in range(4)]
+    for thread in opening:
+        thread.start()
+    for thread in opening:
+        thread.join(5)
+    assert sorted(looks) == [False, False, False, True]
+
+
+def test_a_printer_noted_as_a_look_moves_the_others_is_kept(monkeypatch):
+    # By a status query meanwhile, see devices.note_answer()
+    error, noting = OSError(errno.EHOSTDOWN, 'Host is down'), []
+
+    class Moved(dict):
+        def clear(self):
+            thread = threading.Thread(target=devices.note_answer, args=(f'bt://{OTHER}/1', error))
+            thread.start()
+            thread.join(0.2)
+            noting.append(thread)
+            super().clear()
+    monkeypatch.setattr(devices, '_unanswered', Moved({devices.lock_key(f'bt://{B1}/1'): (error, 0.0)}))
+    devices.look_again('auto')
+    noting[0].join(5)
+    assert devices.unanswered_before(f'bt://{OTHER}/1') is error
+
+
+def test_printers_that_did_not_answer_are_left_alone_through_a_second_look(monkeypatch):
+    # Paging one would end the search of classic Bluetooth the first look
+    # started, see devices.unanswered_when_looked()
+    monkeypatch.setattr(devices, 'looked', 0.0)
+    monkeypatch.setattr(devices, 'asked_to_look', 0.0)
+    device, error = 'bt://00:00:5E:00:53:01/1', OSError(errno.EHOSTDOWN, 'Host is down')
+    devices.note_answer(device, error)
+    devices.look_again('auto')
+    devices.look_again()
+    assert devices.unanswered_when_looked(device) is error
+    devices.note_answer(device)
+    assert devices.unanswered_when_looked(device) is None
 
 
 @pytest.fixture

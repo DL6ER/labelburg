@@ -9,7 +9,7 @@ import time
 import pytest
 
 from app.labeldesigner import printer_settings
-from tests.browser.helpers import png, with_tape
+from tests.browser.helpers import opened, png, polled, with_tape
 from tests.browser.test_editor import sent, type_label, wait_for_preview
 
 
@@ -157,6 +157,203 @@ def test_printers_are_asked_again_while_bluetooth_is_searched(designer):
     assert len(asked) == 2
 
 
+def test_opening_the_printers_looks_for_them(designer):
+    # One that did not answer and was switched on meanwhile shows without
+    # "Look for printers"; the server asks unless anyone looked within a minute
+    looks = []
+    designer.on('request', lambda request: 'look=' in request.url and looks.append(request.url.split('look=')[1]))
+    for _ in range(2):
+        opened(designer)
+        # The button stays as it is meanwhile
+        assert designer.is_enabled('.pp #look') and designer.inner_text('.pp #look') == 'Look for printers'
+        designer.keyboard.press('Escape')
+    assert looks == ['auto', 'auto']
+
+
+def test_looking_for_printers_says_so_until_it_is_done(designer):
+    held, release, asked = [], [], []
+    designer.on('request', lambda request: '/api/printer_status' in request.url and asked.append(request.url))
+    designer.route('**/api/printer_status?look=1', lambda route: held.append(route))
+    opened(designer)
+    designer.click('.pp #look')
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Looking..."')
+    assert not designer.is_enabled('.pp #look')
+    # Also opened again, and the poll waits for it
+    designer.keyboard.press('Escape')
+    designer.click('#printerChip')
+    assert designer.inner_text('.pp #look') == 'Looking...' and not designer.is_enabled('.pp #look')
+    before = len(asked)
+    designer.evaluate('() => { labelEditor.poll(); }')
+    designer.wait_for_timeout(300)
+    assert len(asked) == before
+    for _ in range(100):
+        if held:
+            break
+        designer.wait_for_timeout(50)
+    held[0].continue_()
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
+    assert designer.is_enabled('.pp #look')
+    # Then the poll asks
+    for _ in range(50):
+        if len(asked) > before:
+            break
+        designer.wait_for_timeout(100)
+    assert len(asked) > before
+
+
+@pytest.mark.parametrize('row', [0, 1])
+def test_the_printers_drawn_again_keep_the_focus(designer, row):
+    # Also on one of two printers of the same path, e.g. two demo printers
+    def twice(route):
+        response = route.fetch()
+        told = response.json()
+        told['printers'] = [told['printers'][0], {**told['printers'][0], 'name': 'Second'}, *told['printers'][1:]]
+        route.fulfill(response=response, json=told)
+    designer.route('**/api/printer_status', twice)
+    designer.route('**/api/printer_status?look=*', twice)
+    opened(designer)
+    designer.focus(f'.pp [data-p="{row}"]')
+    polled(designer)
+    assert designer.evaluate('() => document.activeElement.dataset.p') == str(row)
+
+
+@pytest.mark.parametrize('moved', [False, True])
+def test_looking_for_printers_leaves_the_focus_where_it_went_meanwhile(designer, moved):
+    held = []
+    designer.route('**/api/printer_status?look=1', lambda route: held.append(route))
+    opened(designer)
+    designer.focus('.pp #look')
+    designer.keyboard.press('Enter')
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Looking..."')
+    if moved:
+        designer.focus('.pp [data-p="0"]')
+    for _ in range(100):
+        if held:
+            break
+        designer.wait_for_timeout(50)
+    held[0].continue_()
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
+    assert designer.evaluate('() => document.activeElement.id || document.activeElement.dataset.p') == ('0' if moved else 'look')
+
+
+def test_refreshes_asked_for_while_one_runs_are_one(designer):
+    # Each asks every printer, a slow server would get them all at once later
+    opened(designer)
+    designer.keyboard.press('Escape')
+    held, asked = [], []
+    designer.route('**/api/printer_status', lambda route: held.append(route))
+    designer.route('**/api/printer_status?look=*', lambda route: held.append(route))
+    designer.on('request', lambda request: '/api/printer_status' in request.url and 'printer=' not in request.url and asked.append(request.url))
+    designer.evaluate('() => { Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
+    for _ in range(100):
+        if held:
+            break
+        designer.wait_for_timeout(50)
+    designer.evaluate('() => { labelEditor.poll(); labelEditor.poll(); }')
+    designer.click('#printerChip')
+    designer.wait_for_timeout(300)
+    assert len(asked) == 1
+    held.pop(0).continue_()
+    for _ in range(100):
+        if held:
+            break
+        designer.wait_for_timeout(50)
+    held.pop(0).continue_()
+    designer.wait_for_timeout(500)
+    # The one waiting looks as the list opened
+    assert len(asked) == 2 and asked[1].endswith('?look=auto')
+
+
+def answered_at_last(routes):
+    """Routes held until the end, answered so that none is left at the end."""
+    for route in routes:
+        with contextlib.suppress(Exception):
+            route.abort()
+
+
+def test_a_status_answer_that_never_comes_holds_no_later_look(designer):
+    # e.g. on a phone that lost its Wi-Fi
+    opened(designer)
+    designer.evaluate('() => { labelEditor.waits.list = 500; }')
+    hung = []
+    designer.route('**/api/printer_status', lambda route: hung.append(route))
+    designer.evaluate('() => { Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
+    for _ in range(100):
+        if hung:
+            break
+        designer.wait_for_timeout(50)
+    designer.click('.pp #look')
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"', timeout=5000)
+    answered_at_last(hung)
+
+
+def test_a_look_that_takes_long_is_waited_for(designer):
+    # e.g. the server asks printers that are off one after another
+    opened(designer)
+
+    def slow(route):
+        response = route.fetch()
+        told = response.json()
+        told['printers'][0]['name'] = 'Answered late'
+        time.sleep(1)
+        route.fulfill(response=response, json=told)
+    designer.route('**/api/printer_status?look=1', slow)
+    designer.click('.pp #look')
+    designer.wait_for_function('() => labelEditor.S.printers.some(p => p.name === "Answered late")', timeout=10000)
+
+
+def test_an_answer_of_the_printer_followed_that_never_comes_holds_no_later_one(designer):
+    # e.g. on a phone that lost its Wi-Fi: it is followed again
+    opened(designer)
+    designer.evaluate('() => { labelEditor.waits.follow = 500; }')
+    asked = []
+
+    def first_held(route):
+        asked.append(route)
+        if len(asked) > 1:
+            route.continue_()
+    designer.route('**/api/printer_status?printer=*', first_held)
+    designer.evaluate('() => { labelEditor.S.printer.follow = true; document.hasFocus = () => true; Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.follow(); }')
+    for _ in range(100):
+        if len(asked) > 1:
+            break
+        designer.wait_for_timeout(50)
+    answered_at_last(asked[:1])
+    assert len(asked) > 1
+
+
+def test_printers_that_cannot_be_shown_are_told_as_an_error_not_to_who_asked(browser, server):
+    # The tests that watch for errors see it, the look goes on
+    context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
+    page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(server + '/labeldesigner/')
+    page.wait_for_function('() => window.labelEditor && labelEditor.S.printers.length > 0')
+    page.evaluate('() => { window.rejected = 0; addEventListener("unhandledrejection", () => window.rejected++); }')
+    opened(page)
+    page.evaluate('() => document.getElementById("printerChip").remove()')
+    page.click('.pp #look')
+    page.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
+    page.wait_for_timeout(300)
+    rejected = page.evaluate('() => window.rejected')
+    context.close()
+    assert rejected == 0 and any('innerHTML' in error for error in errors)
+
+
+def test_the_label_designer_loaded_looks_for_printers(browser, server):
+    # Loaded again within a minute it does not look again, the server decides
+    context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
+    page = context.new_page()
+    looks = []
+    page.on('request', lambda request: 'look=' in request.url and looks.append(request.url.split('look=')[1]))
+    page.goto(server + '/labeldesigner/')
+    page.wait_for_selector('#field .ln')
+    page.wait_for_function('() => window.labelEditor && labelEditor.S.printers.length > 0')
+    context.close()
+    assert looks == ['load']
+
+
 @pytest.mark.parametrize('ask', ['poll', 'follow'])
 @pytest.mark.parametrize('hidden', [True, False])
 def test_printers_are_asked_only_from_a_tab_that_is_shown(designer, hidden, ask):
@@ -198,10 +395,10 @@ def test_the_printer_followed_is_asked_at_once_in_focus_again(designer, back):
 
 def test_an_unchanged_status_of_the_printer_followed_leaves_the_printers_as_they_are(designer):
     # Drawn anew every 2 s, the list would lose what is focused or hovered
+    opened(designer)
     told = designer.evaluate('() => { labelEditor.S.printer.follow = true; return JSON.parse(JSON.stringify(labelEditor.S.printer)); }')
     asked = []
     designer.route('**/api/printer_status?printer=*', lambda route: (asked.append(route.request.url), route.fulfill(json={'printers': [told]})))
-    designer.click('#printerChip')
     designer.eval_on_selector('.pp .plist', 'list => { list.dataset.kept = "1"; }')
     for _ in range(3):
         designer.evaluate('() => labelEditor.follow()')

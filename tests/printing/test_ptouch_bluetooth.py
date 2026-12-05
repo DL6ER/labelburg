@@ -23,7 +23,7 @@ from app.labeldesigner.drivers.brother.commands import Raster
 from app.labeldesigner.drivers.brother.labels import BY_ID
 from app.labeldesigner.drivers.brother.raster import _add_job, convert
 from app.labeldesigner.drivers.brother.status import parse_status
-from tests.helpers import EXAMPLE_FORMDATA, make_client, outcome
+from tests.helpers import EXAMPLE_FORMDATA, make_client, outcome, search_ended
 from tests.printing.test_bluetooth import Management, adapter, found
 from tests.printing.test_transports import PRINTER_CLASS, class_of_device
 
@@ -451,7 +451,6 @@ def test_looking_for_printers_finds_a_pt_p710bt(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, 'BLUETOOTH_INTERVAL', 0)
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
-    monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(devices, 'looked', 0.0)
     monkeypatch.setattr(devices, '_unanswered', {})
     # The kernel's first adapter is another one than the one that hears it
@@ -461,7 +460,7 @@ def test_looking_for_printers_finds_a_pt_p710bt(tmp_path, monkeypatch):
 
     def listed(look=False):
         client.get(STATUS + ('?look=1' if look else ''))
-        printer._bluetooth_thread.join(5)
+        search_ended(started=True)
         printer._last_scan_ts = 0
         return [(p['path'], p['model'], p['follow']) for p in client.get(STATUS).get_json()['printers'] if p['path'] != 'simulation']
     # Classic Bluetooth only when looking for printers

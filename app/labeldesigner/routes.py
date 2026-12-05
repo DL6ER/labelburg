@@ -1039,6 +1039,10 @@ def _queued(printer: PrinterQueue, *, run, title: str, source: str, labels: int,
         raise
     result = {'success': True, 'queued': True, 'job': job.id, 'state': job.state, 'start': print_queue.START, 'labels': labels, 'title': title,
               **(extra or {})}
+    # Where its sheet goes on after it, as the status tells it: the label
+    # designer asks where its next print starts without waiting for one
+    if getattr(run, 'sheet', None):
+        result['continue_at'] = {run.sheet['label_size']: _goes_on_after(printer.device_specifier, run.sheet, printer.goes_on)}
     if image is not None:
         result['image'] = image
     return jsonify(result)
@@ -1719,6 +1723,12 @@ def _adding_sheet(job_id: str, sheet: dict | None):
             _ADDING.discard(job_id)
 
 
+def _next_label(start: int, labels: int, label) -> int:
+    """The label of the sheet a print goes on at after labels from start,
+    on sheets of label."""
+    return (start - 1 + labels) % sheets.per_sheet(label) + 1
+
+
 def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None):
     """printer.process_queue(), which on a sheet of labels starts where the
     last print on it ended where asked to, worked out once the jobs before
@@ -1758,7 +1768,7 @@ def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None)
         finally:
             ended = lambda: run.sheet.update(ended=True)  # noqa: E731
             if printed:
-                _note_continue(device, label.identifier, (printer.start - 1 + labels) % per + 1, ended)
+                _note_continue(device, label.identifier, _next_label(printer.start, labels, label), ended)
             else:
                 with _GOING_ON:
                     ended()
@@ -1769,9 +1779,16 @@ def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None)
 
 def _settings_read() -> tuple[dict, int]:
     """The printer settings, see _kept_settings(), and how often where a sheet
-    goes on was saved before they were read."""
+    goes on was saved before they were read. A request reads them once while
+    none is saved."""
     saves = _saves
-    return _kept_settings(), saves
+    held = request.environ.get('labeldesigner.settings_read') if has_request_context() else None
+    if held is not None and held[1] == saves:
+        return held
+    read = _kept_settings(), saves
+    if has_request_context():
+        request.environ['labeldesigner.settings_read'] = read
+    return read
 
 
 def _under_going_on(device: str, then, read: tuple[dict, int] | None = None):
@@ -1801,8 +1818,18 @@ def _going_on(device: str, read: tuple[dict, int] | None = None) -> dict:
         if sheet['ended']:
             continue
         start = sheet['start'] or at.get(sheet['label_size'], 1)
-        at[sheet['label_size']] = (start - 1 + sheet['labels']) % sheets.per_sheet(label_of(sheet['label_size'])) + 1
+        at[sheet['label_size']] = _next_label(start, sheet['labels'], label_of(sheet['label_size']))
     return {size: label for size, label in at.items() if label > 1}
+
+
+def _goes_on_after(device: str, sheet: dict, goes_on: bool) -> int:
+    """Where the next print on the sheet of a job just queued goes on, as
+    _going_on() tells it: after the labels from the start asked for while it
+    waits or prints, else as _going_on() works it out, with the settings this
+    request read where it went on."""
+    if goes_on or sheet.get('ended'):
+        return _going_on(device, _settings_read()).get(sheet['label_size'], 1)
+    return _next_label(sheet['start'], sheet['labels'], label_of(sheet['label_size']))
 
 
 def _note_continue(device: str, label_size: str, at: int, then=None):
@@ -2106,10 +2133,11 @@ _NOTED: set[str] = set()
 
 @bp.route('/api/printer_status', methods=['GET'])
 def get_printer_status():
-    # Printers on Bluetooth that did not answer are looked for again only
-    # when asked, see devices.note_answer()
-    if request.args.get('look') == '1':
-        look_again()
+    # Printers on Bluetooth that did not answer are looked for only when asked,
+    # as the label designer loads and as its list of printers opens
+    look = request.args.get('look')
+    if look in devices.LOOKS:
+        look_again(look)
     added = _added_printers()
     kept = _kept_settings()
     # Also before the first status after a restart: a Twin Turbo is asked for
@@ -2143,43 +2171,38 @@ def _described(told: list[dict]):
     read = _settings_read()
     kept = read[0]
     demo = _demo_model(kept)
+    settings_told = {}
     # The VC-500W prints in color, the label designer then offers colors
     for printer in told:
-        if printer.get('path') == 'simulation':
+        path = printer.get('path') or ''
+        if path == 'simulation':
             printer.update(model=demo, red_support=drivers.for_model(demo).colors(demo) == 'red')
         model = printer.get('model')
         printer['color_support'] = drivers.for_model(model).colors(model) == 'color'
         # The colors of the tape and of its print, empty where the printer does not tell them
         printer['colors'] = printer.get('colors') or {}
         # Asked by the label designer every 2 s where that costs nothing
-        printer['follow'] = drivers.for_model(model).followed(printer.get('path') or '', model)
+        printer['follow'] = drivers.for_model(model).followed(path, model)
         # Its connection can be closed after each use, see the setting save_energy
-        printer['can_save_energy'] = drivers.for_model(model).keeps_connection(printer.get('path') or '', model)
-        printer['settings'] = printer_settings.of_printer(kept, printer.get('path', ''), model)
-        # Where sheets of labels go on once the jobs in the queue printed
-        on_sheets = printer.get('path') and model in drivers.MODELS and drivers.for_model(model).capabilities(model)['sheets']
-        if on_sheets:
-            _keep_continue(printer['path'], retried=True)
-        if on_sheets and (going_on := _going_on(printer['path'], read)):
-            printer['settings'][printer_settings.CONTINUE_AT] = going_on
-        else:
-            printer['settings'].pop(printer_settings.CONTINUE_AT, None)
-        drivers.for_model(model).note_settings(printer.get('path', ''), printer['settings'])
+        printer['can_save_energy'] = drivers.for_model(model).keeps_connection(path, model)
+        # Once for each printer: the one the status tells at its top is listed too
+        whose = path, model
+        if whose not in settings_told:
+            settings_told[whose] = _settings_told(read, path, model)
+        printer['settings'] = dict(settings_told[whose])
+        drivers.for_model(model).note_settings(path, printer['settings'])
         printer.update(_as_set(printer, model, printer['settings']))
         # What the printer told of itself beyond its model, e.g. no cutter
-        if model in drivers.MODELS and (own := drivers.for_model(model).device_capabilities(printer.get('path') or '', model)):
+        if model in drivers.MODELS and (own := drivers.for_model(model).device_capabilities(path, model)):
             printer['caps'] = own
-        if model in drivers.MODELS and drivers.for_model(model).capabilities(model)['calibration']:
-            printer['calibration'] = printer_settings.calibration_of(kept, printer.get('path', ''))
         # Labels are shown and printed on the tape in the printer
         printed_on = _tape_of(printer, model, printer['settings'])
         printer['tape'] = tape.describe(printed_on)
-        # Empty where its labels cannot be calibrated, e.g. a sheet of one label
-        if 'calibration' in printer:
-            printer['calibration_kind'] = drivers.for_model(model).calibration_kind(model, printed_on.id)
+        if kind := _calibration_kind(model, printed_on.id):
+            printer.update(calibration=printer_settings.calibration_of(kept, path), **kind)
         printer['takes'] = tape.takes(model)
         # What /api/feed does with that tape, where the model offers it
-        feed = _feed_kind(printer.get('path') or '', model, printed_on.id) if model in drivers.MODELS else ''
+        feed = _feed_kind(path, model, printed_on.id) if model in drivers.MODELS else ''
         if feed:
             printer['feed'] = feed
         # Labels of its sheet in the paper an office printer leaves blank
@@ -2188,12 +2211,21 @@ def _described(told: list[dict]):
             printer['blank_edge'] = max(1, round(printer['paper_margin']))
         # The label size of that tape, for API users
         printer['label_size'], printer['label_size_assumed'] = printed_on.id, printed_on.assumed
-        if printer.get('path'):
-            printer['queue'] = print_queue.summary(printer['path'])
+        if path:
+            printer['queue'] = print_queue.summary(path)
         # A job of this server, added to what the printer tells of it
-        job = progress.state(printer['path']) if printer.get('path') else None
+        job = progress.state(path) if path else None
         if job:
             printer['job'] = dict(printer.get('job') or {}, **job)
+
+
+def _calibration_kind(model: str, label_size: str) -> dict:
+    """calibration_kind of a printer of the model that offers calibration,
+    printing on label_size: empty where its labels cannot be calibrated,
+    e.g. a sheet of one label."""
+    if model in drivers.MODELS and drivers.for_model(model).capabilities(model)['calibration']:
+        return {'calibration_kind': drivers.for_model(model).calibration_kind(model, label_size)}
+    return {}
 
 
 @bp.route('/api/problem_report', methods=['GET'])
@@ -2311,6 +2343,21 @@ def _loaded_tape(device: str, model: str, settings: dict) -> tape.Tape:
     return _tape_of(state, model, settings)
 
 
+def _settings_told(read: tuple[dict, int], device: str, model: str) -> dict:
+    """The settings of device as read, see _settings_read(), with where its
+    sheets of labels go on once the jobs in its queue printed, see
+    _going_on(), left out where its model takes no sheets."""
+    settings = printer_settings.of_printer(read[0], device, model)
+    on_sheets = device and model in drivers.MODELS and drivers.for_model(model).capabilities(model)['sheets']
+    if on_sheets:
+        _keep_continue(device, retried=True)
+    if on_sheets and (going_on := _going_on(device, read)):
+        settings[printer_settings.CONTINUE_AT] = going_on
+    else:
+        settings.pop(printer_settings.CONTINUE_AT, None)
+    return settings
+
+
 def _sized(data: dict, loaded: tape.Tape) -> dict:
     """data with a label size: one left out or empty is that of the loaded
     tape where it is known, else LABEL_DEFAULT_SIZE as the printer's size of
@@ -2335,12 +2382,16 @@ def printer_settings_route():
     try:
         requested = values.pop('printer', None), values.pop('model', None)
         if request.method == 'GET':
-            return jsonify(printer_settings.of_printer(_kept_settings(), *_printer(*requested)))
+            device, model = _printer(*requested)
+            # As the status tells them, after the jobs in the queue
+            return jsonify(_settings_told(_settings_read(), device, model))
         # Checked against the model the prints use
         device, model = _resolved_printer(*requested)
         changes = printer_settings.checked(values, model, is_simulation(device), drivers.for_model(model).keeps_connection(device, model))
         repo = _get_repo_dir()
         with _saving(repo):
+            # As of the settings read here, see _settings_read()
+            saves = _saves
             data = printer_settings.changed(_kept_settings(changing=True), device, changes)
             if printer_settings.DEMO_MODEL in changes:
                 model = _demo_model(data)
@@ -2357,13 +2408,16 @@ def printer_settings_route():
         return _fail(refusals.SETTINGS_NOT_SAVED, 500)
     except ValueError as e:
         return _refused('Saving the settings', e, refusals.INVALID_INPUT)
-    settings = printer_settings.of_printer(data, device, model)
+    # As the status tells them, after the jobs in the queue
+    settings = _settings_told((data, saves), device, model)
     drivers.for_model(model).note_settings(device, settings)
     # Shown at once, from the last answer of the printer: asking it may take
     # long, the next status asks it
     last = devices.status_cache.get(devices.lock_key(device), {})
     loaded = _tape_of(last, model, settings)
-    return jsonify({'success': True, 'settings': settings, 'tape': tape.describe(loaded)})
+    # The demo printer of another model prints as it, on the labels it takes
+    shown = {'model': model, 'takes': tape.takes(model)} if printer_settings.DEMO_MODEL in changes else {}
+    return jsonify({'success': True, 'settings': settings, 'tape': tape.describe(loaded), **shown, **_calibration_kind(model, loaded.id)})
 
 
 def _label_settings() -> dict:
@@ -2573,8 +2627,10 @@ def remove_printer():
         for key in [key for key in _GOES_ON_AT if key[0] == entry['address']]:
             del _GOES_ON_AT[key]
     # Let go, unless the configuration names it too
-    if usbip.is_address(entry['address']) and _listed_as(entry['address'], []) is None:
-        usbip.disconnect(entry['address'])
+    if _listed_as(entry['address'], []) is None:
+        devices.forget(entry['address'])
+        if usbip.is_address(entry['address']):
+            usbip.disconnect(entry['address'])
     return jsonify({'success': True})
 
 
@@ -2598,7 +2654,10 @@ def calibration_route():
         if request.method == 'GET':
             kept = _kept_settings()
             label_size = values.get('label_size') or _loaded_tape(device, model, printer_settings.of_printer(kept, device)).id
-            return jsonify({**printer_settings.calibration_of(kept, device), 'kind': driver.calibration_kind(model, label_size)})
+            kind = driver.calibration_kind(model, label_size)
+            # Why a sheet has none, e.g. of one label, for the label designer to tell
+            why = {'message': printer_settings.NO_LABEL_CALIBRATION} if not kind and driver.capabilities(model)['sheets'] else {}
+            return jsonify({**printer_settings.calibration_of(kept, device), 'kind': kind, **why})
         # Numbers read on the label are given on both sides, none left empty
         if any(name in values and values[name] in (None, '') for name in ('left', 'right')):
             raise ValueError(printer_settings.CALIBRATION_MESSAGE)

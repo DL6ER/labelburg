@@ -9,7 +9,7 @@ import {
     fieldType, blankChoices, startOf,
     valuesNow, choicesMissing, printJob, entryName, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
-    loadSaved, roomFrom, isSheet, withTotal, sheetNote, untold, isPaper, maxCopies, takesSheets, refreshPrinters, printAgain, marginPreset, setMargins
+    loadSaved, roomFrom, isSheet, withTotal, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins
 } from './core.js';
 import { paperLine, openSheet, sheetShown, chosenSheet, sheetHooks } from './sheet.js';
 import { mountField, renderField, markLine, focusLine, closePop } from './field.js';
@@ -1287,8 +1287,6 @@ export async function printNow() {
 }
 
 function announce(entry) {
-    // A sheet of labels goes on where this print ended, as the server keeps it
-    if (takesSheets() && isPaper(onTape(entry.design).label_size)) refreshPrinters().then(() => drawPreview());
     if (untold(entry)) return;
     hideToast();
     const n = entry.copies, what = `${n} ${n === 1 ? 'label' : 'labels'}`;

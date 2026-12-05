@@ -214,11 +214,11 @@ def _label_number(value) -> bool:
 
 def saving_energy(data: dict) -> frozenset:
     """The devices, by lock key, of the printers set to save energy, each
-    where it was last seen."""
+    where it was last seen on Bluetooth: one on USB is asked every time."""
     on = {printer for printer, own in data['printers'].items() if isinstance(own, dict) and own.get('save_energy') == '1'}
     seen = data['seen'] if isinstance(data.get('seen'), dict) else {}
-    return frozenset({device for device, printer in seen.items() if printer in on}
-                     | {printer for printer in on if not printer.startswith(('usb:', 'serial:'))})
+    return frozenset(device for device in {device for device, printer in seen.items() if printer in on} | on
+                     if device.lower().startswith('bt://'))
 
 
 def checked(changes: dict, model: str, demo: bool = False, keeps_connection: bool = False) -> dict:
