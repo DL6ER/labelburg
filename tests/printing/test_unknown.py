@@ -41,7 +41,7 @@ def told(found):
 
 def test_a_usb_printer_is_reported_by_its_ids_and_the_fields_naming_its_model():
     found = unknown.on_usb(DYMO, (0x0922, 0x0028))
-    assert found == {'where': 'usb', 'name': 'DYMO LabelWriter 550', 'usb_id': '0922:0028',
+    assert found == {'where': 'usb', 'name': 'DYMO LabelWriter 550', 'reported': 'DYMO LabelWriter 550', 'usb_id': '0922:0028',
                      'device_id': {'MFG': 'DYMO', 'MDL': 'LabelWriter 550', 'CLS': 'PRINTER', 'DES': 'DYMO LabelWriter 550'}}
     assert unknown.report(found, BUILD) == '\n'.join([
         'Version: v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC', 'Printer: DYMO LabelWriter 550', 'Connection: USB',
@@ -108,7 +108,17 @@ def test_no_report_tells_other_fields(device_id, secret):
 def test_a_model_with_digits_is_named_as_the_printer_list_names_printers():
     found = unknown.on_usb('MFG:Zebra Technologies;CMD:EPL2;MDL:ZT41042;', (0x0a5f, 0x0099))
     assert found['name'] == devices.device_name('MFG:Zebra Technologies;CMD:EPL2;MDL:ZT41042;', 'Zebra') == 'Zebra ZT41042'
-    assert found['device_id']['MDL'] == 'ZT41042'
+    # The report goes to GitHub: every word of five digits is left out there
+    assert 'ZT41042' not in told(found) and 'MDL' not in found['device_id']
+
+
+def test_a_serial_of_five_digits_is_shown_in_the_settings_only():
+    found = unknown.on_usb('MFG:Acme;CMD:EPL;MDL:LP X12345;', (0x1234, 0x5678))
+    assert unknown.entry(found, BUILD)['name'] == 'Acme LP X12345' and 'X12345' not in told(found)
+
+
+def test_a_placeholder_for_the_maker_takes_the_maker_of_the_vendor_id():
+    assert unknown.on_usb('MFG:Printer;CMD:EPL;', (0x0a5f, 0x0099))['name'] == 'Zebra printer'
 
 
 def test_a_description_repeating_maker_and_model_is_told():
@@ -119,7 +129,7 @@ def test_a_usb_device_without_a_device_id_is_named_by_its_maker():
     assert unknown.on_usb('', (0x0922, 0x1001))['name'] == 'DYMO LabelManager PnP'
     assert unknown.on_usb('', (0x1203, 0x0140))['name'] == 'TSC printer'
     assert unknown.on_usb('', (0x1234, 0x5678))['name'] == 'Printer on USB'
-    assert unknown.on_usb('', None) == {'where': 'usb', 'name': 'Printer on USB', 'usb_id': '', 'device_id': {}}
+    assert unknown.on_usb('', None) == {'where': 'usb', 'name': 'Printer on USB', 'reported': 'Printer on USB', 'usb_id': '', 'device_id': {}}
     assert unknown.report(unknown.on_usb('', None), {}) == 'Version: A development version\nPrinter: Printer on USB\nConnection: USB'
 
 
@@ -443,7 +453,7 @@ def test_printer_on_pyusb_no_driver_prints_on_is_reported(detected, pyusb):  # n
     told = detected()
     assert [p['path'] for p in told['printers']] == ['simulation']
     [found] = told['unknown']
-    assert (found['name'], 'USB ID: 0a5f:0081' in found['report']) == ('Thermal Printer', True)
+    assert (found['name'], 'USB ID: 0a5f:0081' in found['report']) == ('Zebra Thermal Printer', True)
     assert 'S1234567890' not in str(found) and 'E78123' not in str(told['unknown'])
     assert told['hints'] == ['Found Acme Bar on USB, Labelburg cannot print on it']
     assert all(device.endpoints[1].written == [] for device in [epl, laser, *others])
@@ -498,7 +508,7 @@ def test_a_detection_lists_the_usb_devices_once(detected, pyusb, monkeypatch):  
     find = fake.find
     monkeypatch.setattr(fake, 'find', lambda **kwargs: listings.append(kwargs) or find(**kwargs))
     pyusb.extend([Device(0x0081, vendor=0x0a5f, serial='S1', device_id=EPL), Device(0x1001, vendor=0x0922, classes=(3, 8))])
-    assert [found['name'] for found in detected()['unknown']] == ['Thermal Printer', 'DYMO LabelManager PnP']
+    assert [found['name'] for found in detected()['unknown']] == ['Zebra Thermal Printer', 'DYMO LabelManager PnP']
     # For the printers, the serial ports and the other devices of makers of label printers
     assert len(listings) == 1
 

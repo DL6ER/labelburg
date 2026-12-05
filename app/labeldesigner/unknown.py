@@ -79,17 +79,27 @@ LONGEST = 120
 MOST_SERVICES = 8
 
 
-def _serial(word: str) -> bool:
-    # As devices.device_name() tells a serial number from a model, e.g. ZT41042
-    return sum(c.isdigit() for c in word) >= devices.SERIAL_DIGITS
+# A word of so many digits may be a serial number: the report on GitHub
+# leaves out more of them than the Settings, see devices.device_name()
+REPORTED_DIGITS = 5
 
 
-def clean(text: str) -> str:
-    """A field as a report tells it: without addresses and serial numbers,
-    at most LONGEST characters."""
+def clean(text: str, digits: int = REPORTED_DIGITS) -> str:
+    """A field as a report tells it: without addresses and words of digits
+    digits or more, at most LONGEST characters."""
     text = _ADDRESS.sub('', _IPV4.sub('', _NAMED.sub('', str(text or ''))))
-    text = _WORD.sub(lambda m: '' if _serial(m.group()) else m.group(), text)
+    text = _WORD.sub(lambda m: '' if sum(c.isdigit() for c in m.group()) >= digits else m.group(), text)
     return re.sub(r'\s+', ' ', text).strip(' -_:;,/')[:LONGEST].strip()
+
+
+def _named(fields: dict, ids: tuple[int, int] | None, digits: int) -> str:
+    """Maker and model as the printer list names printers, see
+    devices.device_name(), words of digits digits or more left out."""
+    vendor = LABEL_MAKERS.get(ids[0], '') if ids else ''
+    maker, model = clean(fields.get('MFG', ''), digits), clean(fields.get('MDL', ''), digits)
+    maker = vendor if maker.casefold() in devices.NO_MAKER else maker or vendor
+    name = devices.device_name(f"MFG:{maker};MDL:{model or PRODUCTS.get(ids, '')};CMD:{fields.get('CMD', '')};", vendor)
+    return name or (f'{maker} printer' if maker else ON_USB)
 
 
 def _commands(fields: dict) -> list[str]:
@@ -147,11 +157,8 @@ def on_usb(device_id: str, ids: tuple[int, int] | None) -> dict:
     named = {word.upper() for word in _WORD.findall(f'{maker} {model}')}
     if not {word.upper() for word in _WORD.findall(told.get('DES', ''))} <= named:
         del told['DES']
-    vendor = LABEL_MAKERS.get(ids[0], '') if ids else ''
-    maker = '' if maker.casefold() in devices.NO_MAKER else maker or vendor
-    # Named as the printer list names printers, see devices.device_name()
-    name = devices.device_name(f"MFG:{maker};MDL:{model or PRODUCTS.get(ids, '')};CMD:{fields.get('CMD', '')};", vendor)
-    return {'where': 'usb', 'name': name or (f'{maker} printer' if maker else ON_USB),
+    # Shown in the Settings by the rule of the printer list, reported by the stricter one
+    return {'where': 'usb', 'name': _named(fields, ids, devices.SERIAL_DIGITS), 'reported': _named(fields, ids, REPORTED_DIGITS),
             'usb_id': f'{ids[0]:04x}:{ids[1]:04x}' if ids else '', 'device_id': told}
 
 
@@ -222,15 +229,19 @@ def _found(found: dict) -> list[str]:
     return lines
 
 
+def _reported(found: dict) -> str:
+    return found.get('reported', found['name'])
+
+
 def report(found: dict, build: dict) -> str:
     """The report to copy."""
-    return '\n'.join([f'Version: {version(build)}', f"Printer: {found['name']}", *_found(found)])
+    return '\n'.join([f'Version: {version(build)}', f"Printer: {_reported(found)}", *_found(found)])
 
 
 def report_url(found: dict, build: dict) -> str:
     """The form for new printers on GitHub with the report filled in."""
-    values = {'title': f"New printer: {found['name']}", 'version': version(build),
-              'printer': found['name'], 'found': '\n'.join(_found(found))}
+    values = {'title': f"New printer: {_reported(found)}", 'version': version(build),
+              'printer': _reported(found), 'found': '\n'.join(_found(found))}
     return form_url(TEMPLATE, values)
 
 
