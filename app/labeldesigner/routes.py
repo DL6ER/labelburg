@@ -2171,6 +2171,7 @@ def _described(told: list[dict]):
     read = _settings_read()
     kept = read[0]
     demo = _demo_model(kept)
+    settings_told = {}
     # The VC-500W prints in color, the label designer then offers colors
     for printer in told:
         if printer.get('path') == 'simulation':
@@ -2183,7 +2184,11 @@ def _described(told: list[dict]):
         printer['follow'] = drivers.for_model(model).followed(printer.get('path') or '', model)
         # Its connection can be closed after each use, see the setting save_energy
         printer['can_save_energy'] = drivers.for_model(model).keeps_connection(printer.get('path') or '', model)
-        printer['settings'] = _settings_told(read, printer.get('path', ''), model)
+        # Once for each printer: the one the status tells at its top is listed too
+        whose = printer.get('path'), model
+        if whose not in settings_told:
+            settings_told[whose] = _settings_told(read, printer.get('path', ''), model)
+        printer['settings'] = dict(settings_told[whose])
         drivers.for_model(model).note_settings(printer.get('path', ''), printer['settings'])
         printer.update(_as_set(printer, model, printer['settings']))
         # What the printer told of itself beyond its model, e.g. no cutter
@@ -2337,7 +2342,7 @@ def _loaded_tape(device: str, model: str, settings: dict) -> tape.Tape:
     return _tape_of(state, model, settings)
 
 
-def _settings_told(read: tuple[dict, int], device: str, model: str) -> dict:
+def _settings_told(read: tuple[dict, int], device: str | None, model: str) -> dict:
     """The settings of device as read, see _settings_read(), with where its
     sheets of labels go on once the jobs in its queue printed, see
     _going_on(), left out where its model takes no sheets."""

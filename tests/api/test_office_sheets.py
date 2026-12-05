@@ -11,7 +11,7 @@ import threading
 import pytest
 from PIL import Image
 
-from app.labeldesigner import ipp, print_queue, printer, sheets
+from app.labeldesigner import ipp, print_queue, printer, routes, sheets
 from app.labeldesigner.drivers.ipp import documents
 from app.labeldesigner.label_names import SIZES
 from tests.helpers import make_client, outcome
@@ -141,6 +141,16 @@ def test_status_tells_the_sheets_and_where_one_goes_on(client, shots):
     [demo] = [p for p in client.get(f'{API}/printer_status').get_json()['printers'] if p['path'] == 'simulation']
     assert demo['takes'][:2] == ['sheet-a4', 'sheet-l7160'] and demo['label_size'] == 'sheet-l7160'
     assert demo['settings']['continue_at'] == {'sheet-l7160': 3}
+
+
+def test_status_works_out_where_the_sheets_of_a_printer_go_on_once(client, shots, monkeypatch):
+    # Also for the printer the status tells at its top
+    client.post(f'{API}/print', data={'label_size': 'sheet-l7160', 'text': TEXT, **DEMO, 'print_count': 2})
+    going_on, asked = routes._going_on, []
+    monkeypatch.setattr(routes, '_going_on', lambda device, read=None: asked.append(device) or going_on(device, read))
+    status = client.get(f'{API}/printer_status').get_json()
+    assert status['settings']['continue_at'] == {'sheet-l7160': 3}
+    assert asked == ['simulation']
 
 
 def test_settings_tell_where_a_sheet_goes_on_as_the_status_does(client, monkeypatch, queued):
