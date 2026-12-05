@@ -363,6 +363,10 @@
                           "type": "string",
                           "enum": ["narrow", "wide", "round", "sheet", ""],
                           "description": "narrow: the calibration label is read at triangles on both edges; wide: the roll is wider than the printhead, its white strips are compared; round: round labels, the white ring around a circle is compared; sheet: an office printer prints a test sheet, read where its scales cross the cuts."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Of an office printer on a sheet that cannot be calibrated, e.g. of one label: why, as the label designer shows it."
                         }
                       }
                     }

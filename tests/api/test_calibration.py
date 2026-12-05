@@ -154,6 +154,11 @@ def test_the_calibration_label_follows_the_roll(b1, label_size, kind):
     assert b1.post('/labeldesigner/api/settings', data={**B1, 'label_size': label_size}).get_json()['calibration_kind'] == kind
 
 
+def test_a_roll_of_another_printer_has_no_calibration_and_no_reason(b1):
+    # A B1 keeps its dialog, only a sheet is told why it has none
+    assert b1.get(URL, query_string={**B1, 'label_size': '62'}).get_json() == {'across': 0.0, 'along': 0.0, 'roll': None, 'kind': ''}
+
+
 USBIP, BT = 'usbip://192.0.2.7/1-1', 'bt://00:00:5E:00:53:01'
 
 

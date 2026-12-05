@@ -537,6 +537,9 @@ def test_a_sheet_of_one_label_is_not_calibrated(tmp_path, laser, label_size, kin
     assert (answer.status_code, answer.get_json()['calibration_kind']) == (200, kind)
     [state] = [state for state in client.get(f'{API}/printer_status').get_json()['printers'] if state['path'] == laser.address]
     assert state['calibration_kind'] == kind
+    # Asked for, it tells why, for the label designer to show
+    told = client.get(f'{API}/calibration', query_string={'label_size': label_size}).get_json()
+    assert (told['kind'], told.get('message')) == (kind, None if kind else printer_settings.NO_LABEL_CALIBRATION)
     if not kind:
         answer = client.post(f'{API}/calibration/print', data={'label_size': label_size})
         assert (answer.status_code, answer.get_json()['message']) == (400, printer_settings.NO_LABEL_CALIBRATION)

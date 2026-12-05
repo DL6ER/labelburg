@@ -111,6 +111,20 @@ def test_calibration_is_offered_on_a_sheet_only_where_it_can_be_calibrated(desig
     assert designer.locator('[data-cal-open]').count() == offered
 
 
+@pytest.mark.parametrize('model, kind, why', [('Other/Office', 'sheet', 'No calibration on this sheet'), ('Niimbot/B1', 'narrow', None)])
+def test_a_label_size_that_offers_no_calibration_says_why_as_the_server_tells(designer, calibration, model, kind, why):
+    # e.g. another sheet put in meanwhile; a B1 keeps its dialog whatever its roll
+    _, answers = calibration
+    answers['GET'] = dict(answers['GET'], kind='', **({'message': why} if why else {}))
+    _panel(designer, model=model, calibration_kind=kind)
+    designer.click('.pp [data-cal-open]')
+    if why:
+        designer.wait_for_function(f'() => document.querySelector("#toast").textContent === {json.dumps(why)}', timeout=5000)
+        assert designer.locator('.cal-dialog').count() == 0
+    else:
+        designer.wait_for_selector('.cal-dialog')
+
+
 def test_a_status_asked_before_a_calibration_keeps_it_and_shows_the_rest(designer, calibration):
     # e.g. a look for printers answered after Dismiss: what it found shows,
     # the hint stays away, nothing is asked again

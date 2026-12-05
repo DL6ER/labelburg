@@ -129,6 +129,8 @@ export async function openCalibration(p, changed) {
         return toast(UNREACHABLE);
     }
     if (kept.kind === 'sheet') return openSheetCalibration(p, changed);
+    // Why a sheet has none, e.g. one of one label put in meanwhile; a B1 keeps its dialog whatever its roll
+    if (kept.message) return toast(kept.message);
     // Round labels are read as wide ones, on a ring instead of strips
     const round = kept.kind === 'round', narrow = kept.kind !== 'wide' && !round, step = narrow ? 0.5 : 0.25;
     const kind = narrow ? 'narrow' : round ? 'round' : 'wide';

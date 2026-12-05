@@ -2630,7 +2630,10 @@ def calibration_route():
         if request.method == 'GET':
             kept = _kept_settings()
             label_size = values.get('label_size') or _loaded_tape(device, model, printer_settings.of_printer(kept, device)).id
-            return jsonify({**printer_settings.calibration_of(kept, device), 'kind': driver.calibration_kind(model, label_size)})
+            kind = driver.calibration_kind(model, label_size)
+            # Why a sheet has none, e.g. of one label, for the label designer to tell
+            why = {'message': printer_settings.NO_LABEL_CALIBRATION} if not kind and driver.capabilities(model)['sheets'] else {}
+            return jsonify({**printer_settings.calibration_of(kept, device), 'kind': kind, **why})
         # Numbers read on the label are given on both sides, none left empty
         if any(name in values and values[name] in (None, '') for name in ('left', 'right')):
             raise ValueError(printer_settings.CALIBRATION_MESSAGE)
