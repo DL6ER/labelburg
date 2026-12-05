@@ -14,6 +14,8 @@ Add two environment variables to Homebox, e.g. in its `docker-compose.yml`, with
 
 The first one lets Homebox get its labels from Labelburg, the second one sends a label back to be printed. Both use the same address. A name for `<host>` outside the home network, e.g., `labels.example.com`, has to be listed in [`HOSTS`](setup.md#host-names) of Labelburg. `wget` is part of Homebox's image. Write `--header=Content-Type:image/png` without a space, as Homebox splits the command at spaces. The print button is answered once the label is accepted into the queue of the printer, not when it is printed; the outcome can be read at `GET /labeldesigner/api/queue/<id>`, see the [API](api.md). A label the printer does not print holds the labels behind it until someone presses Continue in the label designer or sends `POST /labeldesigner/api/queue/continue` with `printer`.
 
+With [`LABELBURG_PASSWORD`](setup.md#password) set, it goes into both addresses, `http://labelburg:<password>@<host>:8013/labeldesigner/api/homebox`, which Homebox sends by HTTP Basic. The `wget` command needs `--auth-no-challenge`, without it `wget` does not send the password. Homebox writes the first address into its log.
+
 Labels of Homebox's own label templates go through the same print command, Labelburg fits them to the tape.
 
 ## The label

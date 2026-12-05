@@ -2,7 +2,7 @@
 
 AI assistants can see the printers and the saved labels and print through the [Model Context Protocol](https://modelcontextprotocol.io) at `/mcp`, e.g. `http://labels.local:8013/mcp`: "print a label for the jar of chili, today's date".
 
-The endpoint has no login, like the API. Keep it inside your home network, never make it reachable from the internet.
+Without `MCP_TOKEN` or [`LABELBURG_PASSWORD`](setup.md#password), the endpoint has no login, like the API. Keep it inside your home network, never make it reachable from the internet.
 
 It needs the packages of `requirements-mcp.txt`, which the Docker image comes with, except on 32-bit ARM, where some of them would have to be built with Rust. Elsewhere:
 
@@ -106,7 +106,7 @@ In the admin settings, Integrations, External Tool Servers: add a connection of 
 
 ### Home Assistant
 
-Add the integration **Model Context Protocol** with the URL of the endpoint, then turn on its tools for the conversation agent of your assistant. Home Assistant uses only tools and no login here. It does not ask before printing, `MCP_MAX_COUNT` limits how many labels a call prints. It hands each result to its model as text, so it gets only the address of each image, below `/mcp/preview.png`, not the image data. Opened over HTTPS, Home Assistant shows them only if the label designer is reachable over HTTPS too, browsers block images over HTTP there.
+Add the integration **Model Context Protocol** with the URL of the endpoint, then turn on its tools for the conversation agent of your assistant. Home Assistant uses only tools here, and added by hand it sends neither a token nor the password. It does not ask before printing, `MCP_MAX_COUNT` limits how many labels a call prints. It hands each result to its model as text, so it gets only the address of each image, below `/mcp/preview.png`, not the image data. Opened over HTTPS, Home Assistant shows them only if the label designer is reachable over HTTPS too, browsers block images over HTTP there.
 
 ### claude.ai, Claude Desktop, ChatGPT
 
@@ -121,3 +121,7 @@ Behind a [reverse proxy](reverse-proxy.md) the endpoint is below the path of the
 ## Token
 
 With `MCP_TOKEN` set, the endpoint answers only requests with `Authorization: Bearer <token>`, others get 401. Clients that take headers send it, e.g. Claude Code with `--header "Authorization: Bearer <token>"`. Home Assistant 2026.12 and newer sends the token an app gives in its discovery. The previews below `/mcp/preview.png` need none: their address holds what they show, and the chat of an assistant loads them as images.
+
+Without `MCP_TOKEN`, a [`LABELBURG_PASSWORD`](setup.md#password) set is the token: the endpoint answers only requests with `Authorization: Bearer <password>`. The address of each preview then has a signature, so a chat loads it as before, and other addresses are refused.
+
+After five wrong ones from one address within a minute, it is refused for a minute with 429: after wrong tokens only at the endpoint, after wrong passwords also at the sign-in of the label designer.

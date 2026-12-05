@@ -33,6 +33,13 @@ rest_command:
                     "printer": printer | default("")}) }}
 ```
 
+With [`LABELBURG_PASSWORD`](setup.md#password) set, add it to both commands and to the [sensors](#the-printer), e.g., from `secrets.yaml`. Home Assistant sends it by HTTP Basic, any user name works:
+
+```yaml
+    username: labelburg
+    password: !secret labelburg_password
+```
+
 `print_label` prints a saved label by the name it is saved under, `print_text` lines of text. `count` and `printer` may be left out, then one label comes out of the printer the label designer starts with. Try them under Settings, Tools, Actions in YAML mode:
 
 ```yaml
@@ -145,4 +152,4 @@ rest:
 
 ## More
 
-Home Assistant's own assistant can also find, fill in and print your labels through [MCP](mcp.md#home-assistant). [Grocy](grocy.md) prints its labels through Labelburg directly.
+Home Assistant's own assistant can also find, fill in and print your labels through [MCP](mcp.md#home-assistant); added by hand, only without `LABELBURG_PASSWORD` and `MCP_TOKEN`. [Grocy](grocy.md) prints its labels through Labelburg directly.
