@@ -96,6 +96,7 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(devices, 'saving_energy', frozenset())
     monkeypatch.setattr(base, '_last_answers', {})
     monkeypatch.setattr(transports, '_kept', {})
+    monkeypatch.setattr(transports, '_paged_through', {})
     monkeypatch.setattr(transports, '_closed', {})
     monkeypatch.setattr(devices, '_unreached', {})
     monkeypatch.setattr(devices, 'classic_search', threading.Event())
@@ -110,7 +111,8 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(bluetooth, 'heard_by', {})
     monkeypatch.setattr(bluetooth, '_sought', {})
     monkeypatch.setattr(bluetooth, '_refused', {})
-    monkeypatch.setattr(bluetooth, '_counted', None)
+    monkeypatch.setattr(bluetooth, '_read', None)
+    monkeypatch.setattr(bluetooth, '_told_unreadable', False)
     yield
     # A search on Bluetooth the test started ended with it, before monkeypatch forgets it
     search = printer._bluetooth_thread

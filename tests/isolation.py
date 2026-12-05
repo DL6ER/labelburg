@@ -28,6 +28,8 @@ def isolate(patch, folder: str):
     patch(printer, 'BLUETOOTH_DISCOVERY', False)
     # Nor are its Bluetooth adapters counted: one, no printer is searched for
     patch(bluetooth, '_adapters', lambda looked=0.0: 1)
+    # Nor those of classic Bluetooth: the kernel picks one
+    patch(bluetooth, 'classic_adapters', lambda looked=0.0: [])
     # Nor the printer settings of a server run from here, e.g. with
     # docker-compose.yml, which keeps them in labels/
     patch(printer_settings, 'FILE', '.printers-of-the-tests.json')
