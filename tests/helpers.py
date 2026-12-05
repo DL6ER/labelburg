@@ -273,3 +273,11 @@ class Arriving:
 
     def __exit__(self, *exc):
         return self.lock.__exit__(*exc)
+
+
+def search_ended(timeout: float = 5):
+    """Waits for a search on Bluetooth a test left running, see
+    printer._bluetooth_thread."""
+    from app.labeldesigner import printer
+    if printer._bluetooth_thread is not None:
+        printer._bluetooth_thread.join(timeout)

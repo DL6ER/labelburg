@@ -12,6 +12,7 @@ from app.labeldesigner.drivers.brother import usb
 from app.labeldesigner.drivers import escpos as escpos_driver
 from app.labeldesigner.drivers.escpos import protocol as escpos
 
+from tests.helpers import search_ended
 from tests.isolation import isolate
 
 
@@ -80,9 +81,7 @@ def printer_output(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_known_printers(monkeypatch):
-    # What one test found stays out of the next, also a search it left running
-    if printer._bluetooth_thread is not None:
-        printer._bluetooth_thread.join(5)
+    # What one test found stays out of the next
     monkeypatch.setattr(printer, '_cached_printers', [])
     monkeypatch.setattr(printer, '_found', {})
     monkeypatch.setattr(printer, '_cached_hints', [])
@@ -111,6 +110,9 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(bluetooth, '_sought', {})
     monkeypatch.setattr(bluetooth, '_refused', {})
     monkeypatch.setattr(bluetooth, '_counted', None)
+    yield
+    # Also a search on Bluetooth it left running, before monkeypatch forgets it
+    search_ended()
 
 
 @pytest.fixture(autouse=True)

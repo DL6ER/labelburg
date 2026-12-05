@@ -13,7 +13,7 @@ import pytest
 from app.labeldesigner import bluetooth, printer, routes
 from app.labeldesigner.bluetooth import _adapters as adapters_on
 from app.labeldesigner.drivers import devices, niimbot
-from tests.helpers import Arriving, make_client
+from tests.helpers import Arriving, make_client, search_ended
 
 NIIMBOT = bytes.fromhex('e7810a7173ae499d8c15faa9aef0c3f2')[::-1]
 B1 = '00:00:5E:00:53:01'
@@ -301,6 +301,21 @@ def test_printer_found_on_bluetooth_before_a_detection_took_them_is_not_detected
     assert _listed(client)[0] == [(f'bt://{B1}', 'Niimbot/B1')]
     assert _listed(client)[0] == [(f'bt://{B1}', 'Niimbot/B1')]
     assert len(detected) == 1
+
+
+def test_a_search_on_bluetooth_a_test_left_running_is_waited_for(monkeypatch):
+    # By no_known_printers once the test ended, see search_ended()
+    go_on, ended = threading.Event(), threading.Event()
+
+    def search():
+        go_on.wait(5)
+        ended.set()
+    thread = threading.Thread(target=search, daemon=True)
+    monkeypatch.setattr(printer, '_bluetooth_thread', thread)
+    thread.start()
+    threading.Timer(0.2, go_on.set).start()
+    search_ended()
+    assert ended.is_set()
 
 
 def test_bluetooth_is_searched_again_only_when_looking_for_printers(detecting, monkeypatch):
