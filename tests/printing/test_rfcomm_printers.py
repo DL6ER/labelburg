@@ -397,7 +397,7 @@ def nearby(tmp_path, monkeypatch):
 def listed(client, look=False):
     """The printers the detection lists once its search on Bluetooth ended."""
     client.get(STATUS + ('?look=1' if look else ''))
-    search_ended()
+    search_ended(started=True)
     printer._last_scan_ts = 0
     return [(p['path'], p['model'], p['errors']) for p in client.get(STATUS).get_json()['printers'] if p['path'] != 'simulation']
 
@@ -486,7 +486,7 @@ def looked_for_while_searching(client, release) -> list:
 
 def errors_once_searched(client, release) -> list:
     release.set()
-    search_ended()
+    search_ended(started=True)
     return [p['errors'] for p in client.get(STATUS).get_json()['printers'] if p['path'] == DEVICE]
 
 

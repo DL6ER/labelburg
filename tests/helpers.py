@@ -275,8 +275,12 @@ class Arriving:
         return self.lock.__exit__(*exc)
 
 
-def search_ended(timeout: float = 5):
+def search_ended(timeout: float = 5, started: bool = False):
     """Waits for a search on Bluetooth a test left running, see
-    printer._bluetooth_thread."""
-    if printer._bluetooth_thread is not None:
-        printer._bluetooth_thread.join(timeout)
+    printer._bluetooth_thread; with started, one that must have started and
+    ended."""
+    search = printer._bluetooth_thread
+    assert search is not None or not started, 'No search on Bluetooth started'
+    if search is not None:
+        search.join(timeout)
+        assert not (started and search.is_alive()), 'The search on Bluetooth did not end'

@@ -221,7 +221,7 @@ def _listed(client):
 
 
 def _searched(client):
-    search_ended()
+    search_ended(started=True)
     printer._last_scan_ts = 0
 
 
@@ -259,7 +259,7 @@ def test_status_query_that_waited_for_a_detection_lists_a_printer_found_on_bluet
     second.start()
     assert arriving.came.acquire(timeout=5) and arriving.came.acquire(timeout=5)
     release.set()
-    search_ended()
+    search_ended(started=True)
     go_on.set()
     first.join(5)
     second.join(5)

@@ -455,7 +455,7 @@ def test_looking_for_printers_finds_a_pt_p710bt(tmp_path, monkeypatch):
 
     def listed(look=False):
         client.get(STATUS + ('?look=1' if look else ''))
-        search_ended()
+        search_ended(started=True)
         printer._last_scan_ts = 0
         return [(p['path'], p['model'], p['follow']) for p in client.get(STATUS).get_json()['printers'] if p['path'] != 'simulation']
     # Classic Bluetooth only when looking for printers
