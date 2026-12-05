@@ -6,6 +6,7 @@ import io
 import json
 import os
 import threading
+import time
 
 import pytest
 from PIL import Image
@@ -181,6 +182,187 @@ def test_a_date_blank_left_to_the_day_asks_for_the_date(client):
     # A time of its own
     job = printed(client, data=dict(LABEL, text=lines('{{datetime:%Y}}'), timestamp='1700000000'))
     assert entry(client, job)['again_asks'] == []
+
+
+def ended_unkept(monkeypatch, printing):
+    """A job printing() made, ended in the queue while its end hook keeps its
+    label, and the event that lets the hook go on."""
+    keeping, kept = threading.Event(), threading.Event()
+    ended = print_store.ended
+
+    def slow(*args, **kwargs):
+        keeping.set()
+        kept.wait(5)
+        ended(*args, **kwargs)
+    monkeypatch.setattr(print_store, 'ended', slow)
+    job = printing()
+    assert keeping.wait(5)
+    assert print_queue.get(job).state == 'printed'
+    return job, kept
+
+
+@pytest.mark.parametrize('asked', ['print', 'preview.png', 'label'])
+def test_a_label_whose_job_just_ended_is_waited_for(queued, client, monkeypatch, asked):
+    job, kept = ended_unkept(monkeypatch, lambda: printed(client, data=LABEL))
+    threading.Timer(0.2, kept.set).start()
+    try:
+        if asked == 'print':
+            answer = client.post(f'{API}/history/{job}/print', data={'printer': 'simulation'})
+            assert answer.status_code == 200, answer.get_json()
+            assert print_queue.get(answer.get_json()['job']).done.wait(5)
+        else:
+            answer = client.get(f'{API}/history/{job}/{asked}')
+            assert answer.status_code == 200
+    finally:
+        kept.set()
+        assert print_queue.get(job).done.wait(5)
+
+
+def test_a_label_kept_between_its_lookup_and_the_queue_is_found(queued, client, monkeypatch):
+    # Missed while it printed, found once the queue tells it ended
+    printing, go_on = threading.Event(), threading.Event()
+    started = print_store.started
+
+    def held(record):
+        printing.set()
+        go_on.wait(5)
+        started(record)
+    monkeypatch.setattr(print_store, 'started', held)
+    job = printed(client, data=LABEL)
+    assert printing.wait(5)
+    entry, missed = print_store.entry, []
+
+    def missing_once(job_id):
+        if not missed:
+            missed.append(job_id)
+            go_on.set()
+            assert print_queue.get(job).done.wait(5)
+            return None
+        return entry(job_id)
+    monkeypatch.setattr(print_store, 'entry', missing_once)
+    try:
+        assert client.get(f'{API}/history/{job}/label').status_code == 200
+    finally:
+        go_on.set()
+        assert print_queue.get(job).done.wait(5)
+
+
+def test_a_preview_kept_before_its_job_is_done_is_told_at_once(queued, client, monkeypatch):
+    monkeypatch.setattr(print_store, 'LOCK_TIMEOUT', 30)
+    kept, go_on = threading.Event(), threading.Event()
+    ended = print_store.ended
+
+    def kept_then_held(*args, **kwargs):
+        ended(*args, **kwargs)
+        kept.set()
+        go_on.wait(5)
+    monkeypatch.setattr(print_store, 'ended', kept_then_held)
+    job = printed(client, data=LABEL)
+    assert kept.wait(5)
+    try:
+        asked = time.monotonic()
+        assert client.get(f'{API}/history/{job}/preview.png').status_code == 200
+        assert time.monotonic() - asked < 10
+    finally:
+        go_on.set()
+        assert print_queue.get(job).done.wait(5)
+
+
+def test_an_image_whose_job_just_ended_is_printed_again(queued, client, monkeypatch):
+    # Its images go into the history as it ends
+    job, kept = ended_unkept(monkeypatch, lambda: webhook_job(client, monkeypatch))
+    threading.Timer(0.2, kept.set).start()
+    try:
+        assert client.post(f'{API}/history/{job}/print', data={'printer': 'simulation'}).status_code == 200
+    finally:
+        kept.set()
+        assert print_queue.get(job).done.wait(5)
+
+
+def test_a_job_is_told_printed_once_its_label_is_kept(queued, client, monkeypatch):
+    # As the label designer follows a label printed again, then lists them
+    job, kept = ended_unkept(monkeypatch, lambda: printed(client, data=LABEL))
+    try:
+        asked = time.monotonic()
+        assert client.get(f'{API}/queue/{job}').get_json()['state'] == 'printing'
+        assert time.monotonic() - asked < 2
+    finally:
+        kept.set()
+    deadline = time.monotonic() + 5
+    while client.get(f'{API}/queue/{job}').get_json()['state'] != 'printed':
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert job in [told['id'] for told in history(client)['entries']]
+
+
+def test_a_print_answered_once_its_job_ended_tells_it_printing_until_kept(queued, client, monkeypatch):
+    # The demo printer prints at once, the answer may come once its job ended
+    keeping, kept = threading.Event(), threading.Event()
+    ended = print_store.ended
+
+    def slow(*args, **kwargs):
+        keeping.set()
+        kept.wait(5)
+        ended(*args, **kwargs)
+    monkeypatch.setattr(print_store, 'ended', slow)
+    add = print_queue.add
+
+    def ended_first(*args, **kwargs):
+        job = add(*args, **kwargs)
+        assert keeping.wait(5)
+        return job
+    monkeypatch.setattr(print_queue, 'add', ended_first)
+    try:
+        answer = client.post(f'{API}/print', data=LABEL)
+        assert answer.status_code == 200, answer.get_json()
+        assert answer.get_json()['state'] == 'printing'
+    finally:
+        kept.set()
+    assert print_queue.get(answer.get_json()['job']).done.wait(5)
+
+
+def test_a_label_of_a_job_kept_before_is_looked_up_once(queued, client, monkeypatch):
+    # e.g. one whose labels printed were cleared since
+    job = printed(client, data=LABEL)
+    assert print_queue.get(job).done.wait(5)
+    assert client.post(f'{API}/history/clear').status_code == 200
+    entry, read = print_store.entry, []
+    monkeypatch.setattr(print_store, 'entry', lambda job_id: read.append(job_id) or entry(job_id))
+    assert client.get(f'{API}/history/{job}/label').status_code == 404
+    assert read == [job]
+
+
+def test_a_label_still_printing_is_told_as_not_printed_at_once(queued, client, monkeypatch):
+    monkeypatch.setattr(print_store, 'LOCK_TIMEOUT', 30)
+    printing, go_on = threading.Event(), threading.Event()
+    started = print_store.started
+
+    def held(record):
+        printing.set()
+        go_on.wait(5)
+        started(record)
+    monkeypatch.setattr(print_store, 'started', held)
+    job = printed(client, data=LABEL)
+    assert printing.wait(5)
+    try:
+        asked = time.monotonic()
+        again = client.post(f'{API}/history/{job}/print', data={'printer': 'simulation'})
+        assert (again.status_code, again.get_json()['message']) == (404, print_store.NO_SUCH_ENTRY)
+        assert time.monotonic() - asked < 10
+    finally:
+        go_on.set()
+        assert print_queue.get(job).done.wait(5)
+
+
+def test_a_label_whose_end_is_not_kept_in_time_is_told_as_not_printed(queued, client, monkeypatch):
+    monkeypatch.setattr(print_store, 'LOCK_TIMEOUT', 0.2)
+    job, kept = ended_unkept(monkeypatch, lambda: printed(client, data=LABEL))
+    try:
+        again = client.post(f'{API}/history/{job}/print', data={'printer': 'simulation'})
+        assert (again.status_code, again.get_json()['message']) == (404, print_store.NO_SUCH_ENTRY)
+    finally:
+        kept.set()
+        assert print_queue.get(job).done.wait(5)
 
 
 def test_a_label_whose_image_is_gone_is_not_printed_again(client):

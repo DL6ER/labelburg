@@ -75,6 +75,8 @@ class Job:
     created: float = field(default_factory=time.monotonic)
     ended: float | None = None
     done: threading.Event = field(default_factory=threading.Event)
+    # When done was set, once its end hook ran
+    done_at: float | None = None
     run: Callable[[], str] | None = field(default=None, repr=False)
     explain: Callable[[Exception], str] | None = field(default=None, repr=False)
     # Called outside the lock as it starts to print and once it ended, before
@@ -86,8 +88,10 @@ class Job:
 
     def told(self) -> dict:
         told_from, detail = SOURCES.get(self.source, ('', ''))
+        # Printed once its end hook kept it, e.g. for the labels printed
+        state = 'printing' if self.state == 'printed' and not self.done.is_set() else self.state
         return {'id': self.id, 'title': self.title, 'labels': self.labels, 'from': told_from, 'from_detail': detail,
-                'state': self.state, 'message': self.message, 'preview': self.preview is not None}
+                'state': state, 'message': self.message, 'preview': self.preview is not None}
 
 
 class _Line:
@@ -163,6 +167,7 @@ def _told(job):
     except Exception:
         logger.exception('The end of print job %s was not kept', job.id)
     finally:
+        job.done_at = time.monotonic()
         job.done.set()
 
 
@@ -356,6 +361,15 @@ def resume(device: str) -> None:
         if current is not None:
             current.held = None
             _start_worker(key, current)
+
+
+def wait_kept(job_id: str, timeout: float) -> Job | None:
+    """The job, once the end hook of one that ended ran, waited for timeout
+    seconds at most, see _told()."""
+    job = get(job_id)
+    if job is not None and job.ended is not None:
+        job.done.wait(timeout)
+    return job
 
 
 def stop() -> None:
