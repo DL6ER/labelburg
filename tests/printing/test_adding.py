@@ -15,7 +15,6 @@ from tests.helpers import within
 from tests.printing.test_ipp import attribute, fake_printer, fixture, response  # noqa: F401
 from tests.printing.test_other_printer import FakePrinter, printer_attributes
 from tests.printing.test_reach import names  # noqa: F401
-from tests.printing.test_usb_backends import Device, pyusb  # noqa: F401
 from tests.printing.test_usbip import FakeQL
 from tests.printing.test_vc500w import FakeVC500W
 from tests.printing.usbip_host import QL1100_ID, VC500W_ID, FakeHost, SharedDevice, TricklingHost
@@ -579,13 +578,3 @@ def test_identify_of_a_vc500w_that_never_stops_sending_ends():
         assert found['model'] == 'VC-500W' and found['state']['errors']
     finally:
         shared.close()
-
-
-def test_a_printer_plugged_in_after_a_first_try_is_added_at_once(pyusb, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(adding, '_state', lambda address, model: {})
-    with pytest.raises(ValueError) as refused:
-        adding.identify('usb://0x04f9:0x2042/000B2', 'local')
-    assert str(refused.value) == adding.NO_PRINTER
-    # Plugged in within the minute an empty device ID is kept for
-    pyusb.append(Device(0x2042, serial='000B2', device_id='MFG:Brother;CMD:PT-CBP;MDL:QL-700;CLS:PRINTER;'))
-    assert adding.identify('usb://0x04f9:0x2042/000B2', 'local')['model'] == 'QL-700'

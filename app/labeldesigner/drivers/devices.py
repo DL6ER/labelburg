@@ -372,12 +372,6 @@ USB_DESCRIPTOR = '/sys/class/usbmisc/{name}/device/../{field}'
 
 # The device IDs of printers on usb://, which do not change, asked once
 _usb_device_ids: dict[str, str] = {}
-# Those that told none, by time.monotonic() when they were asked: not asked
-# again for NO_DEVICE_ID_KEPT seconds, each read opens the printer
-NO_DEVICE_ID_KEPT = 60
-_no_device_id: dict[str, float] = {}
-# Request threads keep them while a detection goes through them
-_no_device_id_lock = threading.Lock()
 
 
 def _usb_key(device_specifier: str) -> str:
@@ -406,25 +400,21 @@ def unreachable(device_specifier: str) -> bool:
     return usbip.is_address(device_specifier) and usbip.unreachable(device_specifier)
 
 
-def usb_device_id(device_specifier: str, connect: bool = True, fresh: bool = False) -> str:
+def usb_device_id(device_specifier: str, connect: bool = True) -> str:
     """The IEEE 1284 device ID of a printer on USB, /dev/usb/lp<N>, usb://...
     or usbip://..., e.g. MFG:EPSON;CMD:ESC/POS;MDL:TM-T20II;..., empty for
     other printers or when it does not tell. Without connect, of a printer
-    shared over USB/IP the one it told last, it is not imported for it.
-    Fresh, a printer on usb:// is asked whatever it told before."""
+    shared over USB/IP the one it told last, it is not imported for it."""
     if usbip.is_address(device_specifier):
         return usbip.device_id(device_specifier) if connect else usbip.known_device_id(device_specifier)
     if device_specifier.startswith('usb://'):
         key = _usb_key(device_specifier)
-        if fresh or key not in _usb_device_ids:
-            if not fresh and time.monotonic() - _no_device_id.get(key, -NO_DEVICE_ID_KEPT) < NO_DEVICE_ID_KEPT:
-                return ''
+        if key not in _usb_device_ids:
             from . import backends
             told = backends.device_id(device_specifier)
-            # Only an answer is kept, not a read that failed, e.g. busy
-            if told is not None:
-                _told(key, told)
-            return told or ''
+            if not told:
+                return ''
+            _usb_device_ids[key] = told
         return _usb_device_ids[key]
     name = _usblp_name(device_specifier)
     if name is None:
@@ -541,25 +531,10 @@ def found_usb_printers(listed) -> tuple[list[tuple[str, str]], list[str]]:
     from . import backends
     printers, shared = backends.found_printers(listed)
     for spec, told in printers:
-        if told is not None:
-            _told(_usb_key(spec), told)
-    # Forgotten once a printer is gone, e.g. to be plugged in again
-    found = {_usb_key(spec) for spec, _ in printers}
-    with _no_device_id_lock:
-        for key in [key for key in _no_device_id if key not in found]:
-            del _no_device_id[key]
+        if told:
+            _usb_device_ids[_usb_key(spec)] = told
     # A read that told none, e.g. busy, takes the one it told last, e.g. of an office printer
     return [(spec, told or known_device_id(spec)) for spec, told in printers], shared
-
-
-def _told(key: str, told: str):
-    """Keeps the device ID a printer on usb:// told, or that it told none."""
-    with _no_device_id_lock:
-        if told:
-            _usb_device_ids[key] = told
-            _no_device_id.pop(key, None)
-        else:
-            _no_device_id[key] = time.monotonic()
 
 
 def found_usb_devices(listed, vendors) -> list[tuple[int, int]]:

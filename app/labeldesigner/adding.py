@@ -333,8 +333,7 @@ def _on_ipp(address: str) -> dict:
 
 
 def _on_usb(address: str) -> dict:
-    # Asked again, e.g. plugged in since it told none
-    device_id = devices.usb_device_id(address, fresh=True)
+    device_id = devices.usb_device_id(address)
     model = told_model(device_id)
     if model is None or not any(pattern.fullmatch(address) for pattern in for_model(model).device_patterns):
         raise ValueError(NO_PRINTER)
