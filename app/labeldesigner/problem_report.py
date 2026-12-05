@@ -4,13 +4,12 @@ words. Only what is built here is told, never addresses, host names, serial
 numbers, the names printers were given, files or label texts."""
 
 import re
-from urllib.parse import quote, urlencode
 
 from .drivers import MODELS, devices, for_model, usbip
+from .issue_forms import form_url, version
 from .label_names import SIZES, label_name
 from .printer import is_simulation
 
-FORM = 'https://github.com/DL6ER/labelburg/issues/new'
 TEMPLATE = 'bug_report.yml'
 # The fields of the form by their id, with the names the form gives them
 FIELDS = (('version', 'Version'), ('printer', 'Printer'), ('label_size', 'Labels'))
@@ -19,13 +18,6 @@ FIELDS = (('version', 'Version'), ('printer', 'Printer'), ('label_size', 'Labels
 LONGEST = 700
 # What a printer reports where no label size matches, see tape.Tape.unknown
 UNKNOWN_TAPE = re.compile(r'[0-9.]+( x [0-9.]+)? mm( long)?')
-
-
-def version(build: dict) -> str:
-    """The version as the Settings show it under About."""
-    parts = [build.get('release'), f"commit {build['commit'][:7]}" if build.get('commit') else '',
-             f"built {build['date']}" if build.get('date') else '']
-    return ', '.join(part for part in parts if part) or 'A development version'
 
 
 def _model(printer: dict) -> str:
@@ -117,5 +109,4 @@ def text(details: dict) -> str:
 
 def url(details: dict) -> str:
     """The bug form on GitHub with the details filled in."""
-    values = {'template': TEMPLATE, **{key: details[key] for key, _ in FIELDS if details.get(key)}}
-    return f'{FORM}?{urlencode(values, safe="", quote_via=quote)}'
+    return form_url(TEMPLATE, {key: details[key] for key, _ in FIELDS if details.get(key)})

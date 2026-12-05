@@ -524,7 +524,7 @@ def test_printer_of_600_dpi_is_left_to_be_configured(client, monkeypatch):
     # Not found on USB as a ZPL printer
     told = {'usb://0x0a5f:0x0120/ZT610': 'MANUFACTURER:Zebra Technologies;COMMAND SET:ZPL;MODEL:ZTC ZT610-600dpi ZPL;'}
     monkeypatch.setattr(devices, 'usb_device_id', lambda device: told.get(device, ''))
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: (list(told), []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: (list(told.items()), []))
     monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(printer, '_cached_printers', [])

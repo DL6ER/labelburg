@@ -16,7 +16,7 @@ from collections import OrderedDict
 from io import BytesIO
 from typing import BinaryIO
 from urllib.parse import urlparse
-from . import adding, bp, codes, demos, icons, ipp, paperless, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape
+from . import adding, bp, codes, demos, icons, ipp, paperless, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape, unknown
 from .refusals import IMAGE_MODE_REFUSED, UNKNOWN_MODEL
 from app import get_fonts
 from app.fonts import FontNotFound, sample as font_sample
@@ -27,7 +27,7 @@ from werkzeug.exceptions import HTTPException
 from . import drivers
 from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, transports, usbip
 from .drivers.devices import flock_within, look_again
-from .printer import BUSY, DEMO_NAME, NO_FEED, Drawn, PrinterQueue, configured_printers, device_state, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer
+from .printer import BUSY, DEMO_NAME, NO_FEED, Drawn, PrinterQueue, configured_printers, device_state, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer, unknown_printers
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
 from .dates import LANGUAGES as DATE_LANGUAGES
@@ -2161,6 +2161,8 @@ def get_printer_status():
         # Copies, the search keeps the states the printers told
         status['printers'] = [dict(printer) for printer in status.get('printers', [])]
         told = [status] + status['printers']
+        # Label printers found that no driver prints on, with their report
+        status['unknown'] = [unknown.entry(found, current_app.extensions['build']) for found in unknown_printers(current_app.config)]
     _described(told)
     return status
 

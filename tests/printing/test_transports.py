@@ -179,9 +179,9 @@ def pyusb(monkeypatch):
     found_devices = []
     libusb = object()
 
-    def find(find_all, custom_match, backend, idVendor=None):
+    def find(find_all, backend, custom_match=None, idVendor=None):
         assert backend is libusb
-        return [d for d in found_devices if idVendor in (None, d.idVendor) and custom_match(d)]
+        return [d for d in found_devices if idVendor in (None, d.idVendor) and (custom_match is None or custom_match(d))]
     usb = types.ModuleType('usb')
     usb.core = types.SimpleNamespace(find=find, USBError=USBError, USBTimeoutError=USBTimeoutError)
 
@@ -369,7 +369,7 @@ def test_niimbot_that_is_a_serial_port_on_usb_is_found(pyusb, monkeypatch):
     monkeypatch.setattr(backends, '_shared_bus_ids', set)
     # The kernel's serial driver holds it, it is taken from it to print
     pyusb.extend([SerialDevice(0x0003), SerialDevice(0x0001, vendor=0x1234), _with_printer_interface(SerialDevice(0x0002, bound=()))])
-    found, _ = backends.found_printers()
+    found, _ = backends.found_printers(backends.listing())
     assert sorted(found) == [('usb://0x3513:0x0002/TEST0001', ''), ('usb://0x3513:0x0003/TEST0001', '')]
 
 
