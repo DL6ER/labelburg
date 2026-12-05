@@ -397,6 +397,14 @@ def test_a_driver_reaching_a_device_as_a_serial_port_claims_it(detected, pyusb, 
     assert detected()['unknown'] == []
 
 
+def test_a_driver_reaching_the_devices_of_a_maker_as_serial_ports_claims_them(detected, pyusb, monkeypatch):  # noqa: F811
+    # The Niimbot driver takes every device of Niimbot's without a printer interface
+    assert (0x3513, None) in niimbot.DRIVER.usb_serial_ids
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
+    pyusb.append(_untouched(Device(0x0002, vendor=0x3513, classes=(2, 10))))
+    assert detected()['unknown'] == []
+
+
 def test_the_same_printer_twice_is_reported_once(detected, pyusb):  # noqa: F811
     pyusb.extend([Device(0x0081, vendor=0x0a5f, serial='S1', device_id=EPL),
                   Device(0x0081, vendor=0x0a5f, serial='S2', device_id=EPL)])

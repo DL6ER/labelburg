@@ -357,15 +357,17 @@ def found_printers() -> tuple[list[tuple[str, str]], list[str]]:
 
 def found_devices(vendors) -> list[tuple[int, int]]:
     """Vendor and product ID of the devices of the makers PyUSB finds that
-    have no printer interface, e.g. a printer reached as a serial port, and
-    that Linux does not share over USB/IP. Only the descriptors the system
-    keeps are read, nothing is sent to the devices. Empty where PyUSB finds
-    none, e.g. without libusb, which the printer list tells already."""
+    have no printer interface, e.g. a printer reached as a serial port, that
+    no driver reaches as one, see _serial_listed(), and that Linux does not
+    share over USB/IP. Only the descriptors the system keeps are read,
+    nothing is sent to the devices. Empty where PyUSB finds none, e.g.
+    without libusb, which the printer list tells already."""
     try:
         import usb.core
         import usb.util
         found = list(usb.core.find(find_all=True, backend=_libusb(), custom_match=lambda device:
-                                   device.idVendor in vendors and not _has_interface(usb, device, 7)))
+                                   device.idVendor in vendors and not _has_interface(usb, device, 7)
+                                   and not _serial_listed((device.idVendor, device.idProduct), False)))
     except Exception:
         logger.debug('No other USB devices through PyUSB', exc_info=True)
         return []

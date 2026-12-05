@@ -476,9 +476,7 @@ def _usblp_printers() -> tuple[list[str], list[dict]]:
 def _other_usb_devices() -> list[dict]:
     """Devices of makers of label printers without a printer interface that
     no driver reaches, e.g. as a serial port."""
-    serial = {ids for driver in drivers.DRIVERS for ids in driver.usb_serial_ids}
-    return [unknown.on_usb('', ids) for ids in devices.found_usb_devices(unknown.LABEL_MAKERS)
-            if unknown.label_maker(ids) and ids not in serial]
+    return [unknown.on_usb('', ids) for ids in devices.found_usb_devices(unknown.LABEL_MAKERS) if unknown.label_maker(ids)]
 
 
 def unknown_printers(config: Config) -> list[dict]:
