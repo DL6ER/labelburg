@@ -376,6 +376,8 @@ _usb_device_ids: dict[str, str] = {}
 # again for NO_DEVICE_ID_KEPT seconds, each read opens the printer
 NO_DEVICE_ID_KEPT = 60
 _no_device_id: dict[str, float] = {}
+# Request threads keep them while a detection goes through them
+_no_device_id_lock = threading.Lock()
 
 
 def _usb_key(device_specifier: str) -> str:
@@ -537,18 +539,20 @@ def found_usb_printers(listed) -> tuple[list[tuple[str, str]], list[str]]:
         _told(_usb_key(spec), told)
     # Forgotten once a printer is gone, e.g. to be plugged in again
     found = {_usb_key(spec) for spec, _ in printers}
-    for key in [key for key in _no_device_id if key not in found]:
-        _no_device_id.pop(key, None)
+    with _no_device_id_lock:
+        for key in [key for key in _no_device_id if key not in found]:
+            del _no_device_id[key]
     return printers, shared
 
 
 def _told(key: str, told: str):
     """Keeps the device ID a printer on usb:// told, or that it told none."""
-    if told:
-        _usb_device_ids[key] = told
-        _no_device_id.pop(key, None)
-    else:
-        _no_device_id[key] = time.monotonic()
+    with _no_device_id_lock:
+        if told:
+            _usb_device_ids[key] = told
+            _no_device_id.pop(key, None)
+        else:
+            _no_device_id[key] = time.monotonic()
 
 
 def found_usb_devices(listed, vendors) -> list[tuple[int, int]]:

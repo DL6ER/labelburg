@@ -3,6 +3,7 @@ and Bluetooth without anything sent to them, told in /api/printer_status
 with a report that names the kind of printer only."""
 import os
 import sys
+import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -595,6 +596,24 @@ def test_a_printer_without_a_device_id_is_asked_again_once_it_was_removed(detect
     plain.device_id = QL700
     pyusb.append(plain)
     assert devices.usb_device_id(PLAIN) == QL700
+
+
+class Meanwhile(dict):
+    """The printers that told no device ID, of which another request keeps
+    one while the detection goes through them."""
+
+    def __iter__(self):
+        for i, key in enumerate(dict.__iter__(self)):
+            if i == 0:
+                other = threading.Thread(target=devices._told, args=('0x1234:0x0002', ''))
+                other.start()
+                other.join(0.2)
+            yield key
+
+
+def test_a_printer_kept_meanwhile_does_not_fail_the_detection(monkeypatch):
+    monkeypatch.setattr(devices, '_no_device_id', Meanwhile({'0x1234:0x0001': time.monotonic()}))
+    assert FOUND_USB_PRINTERS(backends.NO_DEVICES) == ([], [])
 
 
 def test_a_detection_reads_the_printers_linux_shares_once(detected, pyusb, monkeypatch):  # noqa: F811
