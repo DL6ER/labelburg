@@ -85,6 +85,8 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(printer, '_found', {})
     monkeypatch.setattr(printer, '_cached_hints', [])
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
+    monkeypatch.setattr(printer, '_scan_began', 0.0)
+    monkeypatch.setattr(printer, '_bluetooth_found', 0.0)
     monkeypatch.setattr(printer, '_last_states', {})
     monkeypatch.setattr(printer, '_status_queries', {})
     monkeypatch.setattr(devices, 'status_cache', {})

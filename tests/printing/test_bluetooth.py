@@ -13,7 +13,7 @@ import pytest
 from app.labeldesigner import bluetooth, printer, routes
 from app.labeldesigner.bluetooth import _adapters as adapters_on
 from app.labeldesigner.drivers import devices, niimbot
-from tests.helpers import make_client
+from tests.helpers import Arriving, make_client
 
 NIIMBOT = bytes.fromhex('e7810a7173ae499d8c15faa9aef0c3f2')[::-1]
 B1 = '00:00:5E:00:53:01'
@@ -248,17 +248,6 @@ def test_status_query_that_waited_for_a_detection_lists_a_printer_found_on_bluet
         go_on.wait(5)
         return [], []
     monkeypatch.setattr(devices, 'found_usb_printers', found)
-
-    class Arriving:
-        """printer._detecting, telling each query that comes to it."""
-        lock, came = threading.Lock(), threading.Semaphore(0)
-
-        def __enter__(self):
-            self.came.release()
-            return self.lock.__enter__()
-
-        def __exit__(self, *exc):
-            return self.lock.__exit__(*exc)
     arriving = Arriving()
     monkeypatch.setattr(printer, '_detecting', arriving)
     told = {}

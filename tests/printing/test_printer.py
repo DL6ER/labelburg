@@ -16,7 +16,7 @@ from app.labeldesigner.drivers import backends
 from app.labeldesigner.drivers.brother import network
 from app.labeldesigner.drivers.brother import raster
 from app.labeldesigner.drivers.brother import usb
-from tests.helpers import EXAMPLE_FORMDATA, make_client, outcome
+from tests.helpers import Arriving, EXAMPLE_FORMDATA, make_client, outcome
 
 DEVICE = 'file:///dev/usb/lp0'
 
@@ -254,17 +254,6 @@ def test_status_queries_that_waited_for_a_detection_take_its_printers(client, mo
         go_on.wait(5)
         return [], []
     monkeypatch.setattr(devices, 'found_usb_printers', found)
-
-    class Arriving:
-        """printer._detecting, telling each query that comes to it."""
-        lock, came = threading.Lock(), threading.Semaphore(0)
-
-        def __enter__(self):
-            self.came.release()
-            return self.lock.__enter__()
-
-        def __exit__(self, *exc):
-            return self.lock.__exit__(*exc)
     arriving = Arriving()
     monkeypatch.setattr(printer, '_detecting', arriving)
     told = []
@@ -304,17 +293,6 @@ def test_status_query_that_waited_for_a_detection_detects_again_after_a_look_mad
             go_on.wait(5)
         return [], []
     monkeypatch.setattr(devices, 'found_usb_printers', found)
-
-    class Arriving:
-        """printer._detecting, telling each query that comes to it."""
-        lock, came = threading.Lock(), threading.Semaphore(0)
-
-        def __enter__(self):
-            self.came.release()
-            return self.lock.__enter__()
-
-        def __exit__(self, *exc):
-            return self.lock.__exit__(*exc)
     arriving = Arriving()
     monkeypatch.setattr(printer, '_detecting', arriving)
     queries = [threading.Thread(target=client.application.test_client().get, args=('/labeldesigner/api/printer_status',)) for _ in range(2)]

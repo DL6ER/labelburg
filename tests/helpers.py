@@ -258,3 +258,18 @@ def connecting_meanwhile(seconds=2):
     finally:
         done.set()
         thread.join(2)
+
+
+class Arriving:
+    """A lock, e.g. printer._detecting, that tells each thread coming to it
+    by came before it takes it."""
+
+    def __init__(self):
+        self.lock, self.came = threading.Lock(), threading.Semaphore(0)
+
+    def __enter__(self):
+        self.came.release()
+        return self.lock.__enter__()
+
+    def __exit__(self, *exc):
+        return self.lock.__exit__(*exc)
