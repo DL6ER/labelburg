@@ -21,8 +21,10 @@ def isolate(patch, folder: str):
     # Nor are the device IDs of its USB printers read
     patch(devices, 'USB_DEVICE_ID', os.path.join(folder, 'no-usb-device-id-{name}'))
     patch(devices, 'USB_DESCRIPTOR', os.path.join(folder, 'no-usb-descriptor-{name}-{field}'))
-    # Nor its printers on PyUSB, nor those it shares over USB/IP
-    patch(devices, 'found_usb_printers', lambda: ([], []))
+    # Nor its printers and other devices on PyUSB, nor those it shares over USB/IP
+    patch(devices, 'usb_listing', lambda: backends.NO_DEVICES)
+    patch(devices, 'found_usb_printers', lambda listed: ([], []))
+    patch(devices, 'found_usb_devices', lambda listed, vendors: [])
     patch(backends, 'USBIP_HOST', os.path.join(folder, 'no-usbip-host'))
     patch(printer, 'NETWORK_DISCOVERY', False)
     patch(printer, 'BLUETOOTH_DISCOVERY', False)

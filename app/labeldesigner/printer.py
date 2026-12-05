@@ -19,9 +19,9 @@ from PIL import Image
 
 from config import Default
 
-from . import bluetooth, drivers, ipp, mdns, sheets
+from . import bluetooth, drivers, ipp, mdns, sheets, unknown
 from .drivers import devices, progress, reach, transports, usbip
-from .drivers.backends import NoLibusb
+from .drivers.backends import NO_DEVICES, NoLibusb
 from .drivers.base import network_status
 from .label_names import check_label_size, label_of
 
@@ -42,8 +42,6 @@ logger = logging.getLogger(__name__)
 # Where printers are looked for when PRINTER_PRINTER is '?'. The tests point
 # them elsewhere, so that they never find, let alone print on, a real printer.
 USB_PRINTER_DEVICES = [f'/dev/usb/lp{i}' for i in range(0, 11)]
-# Brother printers on USB, which the Brother driver asks for their model
-BROTHER_USB = 'usb://0x04f9:'
 ARP_TABLE = '/proc/net/arp'
 # Network printers that announce themselves (DNS-SD, as for Bonjour and
 # CUPS). Asking takes a second, the answer is kept for a minute.
@@ -68,6 +66,11 @@ BLUETOOTH_DISCOVERY = True
 BLUETOOTH_SEARCH = 5.0
 BLUETOOTH_INTERVAL = 60
 _bluetooth: dict[str, str] = {}
+# Label printers the searches found there that no driver prints on, see
+# unknown.py, by address with the number of the search that found one last.
+# Kept for UNKNOWN_KEPT searches, as one may miss a round of advertising.
+UNKNOWN_KEPT = 3
+_bluetooth_unknown: dict[str, tuple[int, dict]] = {}
 # time.monotonic() of the last search started, None before the first; the
 # search running
 _bluetooth_searched = None
@@ -379,8 +382,8 @@ def _discovered_label_printers() -> list[tuple[str, str]]:
 
 
 def _search_bluetooth(classic: bool = False):
-    global _bluetooth_searches
-    found = {}
+    global _bluetooth_searches, _bluetooth_unknown
+    found, other = {}, {}
     try:
         nearby = bluetooth.discover(BLUETOOTH_SEARCH, classic=True) if classic else bluetooth.discover(BLUETOOTH_SEARCH)
     finally:
@@ -389,10 +392,16 @@ def _search_bluetooth(classic: bool = False):
         printer = next((printer for driver in drivers.DRIVERS if (printer := driver.found_on_bluetooth(device))), None)
         if printer:
             found[printer[0]] = printer[1]
+        elif unclaimed := unknown.on_bluetooth(device):
+            other[device['address']] = unclaimed
     with _bluetooth_lock:
         _bluetooth.update(found)
         # Listed at the next status query, see get_ptr_status()
         _bluetooth_searches += 1
+        _bluetooth_unknown.update((address, (_bluetooth_searches, entry)) for address, entry in other.items())
+        # Not one a driver claimed, also before under another name
+        _bluetooth_unknown = {address: kept for address, kept in _bluetooth_unknown.items()
+                              if _bluetooth_searches - kept[0] < UNKNOWN_KEPT and f'bt://{address}' not in _bluetooth}
 
 
 def bluetooth_searching() -> bool:
@@ -436,6 +445,62 @@ _detecting = threading.Lock()
 _cached_printers = []
 # What the search for printers could not do, e.g. look on USB without libusb
 _cached_hints = []
+# Label printers on USB it found that no driver prints on, see unknown.py
+_cached_unknown = []
+
+
+def _usblp_printers() -> tuple[dict[str, tuple | None], list[dict], list[str]]:
+    """usblp's devices to ask, the label printers no driver prints on and hints
+    for the rest. Brother's status request goes only to Brother printers of
+    its raster commands: another printer may print it, a receipt printer cuts."""
+    asked, other, hints = {}, [], []
+    for dev in USB_PRINTER_DEVICES:
+        if os.path.exists(dev):
+            _sort_usb(f'file://{dev}', devices.usb_device_id(dev), asked, other, hints)
+    return asked, other, hints
+
+
+def _sort_usb(spec: str, device_id: str, asked: dict, other: list, hints: list):
+    """Sorts a printer on usblp or PyUSB into those to ask, with their driver
+    and model where a driver knows them, the label printers no driver prints
+    on and the hints for the rest."""
+    fields = devices.device_id_fields(device_id)
+    ids = devices.usb_ids(spec)
+    # Before a driver is looked for: an office printer gets no request of one
+    if unknown.office(fields):
+        logger.debug('Not asking %s, an office printer', spec)
+        return
+    # As any other printer the search finds: the model it names is no configured one
+    driver, found = drivers.resolve(spec, 'Unknown')
+    # On PyUSB only where its driver reaches it, a VC-500W only through usblp
+    if spec.startswith('usb://') and not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
+        return
+    if found in drivers.MODELS:
+        asked[spec] = driver, found
+    elif unknown.asks_brother(device_id, ids):
+        asked[spec] = None
+    elif unknown.label_printer(fields, ids):
+        other.append(unknown.on_usb(device_id, ids))
+    else:
+        logger.debug('Not asking %s, a printer no driver here prints on', spec)
+        hints.append(unknown.left_out(unknown.on_usb(device_id, ids)))
+
+
+def _other_usb_devices(listed) -> list[dict]:
+    """Devices of makers of label printers without a printer interface that
+    no driver reaches, e.g. as a serial port."""
+    return [unknown.on_usb('', ids) for ids in devices.found_usb_devices(listed, unknown.LABEL_MAKERS) if unknown.label_maker(ids)]
+
+
+def unknown_printers(config: Config) -> list[dict]:
+    """The label printers the search found last that no driver prints on,
+    see unknown.py: on USB, then on Bluetooth, each kind once. None where
+    printers are configured, which are not searched for."""
+    if config.get('PRINTERS') or config['PRINTER_PRINTER'] != '?':
+        return []
+    with _bluetooth_lock:
+        found = _cached_unknown + [found for _, found in _bluetooth_unknown.values()]
+    return [each for i, each in enumerate(found) if each not in found[:i]]
 
 
 # The configured printers are asked at the same time, the answer waits at most
@@ -589,7 +654,7 @@ def get_ptr_status(config: Config, added=()):
     """The status of the printers: the configured or detected ones, then the
     ones added in the Settings, added as (model, device, name)."""
     # Simple in-memory cache for detected printers
-    global _last_scan_ts, _scan_began, _searches_listed, _cached_printers, _cached_hints
+    global _last_scan_ts, _scan_began, _searches_listed, _cached_printers, _cached_hints, _cached_unknown
 
     device_specifier = config['PRINTER_PRINTER']
     default_model = drivers.canonical(config['PRINTER_MODEL'])
@@ -635,34 +700,30 @@ def get_ptr_status(config: Config, added=()):
                     logger.debug('Auto-detecting printers: scanning local USB and network')
                     found_list = []
                     # usblp's devices on Linux, then the printers PyUSB finds
-                    # that usblp does not hold, e.g. all on macOS,
-                    # those of a maker without a driver here left out
-                    specs = [f"file://{dev}" for dev in USB_PRINTER_DEVICES if os.path.exists(dev)]
-                    hints = []
+                    # that usblp does not hold, e.g. all on macOS, those of a
+                    # maker without a driver here told as unknown, see unknown.py
+                    specs, other, hints = _usblp_printers()
                     try:
-                        found_usb, shared = devices.found_usb_printers()
+                        # Once for the printers and the other devices
+                        listed = devices.usb_listing()
                     except NoLibusb as e:
                         # Told once below the printers, which are still listed
                         logger.debug('No printers through PyUSB', exc_info=True)
-                        found_usb, shared = [], []
+                        listed = NO_DEVICES
                         hints.append(devices.unanswered_reason(e))
+                    found_usb, shared = devices.found_usb_printers(listed)
                     hints += [devices.shared_over_usbip(bus_id) for bus_id in shared]
-                    for spec in found_usb:
-                        fields = devices.device_id_fields(devices.usb_device_id(spec))
-                        driver, model = drivers.resolve(spec, fields.get('MDL', 'Unknown'))
-                        # Only where its driver reaches it, a VC-500W only through usblp
-                        if not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
-                            continue
-                        # A Brother printer telling no device ID or Brother's raster commands tells its model in the status
-                        raster = spec.startswith(BROTHER_USB) and (not fields or 'PT-CBP' in fields.get('CMD', '').split(','))
-                        if model in drivers.MODELS or raster:
-                            specs.append(spec)
-                    for spec in specs:
+                    for spec, device_id in found_usb:
+                        _sort_usb(spec, device_id, specs, other, hints)
+                    other += _other_usb_devices(listed)
+                    # The same kind of printer twice is told once
+                    hints = list(dict.fromkeys(hints))
+                    for spec, resolved in specs.items():
                         try:
                             # The configured model need not be the model of this
                             # printer. If it is busy before it ever answered, its
                             # model is unknown.
-                            driver, model = drivers.resolve(spec, 'Unknown')
+                            driver, model = resolved or drivers.resolve(spec, 'Unknown')
                             printer_state = driver.status(spec, model)
                             printer_state.setdefault('path', spec)
                             found_list.append(printer_state)
@@ -713,6 +774,7 @@ def get_ptr_status(config: Config, added=()):
 
                     _cached_printers = found_list
                     _cached_hints = hints
+                    _cached_unknown = other
                     _scan_began, _searches_listed = began, searches
                     # A printer busy with a job is scanned again with the next
                     # query instead of being shown as printing for 10 s

@@ -555,6 +555,25 @@ def test_a_removed_job_and_one_failed_for_want_of_a_worker_end_with_their_hook(m
     assert ended == ['removed', 'failed']
 
 
+@pytest.mark.parametrize('result, told', [('', ('printing', '')), ('The cover is open', ('failed', 'The cover is open'))])
+def test_a_job_that_printed_is_told_printed_once_its_end_is_kept(result, told):
+    # One that failed is told at once
+    keeping, kept = threading.Event(), threading.Event()
+
+    def slow_end(job):
+        keeping.set()
+        kept.wait(WAIT)
+    job = add(USB, recorder([], 1, result), on_end=slow_end)
+    assert keeping.wait(WAIT)
+    try:
+        assert (job.told()['state'], job.told()['message']) == told
+        assert print_queue.line(USB)['printing'] is None
+    finally:
+        kept.set()
+    assert job.done.wait(WAIT)
+    assert job.told()['state'] == ('printed' if not result else 'failed')
+
+
 def test_a_failing_hook_neither_stops_the_line_nor_the_job(caplog):
     def raises(job):
         raise OSError('disk full')

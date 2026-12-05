@@ -14,6 +14,7 @@ import select
 import struct
 import sys
 import time
+from typing import NamedTuple
 
 from . import usbip
 
@@ -247,6 +248,44 @@ def _usb_printers(usb, vendor: int | None = None, interface_class: int = 7):
         raise NoLibusb(str(e)) from e
 
 
+class Listing(NamedTuple):
+    """The USB devices PyUSB finds, each with whether it has a printer and a
+    serial interface, and the bus IDs Linux shares over USB/IP."""
+    devices: list
+    shared: frozenset
+
+
+NO_DEVICES = Listing([], frozenset())
+
+
+def listing() -> Listing:
+    """The USB devices for the searches of one detection, listed once."""
+    try:
+        import usb.core
+        import usb.util
+    except ImportError:
+        logger.debug('No PyUSB', exc_info=True)
+        return NO_DEVICES
+    try:
+        found = list(usb.core.find(find_all=True, backend=_libusb()))
+    except NoLibusb:
+        # The printer list tells it
+        raise
+    except usb.core.NoBackendError as e:
+        raise NoLibusb(str(e)) from e
+    except Exception:
+        logger.debug('No USB devices through PyUSB', exc_info=True)
+        return NO_DEVICES
+    devices = []
+    for device in found:
+        try:
+            devices.append((device, _has_interface(usb, device, 7), _has_interface(usb, device, 0x0A)))
+        except Exception:
+            # Only this one is left out, e.g. its descriptors not readable
+            logger.debug('USB device %04x:%04x not read', device.idVendor, device.idProduct, exc_info=True)
+    return Listing(devices, frozenset(_shared_bus_ids()))
+
+
 def _ids(device_specifier: str) -> tuple[int, int]:
     """Vendor and product ID of usb://<vendor>:<product>[/<serial>]."""
     vendor, _, product = device_specifier.removeprefix('usb://').partition('/')[0].partition(':')
@@ -264,23 +303,29 @@ def _find(usb, device_specifier: str, interface_class: int = 7):
     raise FileNotFoundError(errno.ENODEV, 'Device not found', device_specifier)
 
 
-def _device_id(usb, device) -> str:
+def _device_id(usb, device) -> str | None:
     """The IEEE 1284 device ID of a printer, e.g. MFG:EPSON;CMD:ESC/POS;
     MDL:TM-T20II;..., asked with GET_DEVICE_ID of the printer class, for
-    which PyUSB claims the interface. Empty when it does not tell."""
+    which PyUSB claims the interface. Empty when it tells none, None when it
+    could not be asked, e.g. busy."""
     try:
         interface = usb.util.find_descriptor(device.get_active_configuration(), bInterfaceClass=7)
         answer = bytes(device.ctrl_transfer(0xA1, 0, 0, interface.bInterfaceNumber << 8 | interface.bAlternateSetting, 1024, 1000))
-    except (AttributeError, NotImplementedError, ValueError, usb.core.USBError):
+    except usb.core.USBError as e:
+        # Only a stall answers: it does not take the request. Any other error may pass.
+        return '' if e.errno == errno.EPIPE else None
+    except (AttributeError, NotImplementedError, ValueError):
+        # E.g. no printer interface to ask
         return ''
     # Its length first, big-endian, the two bytes included
     return answer[2:int.from_bytes(answer[:2], 'big')].decode('ascii', 'replace')
 
 
-def device_id(device_specifier: str) -> str:
-    """The IEEE 1284 device ID of the printer usb://..., empty when it is not
-    there or does not tell. Asking claims its interface, so a printer that
-    usblp holds on Linux tells it only as /dev/usb/lp<N>."""
+def device_id(device_specifier: str) -> str | None:
+    """The IEEE 1284 device ID of the printer usb://..., empty when it tells
+    none or is not there, None when it could not be asked, see _device_id().
+    Asking claims its interface, so a printer that usblp holds tells it only
+    as /dev/usb/lp<N>."""
     try:
         import usb.core
         import usb.util
@@ -307,52 +352,66 @@ def _bus_id(device) -> str:
         return ''
 
 
-def found_printers() -> tuple[list[tuple[str, str]], list[str]]:
+def found_printers(listed: Listing) -> tuple[list[tuple[str, str | None]], list[str]]:
     """usb://<vendor>:<product>[/<serial>] and the IEEE 1284 device ID of the
     printers PyUSB finds that no driver of the kernel holds: on Linux usblp
     holds them as /dev/usb/lp<N>, on macOS none does. Serial ports a driver
     prints on are taken from the kernel's driver, see Driver.usb_serial_ids.
     Then the bus IDs of those Linux shares over USB/IP, which are left to
     the computers using them that way."""
-    try:
-        import usb.core
-        import usb.util
-        printers = list(_usb_printers(usb))
-        ports = [device for device in _usb_printers(usb, interface_class=0x0A)
-                 if _serial_listed((device.idVendor, device.idProduct), _has_interface(usb, device, 7))]
-    except NoLibusb:
-        # The printer list tells it
-        raise
-    except Exception:
-        logger.debug('No printers through PyUSB', exc_info=True)
+    if not listed.devices:
         return [], []
+    import usb.core
+    import usb.util
+    printers = [device for device, printer, _ in listed.devices if printer]
+    ports = [device for device, printer, serial in listed.devices
+             if serial and _serial_listed((device.idVendor, device.idProduct), printer)]
     found, shared = [], []
-    usbip_host = _shared_bus_ids()
     port_ids = {(device.idVendor, device.idProduct) for device in ports}
-    listed = [(printer, False) for printer in printers if (printer.idVendor, printer.idProduct) not in port_ids]
-    for printer, is_port in listed + [(device, True) for device in ports]:
+    candidates = [(printer, False) for printer in printers if (printer.idVendor, printer.idProduct) not in port_ids]
+    for printer, is_port in candidates + [(device, True) for device in ports]:
         # usbip-host holds the device, not its interfaces
-        if usbip_host and (bus_id := _bus_id(printer)) in usbip_host:
+        if listed.shared and (bus_id := _bus_id(printer)) in listed.shared:
             shared.append(bus_id)
             continue
         try:
-            if not is_port and printer.is_kernel_driver_active(0):
-                continue
-        except NotImplementedError:
-            pass
-        except usb.core.USBError:
-            # PyUSB may not open it, e.g. without permission, so it cannot print on it either
-            continue
-        try:
-            serial = _serial_number(usb, printer)
-        except NotImplementedError:
-            # On Windows a printer without the WinUSB driver
-            continue
-        spec = f'usb://0x{printer.idVendor:04x}:0x{printer.idProduct:04x}'
-        if serial and re.fullmatch(r'[A-Za-z0-9_-]+', serial):
-            spec += f'/{serial}'
-        found.append((spec, '' if is_port else _device_id(usb, printer)))
+            if told := _found_printer(usb, printer, is_port):
+                found.append(told)
+        finally:
+            # Not kept open while the printers are asked
+            usb.util.dispose_resources(printer)
     return found, shared
+
+
+def _found_printer(usb, printer, is_port: bool) -> tuple[str, str | None] | None:
+    """usb://... and the device ID of a printer of the listing, None for one
+    PyUSB cannot print on."""
+    try:
+        if not is_port and printer.is_kernel_driver_active(0):
+            return None
+    except NotImplementedError:
+        pass
+    except usb.core.USBError:
+        # PyUSB may not open it, e.g. without permission, so it cannot print on it either
+        return None
+    try:
+        serial = _serial_number(usb, printer)
+    except NotImplementedError:
+        # On Windows a printer without the WinUSB driver
+        return None
+    spec = f'usb://0x{printer.idVendor:04x}:0x{printer.idProduct:04x}'
+    if serial and re.fullmatch(r'[A-Za-z0-9_-]+', serial):
+        spec += f'/{serial}'
+    return spec, '' if is_port else _device_id(usb, printer)
+
+
+def found_devices(listed: Listing, vendors) -> list[tuple[int, int]]:
+    """Vendor and product ID of the devices of the makers without a printer
+    interface, e.g. a printer that is a serial port no driver reaches, read
+    from what the system keeps: nothing is sent to them."""
+    return [(device.idVendor, device.idProduct) for device, printer, _ in listed.devices
+            if device.idVendor in vendors and not printer and not _serial_listed((device.idVendor, device.idProduct), False)
+            and not (listed.shared and _bus_id(device) in listed.shared)]
 
 
 def _libusb():

@@ -695,7 +695,7 @@ def test_a_found_printer_prints_as_the_status_names_it(tmp_path, monkeypatch, se
     from app.labeldesigner import printer
     found = 'usb://0x0483:0x5720'
     monkeypatch.setattr(devices, 'usb_device_id', lambda device, connect=True: ROLLO if device == found else '')
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([found], []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([(found, ROLLO)], []))
     monkeypatch.setattr(protocol, 'ask', lambda device, name=False: (0, None))
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(printer, '_cached_printers', [])
