@@ -1039,6 +1039,10 @@ def _queued(printer: PrinterQueue, *, run, title: str, source: str, labels: int,
         raise
     result = {'success': True, 'queued': True, 'job': job.id, 'state': job.state, 'start': print_queue.START, 'labels': labels, 'title': title,
               **(extra or {})}
+    # Where its sheet goes on after it, as the status tells it: the label
+    # designer asks where its next print starts without waiting for one
+    if getattr(run, 'sheet', None):
+        result['continue_at'] = {run.sheet['label_size']: _goes_on_after(printer.device_specifier, run.sheet, printer.goes_on)}
     if image is not None:
         result['image'] = image
     return jsonify(result)
@@ -1769,9 +1773,16 @@ def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None)
 
 def _settings_read() -> tuple[dict, int]:
     """The printer settings, see _kept_settings(), and how often where a sheet
-    goes on was saved before they were read."""
+    goes on was saved before they were read. A request reads them once while
+    none is saved."""
     saves = _saves
-    return _kept_settings(), saves
+    held = request.environ.get('labeldesigner.settings_read') if has_request_context() else None
+    if held is not None and held[1] == saves:
+        return held
+    read = _kept_settings(), saves
+    if has_request_context():
+        request.environ['labeldesigner.settings_read'] = read
+    return read
 
 
 def _under_going_on(device: str, then, read: tuple[dict, int] | None = None):
@@ -1803,6 +1814,16 @@ def _going_on(device: str, read: tuple[dict, int] | None = None) -> dict:
         start = sheet['start'] or at.get(sheet['label_size'], 1)
         at[sheet['label_size']] = (start - 1 + sheet['labels']) % sheets.per_sheet(label_of(sheet['label_size'])) + 1
     return {size: label for size, label in at.items() if label > 1}
+
+
+def _goes_on_after(device: str, sheet: dict, goes_on: bool) -> int:
+    """Where the next print on the sheet of a job just queued goes on, as
+    _going_on() tells it: after the labels from the start asked for while it
+    waits or prints, else as _going_on() works it out, with the settings this
+    request read where it went on."""
+    if goes_on or sheet.get('ended'):
+        return _going_on(device, _settings_read()).get(sheet['label_size'], 1)
+    return (sheet['start'] - 1 + sheet['labels']) % sheets.per_sheet(label_of(sheet['label_size'])) + 1
 
 
 def _note_continue(device: str, label_size: str, at: int, then=None):

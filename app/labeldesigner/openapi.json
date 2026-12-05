@@ -4077,6 +4077,13 @@
           "image": {
             "type": "string",
             "description": "The image of the first label as base64 PNG, with `return_format=png`."
+          },
+          "continue_at": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Of a job on a sheet of several labels, e.g. `{\"sheet-l7160\": 7}`: the label of its sheet the next print on it goes on at, after this job and those before it, as `continue_at` of the printer settings in the printer status tells it; 1 where it takes a new sheet."
           }
         }
       },

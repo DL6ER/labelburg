@@ -859,6 +859,67 @@ def test_a_job_that_fails_leaves_the_sheet_where_it_was(tmp_path, monkeypatch, q
     assert going_on(client) == {'sheet-l7160': 3}
 
 
+def test_the_answer_of_a_job_tells_where_its_sheet_goes_on(tmp_path, monkeypatch, queued):
+    # As the status tells it, after the jobs before it
+    shots, gate = [], threading.Event()
+    client = demo_office(tmp_path, monkeypatch, shots, gate)
+    sheet = {'printer': 'simulation', 'model': OFFICE, 'label_size': 'sheet-l7160', 'text': BLACK}
+    first = client.post(f'{API}/print', data={**sheet, 'print_count': 3, 'sheet_start': 1}).get_json()
+    assert first['continue_at'] == going_on(client) == {'sheet-l7160': 4}
+    second = client.post(f'{API}/print', data={**sheet, 'print_count': 2, 'sheet_start': 'next'}).get_json()
+    assert second['continue_at'] == going_on(client) == {'sheet-l7160': 6}
+    gate.set()
+    assert (ended(client, first['job']), ended(client, second['job'])) == ('printed', 'printed')
+    # Used up, the next print takes a new sheet
+    last = client.post(f'{API}/print', data={**sheet, 'print_count': 16, 'sheet_start': 'next'}).get_json()
+    assert (last['continue_at'], going_on(client)) == ({'sheet-l7160': 1}, None)
+    assert ended(client, last['job']) == 'printed'
+
+
+def test_the_answer_of_a_job_that_failed_tells_where_the_sheet_still_goes_on(tmp_path, monkeypatch):
+    # Ended before it is answered, as the status tells it
+    client = demo_office(tmp_path, monkeypatch, [])
+    assert outcome(client, client.post(f'{API}/print', data={'printer': 'simulation', 'model': OFFICE, 'label_size': 'sheet-l7160', 'text': BLACK,
+                                                             'print_count': 2})) == ('printed', '')
+    monkeypatch.setattr(printer.PrinterQueue, 'process_queue', lambda self: 'The printer is offline')
+    for start in (1, 'next'):
+        response = client.post(f'{API}/print', data={'printer': 'simulation', 'model': OFFICE, 'label_size': 'sheet-l7160', 'text': BLACK,
+                                                     'print_count': 4, 'sheet_start': start})
+        assert outcome(client, response)[0] == 'failed'
+        assert response.get_json()['continue_at'] == going_on(client) == {'sheet-l7160': 3}
+
+
+def test_the_answer_of_a_job_reads_the_settings_no_more_often(tmp_path, monkeypatch, queued):
+    # Where its sheet goes on is known as it is queued, or read once by a job that goes on
+    gate = threading.Event()
+    client = demo_office(tmp_path, monkeypatch, [], gate)
+    inside, reads = threading.local(), []
+    read, kept = routes._settings_read, routes._kept_settings
+
+    def reading(*a):
+        inside.on = True
+        try:
+            return read(*a)
+        finally:
+            inside.on = False
+    monkeypatch.setattr(routes, '_settings_read', reading)
+    monkeypatch.setattr(routes, '_kept_settings', lambda *a, **k: reads.append(getattr(inside, 'on', False) and not printing()) or kept(*a, **k))
+    sheet = {'printer': 'simulation', 'model': OFFICE, 'label_size': 'sheet-l7160', 'text': BLACK}
+    for start, read_by_the_request in ((1, 0), ('next', 1)):
+        reads.clear()
+        gate.clear()
+        job = client.post(f'{API}/print', data={**sheet, 'sheet_start': start}).get_json()['job']
+        assert sum(reads) == read_by_the_request
+        gate.set()
+        assert ended(client, job) == 'printed'
+
+
+def test_the_answer_of_a_job_on_a_label_printer_tells_no_sheet(tmp_path):
+    client = make_client(tmp_path, empty_repo=True)
+    answer = client.post(f'{API}/print', data={'printer': 'simulation', 'label_size': '62', 'text': BLACK}).get_json()
+    assert answer['success'] and 'continue_at' not in answer
+
+
 def one_page_pdf() -> bytes:
     out = io.BytesIO()
     Image.new('L', (300, 120), 0).save(out, 'PDF', resolution=300)

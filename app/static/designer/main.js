@@ -13,6 +13,7 @@ import { renderEditor, openEditor, stepHistory, printNow, saveNow, printerChange
 import { closePop } from './field.js';
 import { mountGallery, openTemplates, openFill, savedSub } from './gallery.js';
 import { renderSettings, redrawSettings, redrawLabelSettings } from './settings.js';
+import { sheetHooks } from './sheet.js';
 import { mountPhone, phone } from './phone.js';
 import { renderScan } from './scan.js';
 import { mountQueue, followQueue } from './queue.js';
@@ -20,6 +21,7 @@ import { mountQueue, followQueue } from './queue.js';
 // Views other parts of the page register, e.g. the settings
 export const views = {};
 views.settings = el => renderSettings(el, { chip: renderChip, refresh, theme: setTheme });
+sheetHooks.refresh = () => refresh();
 views.scan = (el, name) => renderScan(el, name);
 
 // --- Routing ---------------------------------------------------------------------

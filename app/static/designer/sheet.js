@@ -1,11 +1,12 @@
 // Sheets of labels on office printers: the line under the label, the "Label
 // sheet" dialog and where a partly used sheet goes on, as the server tells it
 
-import { $, $$, esc, icon, S, SIZES, kept, isDemo, isPaper, perSheet, takesSheets, keptStart, sheetStartOf, printHooks, refreshPrinters } from './core.js';
+import { $, $$, esc, icon, S, SIZES, kept, isDemo, isPaper, perSheet, takesSheets, keptStart, sheetStartOf, printHooks, changedHere } from './core.js';
 
 // Set by settings.js: keeps printer settings on the server, see
-// saveSettings(); by the editor: shows where the sheet goes on now
-export const sheetHooks = { save: null, changed: null };
+// saveSettings(); by the editor: shows where the sheet goes on now; by
+// main.js: reads the status of the printers in turn with the other reads
+export const sheetHooks = { save: null, changed: null, refresh: null };
 
 const plainPaper = p => kept(p).cut_lines === '1';
 export const chosenSheet = p => !!p && !!p.tape && (!!p.tape.manual || isDemo(p));
@@ -38,7 +39,10 @@ export function paperLine(state, id, p = S.printer) {
         + `<span>${esc(what)}</span><button type="button" class="pill" data-sheet>Change</button>`;
 }
 
-// A layer of its own, above the Templates
+// A layer of its own, above the Templates; the page behind takes no focus
+// or click. Questions waiting for it are woken as a dialog closes.
+let closing = null, behind = [], waiting = [];
+const shown = () => !!$('#sheetLayer') && !$('#sheetLayer').hidden;
 function layer() {
     let box = $('#sheetLayer');
     if (!box) {
@@ -48,17 +52,23 @@ function layer() {
         document.body.appendChild(box);
     }
     box.hidden = false;
+    behind = [...document.body.children].filter(el => el !== box && !el.inert);
+    behind.forEach(el => { el.inert = true; });
     return box;
 }
-let closing = null;
 function close() {
     const box = $('#sheetLayer');
     if (!box || box.hidden) return;
     box.hidden = true;
     box.innerHTML = '';
+    behind.forEach(el => { el.inert = false; });
+    behind = [];
     const done = closing;
     closing = null;
     if (done) done();
+    const woken = waiting;
+    waiting = [];
+    woken.forEach(wake => wake());
 }
 document.addEventListener('keydown', e => {
     const box = $('#sheetLayer');
@@ -76,6 +86,9 @@ export function sheetShown() { if (redraw) redraw(); }
 // plain paper, and where this print starts. state() is the last preview's,
 // fill(n) sets the copies, changed() follows a change.
 export function openSheet(p, { state = () => null, fill = null, changed = () => { } } = {}) {
+    // Opened from behind the layer, which takes no click or focus, it never
+    // takes the place of a question; one of its own is replaced
+    if (shown()) close();
     const box = layer();
     const draw = () => {
         const t = p.tape || {}, id = chosenSheet(p) ? t.id : '', per = id ? perSheet(id) : 1, st = state();
@@ -132,8 +145,10 @@ export function openSheet(p, { state = () => null, fill = null, changed = () => 
 // Asked before a print on a sheet partly used: where it goes on, the label
 // after the last print preselected. Resolves the label, next for that one,
 // which the server works out once the jobs before it printed, null when
-// closed.
-function askStart(id, at) {
+// closed. Asked once the dialog shown is closed, e.g. the question of a
+// print on another printer.
+async function askStart(id, at) {
+    while (shown()) await new Promise(resolve => waiting.push(resolve));
     return new Promise(resolve => {
         const box = layer();
         let n = at, answered = false;
@@ -156,25 +171,30 @@ function askStart(id, at) {
 }
 
 // Before each print on a sheet of labels: the label chosen for it, else
-// asked where a sheet is partly used, else the first. Where it goes on
-// counts the jobs taken before, as the status tells once read again.
-let reading = null;
-printHooks.start = (p, id) => {
+// asked where a sheet is partly used, else the first. Prints on a printer
+// take their turn at once and ask once the one before was answered; where
+// that answer did not come, on a new sheet.
+printHooks.start = (p, id, take) => {
     if (!isPaper(id) || !takesSheets(p)) return undefined;
+    const before = take();
     const chosen = S.sheetStart;
     if (chosen && chosen.path === p.path && chosen.id === id) {
         S.sheetStart = null;
         return chosen.at;
     }
-    const ask = () => {
-        const now = [S.printer, ...S.printers].find(o => o && o.path === p.path) || p, at = keptStart(now, id);
+    return before.then(answered => {
+        const now = [S.printer, ...S.printers].find(o => o && o.path === p.path) || p, at = answered ? keptStart(now, id) : 1;
         return at > 1 ? askStart(id, at) : 1;
-    };
-    return reading ? reading.then(ask) : ask();
-};
-printHooks.taken = () => {
-    const read = reading = refreshPrinters().finally(() => {
-        if (reading === read) reading = null;
-        if (sheetHooks.changed) sheetHooks.changed();
     });
 };
+// Where the sheet of a job goes on once the server took it, as its answer
+// tells after the jobs before it
+printHooks.taken = (p, answer) => {
+    if (!answer.continue_at) return;
+    [S.printer, ...S.printers].forEach(o => { if (o && o.path === p.path) o.settings = { ...o.settings, continue_at: { ...kept(o).continue_at, ...answer.continue_at } }; });
+    changedHere(p.path, ['settings']);
+    if (sheetHooks.changed) sheetHooks.changed();
+};
+// Once a job on a sheet ended, where the sheets go on as the status tells,
+// e.g. less far than its answer told where it failed
+printHooks.ended = () => sheetHooks.refresh().then(() => { if (sheetHooks.changed) sheetHooks.changed(); });
