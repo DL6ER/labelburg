@@ -589,12 +589,14 @@ export function sheetNote(sheet, max = 100) {
 const shownColors = (p = S.printer) => p && p.colors && p.colors.tape && p.colors.ink ? `${p.colors.tape.hex},${p.colors.ink.hex}` : '';
 
 // total: the number of labels of a job printed before, for {{total}} only;
-// onTapeColors: shown on the tape in the printer, in its colors where it tells them
-export async function preview(design, values, copies = 1, perCopy = 0, total = 0, onTapeColors = false) {
+// onTapeColors: shown on the tape in the printer, in its colors where it tells them;
+// list: one label for each line, the server shows the first one and counts them all,
+// and tells the blanks every line fills (listFilled)
+export async function preview(design, values, copies = 1, perCopy = 0, total = 0, onTapeColors = false, list = '') {
     const asked = Object.assign({}, onTape(design), { high_res: highRes() ? '1' : '0' });
     // On a roll with several labels to a page the server tells how the copies fill the last one,
     // on a sheet of labels also from which label on
-    const sheet = isSheet(asked.label_size) || isPaper(asked.label_size), counted = sheet || withTotal(asked);
+    const sheet = isSheet(asked.label_size) || isPaper(asked.label_size), counted = sheet || withTotal(asked) || !!list;
     if (isPaper(asked.label_size) && takesSheets()) asked.sheet_start = String(sheetStartOf(S.printer, asked.label_size));
     const blanks = blankRequest(asked, values || {});
     for (const [name, f] of Object.entries(blanks.fields)) {
@@ -606,7 +608,7 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
     // Several printers can share a path, e.g. simulators of other models
     const colors = onTapeColors ? shownColors() : '';
     const key = JSON.stringify([shown, blanks, S.printer && S.printer.path, S.printer && S.printer.model, dated ? Math.floor(Date.now() / 60000) : 0, S.settings.date_format, S.settings.date_language,
-        counted ? [copies, perCopy, total] : 0, colors]);
+        counted ? [copies, perCopy, total] : 0, colors, list]);
     if (previewCache.has(key)) {
         const p = previewCache.get(key);
         previewCache.delete(key);
@@ -621,14 +623,16 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
             if (counted && perCopy > 0) fd.append('labels_per_copy', String(perCopy));
             if (counted && total > 0) fd.append('total', String(total));
             if (colors) fd.append('tape_colors', '1');
+            if (list) fd.append('list', list);
             r = await post('/preview', fd, AbortSignal.timeout ? AbortSignal.timeout(60000) : undefined);
         } catch (e) {
             throw new Error(['TimeoutError', 'AbortError'].includes(e.name) ? 'The preview took too long' : 'The preview could not be made');
         }
         if (!r.ok) {
-            let msg = 'The preview could not be made';
-            try { msg = (await r.json()).message || msg; } catch (e) { }
-            throw Object.assign(new Error(msg), { refused: true });
+            let msg = 'The preview could not be made', of = '';
+            try { const told = await r.json(); msg = told.message || msg; of = told.of || ''; } catch (e) { }
+            // ofList: the list is refused, not the label
+            throw Object.assign(new Error(msg), { refused: true, ofList: of === 'list' });
         }
         const blob = await r.blob();
         return {
@@ -637,7 +641,7 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
             order: r.headers.get('X-Label-Parts-Order') || '', direction: r.headers.get('X-Label-Parts-Direction') || '', faint: r.headers.get('X-Image-Faint') === '1',
             pages: +(r.headers.get('X-PDF-Selected-Pages') || 1), pageCount: +(r.headers.get('X-PDF-Pages') || 0), parts: partsOf(r.headers.get('X-Label-Parts')),
             printedAs: colorsOf(r.headers.get('X-Label-Colors')), labelSize: asked.label_size, sheet: sheetOf(r.headers.get('X-Label-Sheet')),
-            tapeColors: (r.headers.get('X-Label-Tape-Colors') || '').split(',').filter(Boolean),
+            tapeColors: (r.headers.get('X-Label-Tape-Colors') || '').split(',').filter(Boolean), listFilled: namesOf(r.headers.get('X-List-Filled')),
             along: runsAlong(asked)
         };
     })();
@@ -651,6 +655,13 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
     return p;
 }
 
+// Names the server tells as a JSON list, e.g. of blanks
+function namesOf(header) {
+    try {
+        const told = JSON.parse(header || '[]');
+        return Array.isArray(told) ? told.map(String) : [];
+    } catch (e) { return []; }
+}
 // The colors the tape prints otherwise, as the server tells them
 function colorsOf(header) {
     try {
@@ -1183,8 +1194,9 @@ function hooked(hook, ...args) {
         told(e);
     }
 }
-// job: { title, design, values, copies, source, name }, name to name it
-// where the label has no text of its own. Kept in the history of
+// job: { title, design, values, copies, source, name, list }, name to name
+// it where the label has no text of its own, list to print a label for each
+// line. Kept in the history of
 // this browser for its search and the values of blanks. Printed on printer,
 // the one chosen unless another is given. onAccepted(entry) once the server
 // took it, onDone(entry) with its outcome.
@@ -1207,7 +1219,7 @@ export async function printJob(job, onDone, printer = S.printer, onAccepted = nu
         // On a sheet of labels (sheet), which a print tried again goes on on
         const entry = Object.assign(newEntry(printer, job.copies || 1), {
             title: job.title, design: clone(job.design), values: Object.assign({}, job.values || {}), source: job.source || null
-        }, start ? { sheet: true } : {});
+        }, start ? { sheet: true } : {}, job.list ? { list: job.list } : {});
         S.history.unshift(entry);
         saveHistory();
         return await sendJob(entry, printer, () => {
@@ -1220,12 +1232,16 @@ export async function printJob(job, onDone, printer = S.printer, onAccepted = nu
             if (name) form.set('title', name);
             form.set('source', 'designer');
             if (start) form.set('sheet_start', String(start));
+            if (job.list) form.set('list', job.list);
             return ['/print', form];
         }, onDone, onAccepted, turn);
     } finally {
         turn.end();
     }
 }
+// The labels of a print as its messages tell them: as the server counted them, e.g. of a list or
+// of several files, else the copies
+export const labelCount = entry => entry.labels || entry.copies;
 const newEntry = (printer, copies) => ({
     id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), time: Date.now(), copies,
     printer: printer ? printer.model : '', printerName: (printer && printer.name) || '', path: (printer && printer.path) || '', state: 'printing', message: ''
@@ -1235,7 +1251,9 @@ const newEntry = (printer, copies) => ({
 async function sendJob(entry, printer, request, onDone, onAccepted = null, turn = null) {
     const behind = lineBusy(printer), path = entry.path;
     const answered = () => { if (turn) turn.end(); };
-    const printing = toast(`Printing ${entry.copies} ${entry.copies === 1 ? 'label' : 'labels'}...`, null, 120000);
+    // Told again as the server counts the labels; a list only then
+    const printingText = n => `Printing ${n} ${n === 1 ? 'label' : 'labels'}...`;
+    let told = entry.list ? 0 : labelCount(entry), printing = told ? toast(printingText(told), null, 120000) : 0;
     const shown = () => !!S.printer && S.printer.path === path;
     QUEUE.follow();
     try {
@@ -1252,6 +1270,10 @@ async function sendJob(entry, printer, request, onDone, onAccepted = null, turn 
         // Named by the server as the list of the labels printed names it
         if (r.ok && data.title) entry.told = data.title;
         const ok = r.ok && data.success !== false;
+        if (ok && labelCount(entry) !== told && (!told || printing === toastId)) {
+            told = labelCount(entry);
+            printing = toast(printingText(told), null, 120000);
+        }
         if (ok && entry.sheet && printHooks.taken) hooked(printHooks.taken, printer, data);
         answered();
         if (!ok) {
@@ -1393,12 +1415,14 @@ export function printAgain(h, onDone = announcePrint) {
     if (h.noImage) { toast(NO_IMAGE); return null; }
     // Tried again, a print on a sheet goes on after the labels used meanwhile
     const again = h.sheet && h.state !== 'printed' ? { sheetStart: 'next' } : {};
-    return printJob({ title: h.title, design: h.design, values: h.values, copies: h.copies, source: h.source, ...again }, onDone);
+    const list = h.list ? { list: h.list } : {};
+    return printJob({ title: h.title, design: h.design, values: h.values, copies: h.copies, source: h.source, ...list, ...again }, onDone);
 }
 export function announcePrint(entry, again = () => printAgain(entry)) {
     if (untold(entry)) return;
     hideToast();
-    if (entry.state === 'printed') toast(`Printed ${entry.copies === 1 ? '1 label' : `${entry.copies} labels`}: ${entryName(entry)}`, { label: 'Print again', run: again });
+    const n = labelCount(entry);
+    if (entry.state === 'printed') toast(`Printed ${n === 1 ? '1 label' : `${n} labels`}: ${entryName(entry)}`, { label: 'Print again', run: again });
     else if (entry.state === 'unknown') toast(`Maybe not printed: ${entry.message}`, { label: 'Print again', run: again }, 10000);
     else toast(`Not printed: ${entry.message}`, { label: 'Try again', run: again }, 10000);
 }
@@ -1483,7 +1507,7 @@ export async function keptLabel(h) {
 const shows = (name, value) => new RegExp(`(^|[^\\p{L}\\p{N}])${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u').test(name);
 // What a label printed before is listed with: its copies, the values
 // printed, when
-export const printedSub = h => h.state === 'failed' ? `Not printed: ${h.message}` : h.state === 'unknown' ? `Maybe not printed: ${h.message}` : [`${h.copies} x`, ...Object.values(h.values || {}).filter(v => String(v).trim() && !shows(entryName(h), String(v).trim())), fmtTime(h.time)].join(', ');
+export const printedSub = h => h.state === 'failed' ? `Not printed: ${h.message}` : h.state === 'unknown' ? `Maybe not printed: ${h.message}` : [`${labelCount(h)} x`, ...Object.values(h.values || {}).filter(v => String(v).trim() && !shows(entryName(h), String(v).trim())), fmtTime(h.time)].join(', ');
 
 // --- Overlays ----------------------------------------------------------------
 

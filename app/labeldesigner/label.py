@@ -1,6 +1,6 @@
 from .enums import LabelContent, LabelOrientation, LabelType
 from . import codes, icons
-from .cable_flag import flag_box, flag_strip
+from .cable_flag import flag_box, flag_size, flag_strip
 from app.fonts import EMOJI_FONT_PATH, font_info, has_glyphs
 from .dates import LANGUAGES as DATE_LANGUAGES, format_date
 import os
@@ -921,12 +921,13 @@ class SimpleLabel:
             along = self._label_orientation == LabelOrientation.ROTATED
             half = img.size
             img = flag_strip(img, self._flag_wrap, self._flag_dpi, along)
-            check_image_size(*img.size)
             # Its parts are on both labels
             self.parts += [dict(part, box=flag_box(part['box'], half, self._flag_wrap, along)) for part in self.parts]
         return img.rotate(180) if self.turned else img
 
-    def _generate_label(self):
+    def _generate_label(self, drawn: bool = True):
+        """The label drawn. Not drawn, it is laid out and refused as drawing
+        it refuses it, see check()."""
         # Process possible templates in the text and the code
         self.process_templates()
         # A preview shows a code of the blanks still to fill in, printed it
@@ -1126,6 +1127,21 @@ class SimpleLabel:
 
         logger.debug(f"Image resolution: {width} x {height} px")
         check_image_size(width, height)
+        # A cable flag is the label twice and the part around the cable
+        if self._flag_wrap:
+            check_image_size(*flag_size((width, height), self._flag_wrap, self._label_orientation == LabelOrientation.ROTATED))
+        # Calculate border rectangle (inside the image, respecting thickness)
+        rect = [self._border_distance[0],
+                self._border_distance[1],
+                width - self._border_distance[0] - 1,
+                height - self._border_distance[1] - 1]
+        # Validity checks on rect:
+        # - x1 >= x0
+        # - y1 >= y0
+        if self._border_thickness > 0 and (rect[2] < rect[0] or rect[3] < rect[1]):
+            raise ValueError("Invalid border rectangle")
+        if not drawn:
+            return None
         imgResult = Image.new('RGB', (width, height), 'white')
 
         if img is not None:
@@ -1140,17 +1156,6 @@ class SimpleLabel:
         # Draw border if thickness > 0
         if self._border_thickness > 0:
             draw = ImageDraw.Draw(imgResult)
-            # Calculate border rectangle (inside the image, respecting thickness)
-            rect = [self._border_distance[0],
-                    self._border_distance[1],
-                    imgResult.width - self._border_distance[0] - 1,
-                    imgResult.height - self._border_distance[1] - 1]
-            # Validity checks on rect:
-            # - x1 >= x0
-            # - y1 >= y0
-            if rect[2] < rect[0] or rect[3] < rect[1]:
-                raise ValueError("Invalid border rectangle")
-
             # Draw (rounded) rectangle
             draw.rounded_rectangle(rect, radius=self._border_roundness, outline=self._border_color, width=self._border_thickness)
         # Left and right swapped as the text reads, the preview shows it so
@@ -1284,6 +1289,13 @@ class SimpleLabel:
         if bbox is None:
             return img
         return img.crop(bbox)
+
+    def check(self) -> None:
+        """Raise what drawing the label raises, e.g. for a value that is none
+        of the choices of its blank, a wrong check digit or a label too
+        large, without drawing it: it is laid out as drawn, its code made
+        once, for the drawing as well."""
+        self._generate_label(drawn=False)
 
     def _generate_barcode(self):
         # An unknown type is refused before the value is looked at

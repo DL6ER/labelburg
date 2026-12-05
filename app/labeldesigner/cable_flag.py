@@ -46,6 +46,12 @@ def flag_strip(half: Image.Image, wrap: int, dpi: int, along: bool) -> Image.Ima
     return strip.transpose(Image.Transpose.ROTATE_270)
 
 
+def flag_size(size: tuple, wrap: int, along: bool) -> tuple[int, int]:
+    """The size of the flag flag_strip() makes of a label of size."""
+    width, height = size
+    return (2 * width + wrap, height) if along else (width, 2 * height + wrap)
+
+
 def flag_box(box: list, size: tuple, wrap: int, along: bool) -> list:
     """Where box [x0, y0, x1, y1] on a label of size is on the second label
     of the flag flag_strip() makes of it."""

@@ -129,6 +129,10 @@ small, .small { font-size: 12px; }
 .printbtn .cnt input::-webkit-inner-spin-button { -webkit-appearance: none; }
 .printbtn .go { border: 0; background: transparent; color: inherit; font-weight: 600; display: flex; align-items: center; gap: 8px; padding: 9px 16px 9px 13px; }
 .printbtn .go:disabled { opacity: .45; }
+.printbtn .more { border: 0; border-left: 1px solid color-mix(in srgb, currentColor 22%, transparent); background: transparent; color: inherit; display: grid; place-items: center; padding: 0 9px; }
+.printbtn .more .ic { opacity: .8; }
+.printbtn .more:hover .ic, .printbtn .more[aria-expanded="true"] .ic { opacity: 1; }
+.print-menu { position: fixed; min-width: 200px; }
 
 /* --- Stage --- */
 #view { min-height: 0; overflow: hidden; }
@@ -149,7 +153,7 @@ small, .small { font-size: 12px; }
 #undo { position: relative; }
 #undo .n { position: absolute; top: 2px; right: 0; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 99px; background: var(--surface-2); color: var(--muted); font-size: 10px; line-height: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .fill { width: min(720px, 100%); margin-top: 22px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--sh); padding: 10px 14px 14px; }
-.fill:not([hidden]) + .composer { margin-top: 12px; }
+.fill:not([hidden]) + .composer, .fill:not([hidden]) + .fill[hidden] + .composer, .fill:not([hidden]) + .fill { margin-top: 12px; }
 .fill-h { display: flex; align-items: center; gap: 8px; }
 .fill-h h4 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; }
 .badge { font-size: 11.5px; border-radius: 99px; padding: 1px 8px; background: var(--warn-soft); color: var(--warn); font-weight: 600; }
@@ -159,6 +163,8 @@ small, .small { font-size: 12px; }
 .fill-grid .in.need { border-color: var(--warn); background: var(--warn-soft); }
 .reuse { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
 .reuse .pill { padding: 2px 9px; font-size: 12px; }
+.printlist .iconbtn { width: 28px; height: 28px; margin: -4px -6px -4px 0; }
+.printlist textarea { display: block; margin-top: 8px; min-height: 88px; font-size: 14px; line-height: 1.5; padding: 7px 10px; }
 .fits.ok { color: var(--ok); }
 .fits.warn { color: var(--warn); background: var(--warn-soft); border-radius: 10px; padding: 6px 10px; }
 .fits.warn b { font-weight: 600; }
@@ -716,6 +722,7 @@ textarea.scan-field { width: 100%; min-height: 96px; resize: none; padding: 14px
     .printbtn { flex: 1; height: 44px; min-width: 0; }
     .printbtn .cnt button { width: 36px; }
     .printbtn .go { flex: 1; justify-content: center; }
+    .printbtn .more { padding: 0 12px; }
 
     .stage { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr; align-items: start; }
     .stage-head { position: static; grid-column: 1; grid-row: 1; max-width: none; margin: 8px 0 0 14px; min-width: 0; }
@@ -748,9 +755,9 @@ textarea.scan-field { width: 100%; min-height: 96px; resize: none; padding: 14px
     .ochip { height: 40px; padding: 0 14px 0 8px; }
     .oswap { width: 36px; height: 40px; }
 
-    .line-menu, .media-menu, .color-menu, .font-menu, .chip-pop, .chip-pop.wide { position: fixed; left: 0 !important; right: 0; top: auto !important; bottom: 0; width: auto; max-height: 78vh; overflow: auto; z-index: 36;
+    .line-menu, .media-menu, .color-menu, .font-menu, .chip-pop, .chip-pop.wide, .print-menu { position: fixed; left: 0 !important; right: 0; top: auto !important; bottom: 0; width: auto; max-height: 78vh; overflow: auto; z-index: 36;
         border-width: 1px 0 0; border-radius: 20px 20px 0 0; padding: 10px 12px calc(14px + env(safe-area-inset-bottom)); box-shadow: 0 -12px 32px rgba(16, 24, 40, .18); }
-    .line-menu::before, .media-menu::before, .color-menu::before, .font-menu::before, .chip-pop::before, .adv::before { content: ""; display: block; flex: none; width: 40px; height: 4px; border-radius: 4px; background: var(--line-2); margin: 0 auto 8px; }
+    .line-menu::before, .media-menu::before, .color-menu::before, .font-menu::before, .chip-pop::before, .print-menu::before, .adv::before { content: ""; display: block; flex: none; width: 40px; height: 4px; border-radius: 4px; background: var(--line-2); margin: 0 auto 8px; }
     .menu > button, .menu .mi { min-height: 44px; }
     /* The label stays in sight above the sheet */
     .font-menu { max-height: 82vh; }

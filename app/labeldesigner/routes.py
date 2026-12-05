@@ -16,7 +16,7 @@ from collections import OrderedDict
 from io import BytesIO
 from typing import BinaryIO
 from urllib.parse import urlparse
-from . import adding, bp, codes, demos, icons, ipp, paperless, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape
+from . import adding, bp, codes, demos, icons, ipp, paperless, print_list, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape
 from .refusals import IMAGE_MODE_REFUSED, UNKNOWN_MODEL
 from app import get_fonts
 from app.fonts import FontNotFound, sample as font_sample
@@ -968,7 +968,7 @@ def _cutting(requested, stored: dict | None = None) -> tuple[str, bool, bool]:
 
 def _queue_labels(printer, data: dict, images: list, order: list, high_res: bool, fast: bool, starts: list,
                   printed_for: float | None = None, dates: dict | None = None, total: int | None = None,
-                  sizes: list | None = None) -> None:
+                  sizes: list | None = None, listed: dict | None = None) -> list:
     """Adds the labels of order to the queue, each with its image by its
     index in images, None without, the printer cuts them as printer.cut
     says. They are added once for each archive serial number in starts, the
@@ -977,18 +977,95 @@ def _queue_labels(printer, data: dict, images: list, order: list, high_res: bool
     dates the label settings they are written with, see _dates_set(). total
     is the number {{total}} shows, of order where it is not given. sizes are
     those of the pictures smaller copies in images were made of, see
-    _kept_copy()."""
+    _kept_copy(). listed is a list printed, see _kept_list(). Returns the
+    labels added."""
     if printed_for is not None:
         data = dict(data, timestamp=int(printed_for))
     # The copies share the text measured, alike where nothing changes
-    layouts = {}
+    layouts, filled, added = {}, {}, []
     for asn in starts:
         for i, index in enumerate(order):
-            # {{total}}: the counter counts each copy of each file and PDF page, as sets or grouped
-            label = create_label_from_request(data, {}, i, None if index is None else images[index], layouts=layouts, asn=asn,
+            made = data
+            if listed:
+                row = listed['rows'][i]
+                if row not in filled:
+                    filled[row] = _list_filled(data, listed['lines'][row][0])
+                made = filled[row]
+            # {{total}}: the counter counts each copy of each file and PDF page, as sets or grouped, over all lines of a list
+            label = create_label_from_request(made, {}, i, None if index is None else images[index], layouts=layouts, asn=asn,
                                               total=total or len(order), dates=dates,
                                               image_size=sizes[index] if sizes and index is not None else None)
             printer.add_label_to_queue(label, high_res=high_res, fast=fast)
+            added.append(label)
+    return added
+
+
+# Print types that draw a code: a list fills its blanks as well
+CODE_PRINT_TYPES = ('qrcode', 'qrcode_text', 'image_qrcode_text')
+
+
+def _list_blanks(data: dict) -> list[str]:
+    """The blanks a list fills, in order: those of the text, then those of a
+    code the label draws."""
+    return _blank_names(data if data.get('print_type', 'text') in CODE_PRINT_TYPES else dict(data, code_text=''))
+
+
+def _list_filled(data: dict, cells: list[str]) -> dict:
+    """data as a line of a list prints it: its cells fill the blanks in
+    order, see _list_blanks(), of a label without blanks its lines of text,
+    each with its settings. An empty cell is not given, the blank or line
+    stays as it is, as do those beyond the cells. A cell is inserted as it
+    is, also into a line of text: its templates are none, as those of the
+    value of a blank."""
+    names = _list_blanks(data)
+    if names:
+        return dict(data, blanks={**_blank_values(data.get('blanks')), **{name: cell for name, cell in zip(names, cells) if cell}})
+    text = data.get('text') or '[]'
+    lines = json.loads(text if isinstance(text, str) else json.dumps(text))
+    shown = [line for line in lines if isinstance(line, dict)] if isinstance(lines, list) else []
+    if not shown:
+        raise print_list.Refused(print_list.NO_PLACE)
+    # The value of a blank of its own for each cell, a text without a default
+    blanks, fields = _blank_values(data.get('blanks')), _blank_fields(data.get('fields'))
+    for number, (line, cell) in enumerate(zip(shown, cells), 1):
+        if cell:
+            name = f'list:{number}'
+            line['text'], blanks[name], fields[name] = f'{{{{blank:{name}}}}}', cell, {'type': 'text'}
+    return dict(data, text=json.dumps(lines), blanks=blanks, fields=fields)
+
+
+def _list_reaches(data: dict, lines: list) -> list[str]:
+    """The blanks every line of a list fills, see _list_filled()."""
+    names = _list_blanks(data)
+    return [name for i, name in enumerate(names) if all(i < len(cells) and cells[i] for cells, _ in lines)]
+
+
+def _list_labels(lines: list, copies: int, images: list, collate: bool) -> tuple[list, list]:
+    """The labels of a list, see print_list.parse(): their images as order
+    of _queue_labels() has them and the line each takes. A line prints its
+    count times copies labels in a row, each of every file or page of
+    images, as sets or grouped as collate says."""
+    taken = [row for row, (_, count) in enumerate(lines) for _ in range(count * copies)]
+    files = list(range(len(images))) or [None]
+    labels = [(file, row) for row in taken for file in files] if collate else [(file, row) for file in files for row in taken]
+    return [file for file, _ in labels], [row for _, row in labels]
+
+
+def _check_lines(labels: list, rows: list):
+    """Check the first label of each line of a list but the first one, which
+    printer.check() draws, without drawing it: a line refused, e.g. with a
+    code that is no EAN, refuses the job before any of its labels prints."""
+    first = {}
+    for label, row in zip(labels, rows):
+        first.setdefault(row, label)
+    for label in list(first.values())[1:]:
+        label.check()
+
+
+def _kept_list(lines: list, rows: list) -> dict:
+    """A list printed as its job keeps it: the cells and count of each line
+    and the line each label takes."""
+    return {'lines': [[cells, count] for cells, count in lines], 'rows': rows}
 
 
 # The preview of a job in the queue, at most this many pixels on its long side
@@ -1160,7 +1237,7 @@ def _rebuilt(record: dict, device: str, model: str) -> PrinterQueue:
             printer.add_label_to_queue(_image_label_of(shape, images[shape['image']]), high_res=record['high_res'], fast=record['fast'])
     elif record['kind'] == 'request':
         _queue_labels(printer, record['data'], images, record['order'], record['high_res'], record['fast'], [record['asn']],
-                      record.get('printed_for'), record.get('dates'), record.get('total'), record.get('sizes'))
+                      record.get('printed_for'), record.get('dates'), record.get('total'), record.get('sizes'), record.get('list'))
     return printer
 
 
@@ -1397,7 +1474,7 @@ def _preview_response(data: dict, image_dir: str, image_bytes: bytes | None = No
 def repo_print():
     # Print a saved repository template by name. The server will load the JSON
     # and perform the same printing logic as the /api/print endpoint.
-    return _saved_response(lambda data, image_bytes: _print_stored_label(data, _get_repo_dir(), image_bytes, named=True),
+    return _saved_response(lambda data, image_bytes: _print_stored_label(data, _get_repo_dir(), image_bytes, named=True, with_list=True),
                            'Failed to load file')
 
 
@@ -1457,11 +1534,12 @@ def _stored_as_printed(data: dict, device: str, model: str) -> tuple[dict, dict]
 
 
 def _print_stored_label(data: dict, image_dir: str, image_bytes: bytes | None = None, blanks: dict[str, str] | None = None,
-                        return_format=None, named: bool = False):
+                        return_format=None, named: bool = False, with_list: bool = False):
     """Print a stored label whose image is in image_dir, or image_bytes where
     it was read with the label, like /api/print, of a saved one (named) kept
     with the name it is saved under. With blanks, they fill the blanks
-    instead of the request."""
+    instead of the request. with_list prints the list of the request, see
+    print_list."""
     try:
         data['blanks'] = _with_blanks(data, blanks)
         printer, data, high_res, fast = _stored_job(data)
@@ -1469,10 +1547,18 @@ def _print_stored_label(data: dict, image_dir: str, image_bytes: bytes | None = 
         # Saved with the label, the request overrides it, else as set for labels
         collate = _requested('collate')
         collate = _whole_or(collate if collate is not None else data.get('collate'), _label_settings()['collate'] or 1) != 0
+        listed = print_list.parse(_requested_list(), _max_count(data['label_size'])) if with_list else None
     except Exception as e:
         return _refused('Print job', e, refusals.PRINT_FAILED)
     return _print_job(printer, data, {}, print_count, collate, high_res, fast, return_format or _requested('return_format'),
-                      named=data.get('name') if named else None, image_dir=image_dir, image_bytes=image_bytes)
+                      named=data.get('name') if named else None, listed=listed, image_dir=image_dir, image_bytes=image_bytes)
+
+
+def _requested_list():
+    """The list of a request, see print_list.parse(): of the form or query,
+    else of a JSON body as it is there, e.g. null; empty without one."""
+    value = _requested('list')
+    return _json_body().get('list', '') if value is None else value
 
 
 def _stored_job(data: dict) -> tuple[PrinterQueue, dict, bool, bool]:
@@ -1496,31 +1582,41 @@ def _stored_job(data: dict) -> tuple[PrinterQueue, dict, bool, bool]:
 
 
 def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, collate: bool, high_res: bool, fast: bool,
-               return_format, named: str | None = None, **stored):
+               return_format, named: str | None = None, listed: list | None = None, **stored):
     """Queue print_count copies of the label, of each of its images, see
     _copies(), to be printed. stored tells where the image of a stored label
     is, see load_label_images(). named is the saved label printed, kept with
-    the job."""
+    the job. listed are the lines of a list, see print_list.parse(), each
+    printed as _list_labels() says."""
     # Refused before archive serial numbers are taken for it
     if full := print_queue.full(printer.device_specifier):
         return _line_full(printer, full)
-    job_id, staged = uuid.uuid4().hex, None
+    job_id, staged, kept_list = uuid.uuid4().hex, None, None
     try:
         # Decode the image once, all labels of the job share it. Of a PDF
         # each selected page is a label of its own.
-        images, _ = load_label_images(data, files, copies=print_count, **stored)
+        copies = print_count * sum(count for _, count in listed) if listed else print_count
+        images, _ = load_label_images(data, files, copies=copies, **stored)
         if full := print_queue.full(printer.device_specifier, print_queue.image_bytes(images)):
             return _line_full(printer, full)
         images = [image for image in images if image is not None]
-        order = _copies(list(range(len(images))) or [None], print_count, collate)
+        if listed:
+            order, rows = _list_labels(listed, print_count, images, collate)
+            if len(order) > (most := _max_count(printer.label_size)):
+                raise print_list.Refused(print_list.too_many(most))
+            kept_list = _kept_list(listed, rows)
+        else:
+            order = _copies(list(range(len(images))) or [None], print_count, collate)
         # Written while the label is drawn, loaded or copied here: two
         # threads must not read one picture from its file at once
         kept = [_kept_copy(image, data) for image in images]
         staged = print_store.stage(job_id, [copy for copy, _ in kept])
         # Taken before printing: labels of a job that fails may have come out
         asn = paperless.next_asn(current_app.config, _get_repo_dir(), len(order)) if paperless.uses_asn(data) else None
-        _queue_labels(printer, data, images, order, high_res, fast, [asn])
+        labels = _queue_labels(printer, data, images, order, high_res, fast, [asn], listed=kept_list)
         drawn = printer.check()
+        if kept_list:
+            _check_lines(labels, kept_list['rows'])
     except Exception as e:
         print_store.discard(job_id, staged)
         return _refused('Print job', e, refusals.PRINT_FAILED)
@@ -1528,7 +1624,8 @@ def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, colla
     title = _job_title(data, drawn, upload=uploads[0].filename if uploads else None)
     return _queued(printer, run=_noting_sheet(printer, len(order)), title=title, source=_job_source('api'), labels=len(order),
                    recipe={'kind': 'request', 'data': data, 'order': order, 'asn': asn, 'high_res': high_res, 'fast': fast, 'named': named,
-                           'copies': print_count, 'collate': collate, 'sizes': [size for _, size in kept], 'dates': _dates_set()},
+                           'copies': print_count, 'collate': collate, 'sizes': [size for _, size in kept], 'dates': _dates_set(),
+                           **({'list': kept_list} if kept_list else {})},
                    images=[copy for copy, _ in kept], drawn=drawn, return_format=return_format, job_id=job_id, staged=staged)
 
 
@@ -1619,7 +1716,7 @@ def demo_preview():
 
 @bp.route('/api/demos/print', methods=['POST'])
 def demo_print():
-    return _demo_response(_requested_name('id'), lambda data: _print_stored_label(data, demos.IMAGE_DIR))
+    return _demo_response(_requested_name('id'), lambda data: _print_stored_label(data, demos.IMAGE_DIR, with_list=True))
 
 
 def _copies(images: list, count: int, collate: bool) -> list:
@@ -1925,6 +2022,8 @@ def preview_from_image():
                 values = _sized(values, _loaded_tape(device, model, settings))
             values = printer_settings.for_printing(settings, model, values)
         files = request.files.to_dict(flat=True)
+        # A label for each line of a list, see print_list
+        listed = print_list.parse(values.pop('list', ''), _max_count(values.get('label_size')))
         # Of a PDF the first selected page
         images, page_count = load_label_images(values, files, first_only=True)
         # Only its previews show the blanks still to fill in, never a label
@@ -1933,12 +2032,23 @@ def preview_from_image():
         # As many labels as printed: the copies of the files and pages the request tells, else of those sent
         copies = _count(values.get('print_count'))
         per_copy = _count(values.get('labels_per_copy'), _labels_per_copy(values, page_count, request.files.getlist('image')))
+        rows = None
+        if listed:
+            # Each copy prints every line of a list its count times, as printed
+            files_per_copy, per_copy = per_copy, per_copy * sum(count for _, count in listed)
+            if copies * per_copy > (most := _max_count(values.get('label_size'))):
+                raise print_list.Refused(print_list.too_many(most))
+            collate = _whole_or(values.get('collate'), _label_settings()['collate'] or 1) != 0
+            _, rows = _list_labels(listed, copies, [None] * files_per_copy, collate)
         # A job printed before tells its number of labels, a page of it shows the first label only
         total = _count(values.get('total'), copies * per_copy)
         # Dates written as a label printed before wrote them, else as set
         asked = {name: values[name] for name in DATE_SETTINGS if name in values}
         dates = printer_settings.checked_label_settings(asked, ()) if asked else None
-        label = create_label_from_request(values, files, image=images[0], mark_blanks=marks, asn=asn, total=total, dates=dates)
+        # The labels of a list each with its line, the first one shown
+        def shown(i: int) -> dict:
+            return _list_filled(values, listed[rows[i]][0]) if listed else values
+        label = create_label_from_request(shown(0), files, image=images[0], mark_blanks=marks, asn=asn, total=total, dates=dates)
         im = label.generate()
         size, state = label_of(values.get('label_size', DEFAULT_LABEL_SIZE)), None
         paper = sheets.is_paper(size)
@@ -1961,7 +2071,7 @@ def preview_from_image():
             state = sheets.fill_state(size, sheets.lying(size, im), copies, per_copy, _max_count(size.identifier), start)
             if whole:
                 layouts = {}
-                more = [create_label_from_request(values, files, i, image=images[0], mark_blanks=marks, layouts=layouts, asn=asn,
+                more = [create_label_from_request(shown(i), files, i, image=images[0], mark_blanks=marks, layouts=layouts, asn=asn,
                                                   total=total, dates=dates).generate()
                         for i in range(1, min(sheets.per_sheet(size) - (start - 1), copies * per_copy))]
                 im = sheets.page_view(size, [im] + more, start - 1)
@@ -1983,6 +2093,9 @@ def preview_from_image():
         response.headers.set('X-PDF-Selected-Pages', str(len(selected_pdf_pages(str(values.get('pdf_pages') or ''), page_count))))
     if state:
         response.headers.set('X-Label-Sheet', json.dumps(state, separators=(',', ':')))
+    # The blanks every line of a list fills, the label designer asks for the others
+    if listed and _list_blanks(values):
+        response.headers.set('X-List-Filled', json.dumps(_list_reaches(values, listed), separators=(',', ':')))
     # It suggests stronger contrast for a light image on the tapes of the VC-500W
     if (images[0] is not None and _palette(values.get('label_size', DEFAULT_LABEL_SIZE)) == 'color'
             and not _image_contrast(values) and looks_faint(images[0])):
@@ -2051,7 +2164,11 @@ def _preview_refused(error: Exception):
     """The answer to a preview that cannot be made: a fixed message, the
     details are in the log."""
     _log_refused_request('Preview', error)
-    return _fail(refusals.message(error, refusals.PREVIEW_FAILED), 413 if isinstance(error, TextTooLong) else 400)
+    message, status = refusals.message(error, refusals.PREVIEW_FAILED), 413 if isinstance(error, TextTooLong) else 400
+    # Of the list, not of the label: the label designer tells it as it is
+    if isinstance(error, print_list.Refused):
+        return make_response(jsonify({'success': False, 'message': message, 'of': 'list'}), status)
+    return _fail(message, status)
 
 
 # The X-Label-Parts header at most, in bytes: nginx takes 4 KB of headers by
@@ -3082,21 +3199,28 @@ def history_print(job_id):
             same_values = _filled_blanks(data) == _filled_blanks(printed_data)
             printer, data, high_res, fast = _stored_job(data)
             collate = entry.get('collate', True)
-            order = _copies(list(range(len(images))) or [None], copies, collate)
+            # A list prints all its lines again
+            listed = entry.get('list')
+            if listed:
+                order, rows = _list_labels(listed['lines'], copies, images, collate)
+                listed = _kept_list(listed['lines'], rows)
+            else:
+                order = _copies(list(range(len(images))) or [None], copies, collate)
             if len(order) > (max_count := _max_count(printer.label_size)):
                 raise ValueError(f"A print job must not have more than {max_count} labels, "
                                  f"{copies} copies would be {len(order)}")
+            same_labels = order == entry['order'][:len(order)] and (not listed or listed['rows'] == entry['list']['rows'][:len(order)])
             # Each number on the label it was printed on, none that was not printed
-            if as_before and entry.get('asn') is not None and order != entry['order'][:len(order)]:
+            if as_before and entry.get('asn') is not None and not same_labels:
                 raise ValueError(refusals.SAME_NUMBERS)
             # Kept apart from the label: printed again, it asks again
             printed_for = _dates_of(entry) if as_before and _timestamp(data) <= 0 else None
             dates = entry.get('dates') if as_before else None
             # The first labels as they were count as they did, e.g. Box 1 of 3
-            total = (entry.get('total') or len(entry['order'])) if as_before and same_values and order == entry['order'][:len(order)] else None
+            total = (entry.get('total') or len(entry['order'])) if as_before and same_values and same_labels else None
             recipe = {'kind': 'request', 'data': data, 'order': order, 'high_res': high_res, 'fast': fast, 'printed_for': printed_for,
                       'copies': copies, 'collate': collate, 'sizes': entry.get('sizes'), 'dates': dates or _dates_set(), 'total': total,
-                      'named': entry.get('named')}
+                      'named': entry.get('named'), **({'list': listed} if listed else {})}
             # Named as it printed before only while it prints as before, a
             # title the request told it always
             told = ' '.join(str(data.get('title') or '').split())[:MAX_TITLE_LENGTH]
@@ -3109,9 +3233,11 @@ def history_print(job_id):
             if asn is None and paperless.uses_asn(recipe['data']):
                 asn = paperless.next_asn(current_app.config, _get_repo_dir(), len(recipe['order']))
             recipe['asn'] = asn
-            _queue_labels(printer, recipe['data'], images, recipe['order'], recipe['high_res'], recipe['fast'], [asn], printed_for,
-                          recipe['dates'], total, recipe['sizes'])
+            labels = _queue_labels(printer, recipe['data'], images, recipe['order'], recipe['high_res'], recipe['fast'], [asn], printed_for,
+                                   recipe['dates'], total, recipe['sizes'], recipe.get('list'))
         drawn = printer.check()
+        if recipe.get('list'):
+            _check_lines(labels, recipe['list']['rows'])
     except Exception as e:
         return _refused('Print job', e, refusals.PRINT_FAILED)
     # Named as before, unless the request names it, else as it printed now
@@ -3199,6 +3325,8 @@ def print_label():
         fast = _whole_or(values.get('fast_printing'), 0) != 0
         collate = _whole_or(values.get('collate'), _label_settings()['collate'] or 1) != 0
         printer.leaves_first = _leaves_first(values.get('leaves_first'))
+        # A label for each line of a list, else today's print
+        listed = print_list.parse(values.pop('list', ''), _max_count(values['label_size']))
     except HTTPException:
         raise
     except PrinterUnreachable as e:
@@ -3206,7 +3334,8 @@ def print_label():
     except Exception as e:
         return _refused('Print job', e, refusals.PRINT_FAILED)
     # Every uploaded image, not only the first
-    return _print_job(printer, values, request.files, print_count, collate, high_res, fast, request.values.get('return_format'))
+    return _print_job(printer, values, request.files, print_count, collate, high_res, fast, request.values.get('return_format'),
+                      listed=listed)
 
 
 def _log_refused_request(what: str, error: Exception):
@@ -3756,7 +3885,7 @@ def _blank_fields(value) -> dict:
 
 # Parameters of the requests for stored labels, never values of blanks of
 # the same name
-STORED_LABEL_PARAMETERS = ('name', 'id', 'printer', 'model', 'print_count', 'cut', 'cut_once', 'half_cut', 'chain',
+STORED_LABEL_PARAMETERS = ('name', 'id', 'printer', 'model', 'print_count', 'list', 'cut', 'cut_once', 'half_cut', 'chain',
                            'high_res', 'fast_printing', 'collate', 'leaves_first', 'mirror', 'blanks', 'return_format')
 
 

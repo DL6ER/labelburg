@@ -9,7 +9,7 @@ import {
     loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending, maxCopies, onTape, tapeColors, withColors, STATUS_WAITS
 } from './core.js';
 import { calibrationHTML, bindCalibration } from './calibration.js';
-import { renderEditor, openEditor, stepHistory, printNow, saveNow, printerChanged, drawPrinter, hooks, editorUI, newEdit, setEdit, loadEdit, copiesChanged } from './editor.js';
+import { renderEditor, openEditor, stepHistory, printNow, saveNow, printerChanged, drawPrinter, hooks, editorUI, newEdit, setEdit, loadEdit, copiesChanged, openList } from './editor.js';
 import { closePop } from './field.js';
 import { mountGallery, openTemplates, openFill, savedSub } from './gallery.js';
 import { renderSettings, redrawSettings, redrawLabelSettings } from './settings.js';
@@ -389,7 +389,7 @@ export { setTheme };
 
 // Menus and popovers close on a press elsewhere: Esc presses there for them
 function closeMenus() {
-    if (!$('.line-menu, .media-menu, .color-menu, .chip-pop')) return false;
+    if (!$('.line-menu, .media-menu, .color-menu, .chip-pop, .print-menu')) return false;
     document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     return true;
 }
@@ -413,10 +413,35 @@ document.addEventListener('keydown', e => {
     if (mod && own && e.key.toLowerCase() === 'y') { e.preventDefault(); stepHistory(1); }
 });
 
+// More ways to print, from the arrow beside Print: a list
+function openPrintMenu() {
+    if ($('.print-menu')) { closePrintMenu(); return; }
+    const more = $('#printMore'), el = document.createElement('div');
+    el.className = 'menu print-menu';
+    el.innerHTML = `<button type="button" id="printListOpen">${icon('list')}<span>Print a list</span></button>`;
+    document.body.appendChild(el);
+    const r = more.getBoundingClientRect();
+    el.style.left = `${Math.max(8, r.right - el.offsetWidth)}px`;
+    el.style.top = `${r.bottom + 8}px`;
+    more.setAttribute('aria-expanded', 'true');
+    $('#printListOpen').onclick = () => { closePrintMenu(); openList(); };
+    document.addEventListener('mousedown', outsidePrintMenu, true);
+}
+function outsidePrintMenu(e) {
+    if (!e.target.closest('.print-menu, #printMore')) closePrintMenu();
+}
+function closePrintMenu() {
+    const el = $('.print-menu');
+    if (el) el.remove();
+    $('#printMore').setAttribute('aria-expanded', 'false');
+    document.removeEventListener('mousedown', outsidePrintMenu, true);
+}
+
 function bindTop() {
     $('#openSearch').onclick = openSearch;
     $('#printerChip').onclick = openPrinters;
     $('#print').onclick = () => printNow();
+    $('#printMore').onclick = openPrintMenu;
     $('#save').onclick = () => saveNow(saveDialog);
     hooks.save = then => saveNow(saveDialog, then);
     $$('.printbtn [data-step]').forEach(b => b.onclick = () => {

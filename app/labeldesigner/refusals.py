@@ -14,7 +14,7 @@ from barcode.errors import BarcodeError, BarcodeNotFoundError, IllegalCharacterE
 from pdf2image.exceptions import PDFInfoNotInstalledError, PDFPageCountError, PDFPopplerTimeoutError, PDFSyntaxError
 from PIL import Image
 
-from . import adding, ipp, scan, sheets
+from . import adding, ipp, print_list, scan, sheets
 from .cable_flag import CABLE_DIAMETER_REFUSED, CABLE_FLAG_REFUSED
 from .codes import BARCODE_TOO_LONG, TYPES as BARCODE_TYPES, check_digit_problems, code_problems
 from .label import (LETTER_SPACING_REFUSED, MAX_BLANK_CHOICE_LENGTH, MAX_BLANK_CHOICES, MAX_COUNTER_START_LENGTH, MAX_COUNTER_STEP, MAX_IMAGE_SCALING_FACTOR,
@@ -135,6 +135,8 @@ MESSAGES = (
     OTHER_LABEL,
     SAME_NUMBERS,
     'print_count must be greater than 0',
+    print_list.NO_PLACE,
+    print_list.NOT_TEXT,
     *sorted({sheets.start_problem(sheets.per_sheet(label)) for label in LABELS if sheets.is_paper(label)}),
     *check_digit_problems(),
     *code_problems(),
@@ -211,7 +213,7 @@ def _limits() -> tuple:
     max_count = current_app.config['PRINT_MAX_COUNT']
     # At least a whole sheet of labels
     counts = sorted({max_count} | {sheets.per_sheet(label) for label in LABELS if sheets.is_paper(label) and sheets.per_sheet(label) > max_count})
-    return (tuple(f'print_count must not exceed {count}' for count in counts),
+    return (tuple(f'print_count must not exceed {count}' for count in counts) + tuple(print_list.too_many(count) for count in counts),
             tuple((re.compile(rf'(?s)A print job must not have more than {count} labels, .*'), f'A print job must not have more than {count} labels')
                   for count in counts))
 
