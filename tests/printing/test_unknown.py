@@ -190,6 +190,18 @@ def test_a_brother_model_printed_on_over_bluetooth_is_left_out():
     assert unknown.on_bluetooth(classic('PT-P300BT6795'))['name'] == 'Brother PT-P300BT'
 
 
+def test_a_niimbot_model_printed_on_is_left_out_also_where_its_driver_does_not_claim_it():
+    # A B21 heard on classic Bluetooth only, which the Niimbot driver looks for on LE
+    assert unknown.on_bluetooth(classic('B21-H425040311')) is None
+    assert unknown.on_bluetooth(le('D11_H-G1234567')) is None
+
+
+def test_a_niimbot_model_is_printed_on_only_by_its_whole_name():
+    # D1 and M2 are no D110 or M2_H
+    assert unknown.on_bluetooth(le('D1-H1234567', NIIMBOT))['name'] == 'Niimbot printer'
+    assert unknown.on_bluetooth(le('M2-H1234567', NIIMBOT))['name'] == 'Niimbot printer'
+
+
 @pytest.mark.parametrize('name, secret', [('B31-H425040311', 'H425040311'), ('B31-H425040311', 'H425'),
                                           ('PT-P300BT6795', '6795'), ('ANNA-H1234567', 'ANNA'),
                                           ('ANNA-H1234567', 'H1234567'), ('D11_PRO-' + MAC.replace(':', ''), '5E00')])

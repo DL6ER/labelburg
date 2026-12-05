@@ -39,9 +39,10 @@ OFFICE = re.compile(r'(PCL|POSTSCRIPT|PS$|PDF|URF|PWG|ESCPL2|ESCPR|BJ|LIPS|PJL|H
 LABEL_COMMANDS = re.compile(r'(ZPL|EPL|TSPL|CPCL|DPL|ESC/?POS|PT-|XPP)', re.IGNORECASE)
 # Makers of label printers as device IDs name them
 LABEL_MFG = re.compile(r'(DYMO|TSC|NIIMBOT|ZEBRA|DATAMAX|SATO|CAB|KING ?JIM)\b', re.IGNORECASE)
-# Niimbot's models by niimbluelib (MIT) that no driver prints on. They tell
-# <model>-<serial number> as their name; models of two characters count
-# only with Niimbot's service, other devices may be named so.
+# Niimbot's models by niimbluelib (MIT), those a driver prints on left out
+# by on_bluetooth(). They tell <model>-<serial number> as their name; models
+# of two characters count only with Niimbot's service, other devices may be
+# named so.
 NIIMBOT_MODELS = frozenset((
     'A1_PRO', 'A20', 'A203', 'A63', 'A8', 'A8_P', 'B1_PRO', 'B1_SE', 'B11', 'B16', 'B18', 'B18S', 'B2', 'B2_PRO',
     'B203', 'B21', 'B21_PRO', 'B21_C2B', 'B21_L2B', 'B21S', 'B21S_C2B', 'B3', 'B31', 'B32', 'B32R', 'B3S', 'B3S_A',
@@ -151,12 +152,13 @@ def on_bluetooth(device: dict) -> dict | None:
     service = NIIMBOT_SERVICE in device.get('services', [])
     model = niimbot['model'].upper() if niimbot else ''
     shown = ''
+    # A model Labelburg prints on, also where its driver did not claim it,
+    # e.g. a B21 heard on classic Bluetooth only
+    if niimbot and f'NIIMBOT/{model}' in {known.upper() for known in MODELS}:
+        return None
     if niimbot and (model in NIIMBOT_NAMES or service and model in NIIMBOT_MODELS):
         maker = 'Niimbot'
     elif niimbot and service:
-        # A model Labelburg prints on, e.g. a D110_M on classic Bluetooth
-        if any(known.upper().startswith(f'NIIMBOT/{model}') for known in MODELS):
-            return None
         maker, model = 'Niimbot', ''
     elif brother:
         maker, (model, known) = 'Brother', brother
