@@ -530,8 +530,19 @@ def test_a_printer_without_a_device_id_is_asked_for_it_once_per_detection(detect
     transfer = plain.ctrl_transfer
     plain.ctrl_transfer = lambda *args: asked.append(args) or transfer(*args)
     pyusb.append(plain)
-    assert 'usb://0x04f9:0x2042/000B2' in [p['path'] for p in detected()['printers']]
+    # The detection alone, the Settings of the printers read later
+    told = printer.get_ptr_status({'PRINTER_PRINTER': '?', 'PRINTER_MODEL': 'QL-800'})
+    assert 'usb://0x04f9:0x2042/000B2' in [p['path'] for p in told['printers']]
     assert len(asked) == 1
+
+
+def test_a_printer_that_told_no_device_id_is_asked_again_after_the_detection(detected, pyusb):  # noqa: F811
+    # E.g. busy while the search asked it
+    plain = Device(0x2042, serial='000B2')
+    pyusb.append(plain)
+    detected()
+    plain.device_id = QL700
+    assert devices.usb_device_id('usb://0x04f9:0x2042/000B2') == QL700
 
 
 def test_a_detection_reads_the_printers_linux_shares_once(detected, pyusb, monkeypatch):  # noqa: F811

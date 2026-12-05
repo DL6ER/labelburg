@@ -157,7 +157,7 @@ def test_status_names_the_model_given(monkeypatch, model):
 
 def test_found_on_usb_by_their_product_id(tmp_path, monkeypatch):
     found = 'usb://0x04f9:0x20e1/A1'
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([found], []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([(found, '')], []))
     monkeypatch.setattr(devices, 'usb_device_id', lambda device, connect=True: '')
     monkeypatch.setattr(brother.usb, 'get_printer', lambda device: UsbBrother(UNNAMED))
     client = make_client(tmp_path)

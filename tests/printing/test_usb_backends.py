@@ -329,7 +329,7 @@ def test_device_id_asked_once(pyusb, monkeypatch):
     epson.ctrl_transfer = lambda *args: asked.append(args) or ctrl_transfer(*args)
     pyusb.append(epson)
     # The detection keeps the device ID it read
-    assert devices.found_usb_printers(USB_LISTING()) == (['usb://0x04b8:0x0e15/5443'], [])
+    assert devices.found_usb_printers(USB_LISTING()) == ([('usb://0x04b8:0x0e15/5443', 'MFG:EPSON;CMD:ESC/POS;MDL:TM-T20II;')], [])
     assert escpos.DRIVER.model_of('usb://0x04b8:0x0e15/5443') == 'Epson/ESC-POS'
     assert len(asked) == 1
     # Configured without serial number: asked once, then kept
