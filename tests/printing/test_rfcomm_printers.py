@@ -13,7 +13,7 @@ import types
 
 import pytest
 
-from app.labeldesigner import bluetooth, drivers, printer, refusals
+from app.labeldesigner import bluetooth, drivers, printer, refusals, routes
 from app.labeldesigner.drivers import devices, escpos, niimbot, progress, transports, tspl
 from app.labeldesigner.drivers.escpos import protocol as escpos_protocol
 from app.labeldesigner.drivers.tspl import protocol as tspl_protocol
@@ -516,6 +516,62 @@ def test_printer_on_bluetooth_that_was_off_is_paged_once_the_search_ended(on_blu
     assert looked_for_while_searching(client, release) == [(DEVICE, ['The printer cannot be reached'])]
     assert len(fake.addresses) == 1
     assert errors_once_searched(client, release) == [[]] and len(fake.addresses) == 2
+
+
+def test_printer_that_was_off_answers_as_the_list_opens_soon_after_a_status_query(on_bluetooth, searches, monkeypatch):
+    fake = on_bluetooth(FakeEscpos())
+    fake.error = errno.EHOSTDOWN
+    client, _, _ = searches
+    listed(client)
+    assert listed(client, look=True) == [(DEVICE, 'Epson/ESC-POS', ['The printer cannot be reached'])]
+    fake.error = 0
+    monkeypatch.setattr(devices, 'retried', devices.retried - devices.LOOK_AUTO)
+    detected = []
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda: detected.append(1) or ([], []))
+
+    def errors(look=''):
+        return [p['errors'] for p in client.get(STATUS + look).get_json()['printers'] if p['path'] == DEVICE]
+    # Detected just before, without asking it
+    printer._last_scan_ts = 0
+    assert errors() == [['The printer cannot be reached']] and len(fake.addresses) == 1
+    assert errors('?look=auto') == [[]] and len(fake.addresses) == 2 and len(detected) == 2
+    # Not looked for again within a minute, the printers are not detected again
+    assert errors('?look=auto') == [[]] and len(detected) == 2
+
+
+def test_detection_that_began_before_a_look_is_not_its_answer(on_bluetooth, searches, monkeypatch):
+    fake = on_bluetooth(FakeEscpos())
+    fake.error = errno.EHOSTDOWN
+    client, _, _ = searches
+    listed(client)
+    assert listed(client, look=True) == [(DEVICE, 'Epson/ESC-POS', ['The printer cannot be reached'])]
+    fake.error = 0
+    monkeypatch.setattr(devices, 'retried', devices.retried - devices.LOOK_AUTO)
+    # A poll that asked the printer before the look ends once the look was made
+    asked, go_on, status = threading.Event(), threading.Event(), escpos.DRIVER.status
+
+    def told(*args):
+        try:
+            return status(*args)
+        finally:
+            if not asked.is_set():
+                asked.set()
+                go_on.wait(5)
+    monkeypatch.setattr(escpos.DRIVER, 'status', told)
+    printer._last_scan_ts = 0
+    polled = threading.Thread(target=client.application.test_client().get, args=(STATUS,))
+    polled.start()
+    assert asked.wait(5)
+    added = routes._added_printers
+
+    def polled_ended():
+        go_on.set()
+        polled.join(5)
+        return added()
+    monkeypatch.setattr(routes, '_added_printers', polled_ended)
+    data = client.get(STATUS + '?look=auto').get_json()
+    assert not polled.is_alive()
+    assert [p['errors'] for p in data['printers'] if p['path'] == DEVICE] == [[]]
 
 
 def test_last_answer_of_a_printer_that_got_a_job_is_kept_for_a_search(on_bluetooth, monkeypatch):

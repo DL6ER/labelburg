@@ -220,6 +220,25 @@ def test_busy_printer_is_scanned_again(client, monkeypatch):
     assert lp0(client.get('/labeldesigner/api/printer_status').get_json())['status_type'] == 'Reply to status request'
 
 
+def test_status_query_during_a_detection_waits_for_it(client, monkeypatch):
+    # Not detecting meanwhile, which finds the printer held by the status
+    # query of the first and tells it as printing
+    _only_lp0(monkeypatch)
+    monkeypatch.setattr(printer, '_last_scan_ts', 0)
+    monkeypatch.setattr(printer, '_cached_printers', [])
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
+    monkeypatch.setattr(ExclusiveUsbPrinter, 'status_seconds', 0.5)
+    client.application.config['PRINTER_PRINTER'] = '?'
+    result = {}
+    thread = threading.Thread(target=lambda: result.update(first=client.application.test_client().get('/labeldesigner/api/printer_status').get_json()))
+    thread.start()
+    time.sleep(0.1)
+    second = client.get('/labeldesigner/api/printer_status').get_json()
+    thread.join()
+    told = [next(p for p in status['printers'] if p['path'] == DEVICE)['status_type'] for status in (result['first'], second)]
+    assert told == ['Reply to status request'] * 2
+
+
 def test_configured_usb_printer_is_listed(client):
     # The label designer offers only the printers of the list
     status = client.get('/labeldesigner/api/printer_status').get_json()
