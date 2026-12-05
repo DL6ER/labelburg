@@ -1723,6 +1723,12 @@ def _adding_sheet(job_id: str, sheet: dict | None):
             _ADDING.discard(job_id)
 
 
+def _next_label(start: int, labels: int, label) -> int:
+    """The label of the sheet a print goes on at after labels from start,
+    on sheets of label."""
+    return (start - 1 + labels) % sheets.per_sheet(label) + 1
+
+
 def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None):
     """printer.process_queue(), which on a sheet of labels starts where the
     last print on it ended where asked to, worked out once the jobs before
@@ -1762,7 +1768,7 @@ def _noting_sheet(printer: PrinterQueue, labels: int, sheet: dict | None = None)
         finally:
             ended = lambda: run.sheet.update(ended=True)  # noqa: E731
             if printed:
-                _note_continue(device, label.identifier, (printer.start - 1 + labels) % per + 1, ended)
+                _note_continue(device, label.identifier, _next_label(printer.start, labels, label), ended)
             else:
                 with _GOING_ON:
                     ended()
@@ -1812,7 +1818,7 @@ def _going_on(device: str, read: tuple[dict, int] | None = None) -> dict:
         if sheet['ended']:
             continue
         start = sheet['start'] or at.get(sheet['label_size'], 1)
-        at[sheet['label_size']] = (start - 1 + sheet['labels']) % sheets.per_sheet(label_of(sheet['label_size'])) + 1
+        at[sheet['label_size']] = _next_label(start, sheet['labels'], label_of(sheet['label_size']))
     return {size: label for size, label in at.items() if label > 1}
 
 
@@ -1823,7 +1829,7 @@ def _goes_on_after(device: str, sheet: dict, goes_on: bool) -> int:
     request read where it went on."""
     if goes_on or sheet.get('ended'):
         return _going_on(device, _settings_read()).get(sheet['label_size'], 1)
-    return (sheet['start'] - 1 + sheet['labels']) % sheets.per_sheet(label_of(sheet['label_size'])) + 1
+    return _next_label(sheet['start'], sheet['labels'], label_of(sheet['label_size']))
 
 
 def _note_continue(device: str, label_size: str, at: int, then=None):
