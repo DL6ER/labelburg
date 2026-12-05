@@ -331,6 +331,18 @@ def test_usblp_printer_a_driver_knows_by_its_usb_ids_is_asked(usblp, monkeypatch
     assert [p['path'] for p in told['printers']] == ['file:///dev/usb/lp0', 'simulation'] and told['unknown'] == []
 
 
+def test_usblp_printer_a_driver_knows_is_resolved_once(usblp, monkeypatch):
+    plug, client = usblp
+    monkeypatch.setattr(dymo.DRIVER, 'status', lambda device, model, unconfirmed=False: {
+        'errors': [], 'path': device, 'model': model, 'status_type': 'Waiting to receive'})
+    resolved = []
+    real = printer.drivers.resolve
+    monkeypatch.setattr(printer.drivers, 'resolve', lambda device, *args: resolved.append(device) or real(device, *args))
+    plug('lp0', ids=(0x0922, 0x0020))
+    assert [p['model'] for p in status(client)['printers']] == ['DYMO/LabelWriter-450', 'QL-800']
+    assert resolved.count('file:///dev/usb/lp0') == 1
+
+
 def test_usblp_printer_of_no_maker_of_label_printers_is_neither_asked_nor_reported(usblp):
     plug, client = usblp
     plug('lp0', 'MFG:Acme;CMD:FOO;MDL:Bar;', (0x1234, 0x5678))
@@ -426,6 +438,16 @@ def test_a_driver_reaching_a_device_as_a_serial_port_claims_it(detected, pyusb, 
     monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
     pyusb.append(_untouched(Device(0x0001, vendor=0x3513, classes=(2, 10))))
     assert detected()['unknown'] == []
+
+
+def test_no_other_devices_are_looked_for_without_libusb(detected, monkeypatch):
+    def no_libusb():
+        raise backends.NoLibusb('No backend available')
+    looked = []
+    monkeypatch.setattr(devices, 'found_usb_printers', no_libusb)
+    monkeypatch.setattr(devices, 'found_usb_devices', lambda vendors: looked.append(vendors) or [])
+    told = detected()
+    assert told['unknown'] == [] and len(told['hints']) == 1 and looked == []
 
 
 def test_a_driver_reaching_the_devices_of_a_maker_as_serial_ports_claims_them(detected, pyusb, monkeypatch):  # noqa: F811

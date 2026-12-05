@@ -447,15 +447,16 @@ _cached_hints = []
 _cached_unknown = []
 
 
-def _usblp_printers() -> tuple[list[str], list[dict], list[str]]:
-    """usblp's devices to ask for their status, as file://..., the label
-    printers among them that no driver prints on and the hints for the other
-    printers, see unknown.left_out(). Asked are those a
+def _usblp_printers() -> tuple[dict[str, tuple | None], list[dict], list[str]]:
+    """usblp's devices to ask for their status, as file://... with their
+    driver and model where they were resolved, the label printers among them
+    that no driver prints on and the hints for the other printers, see
+    unknown.left_out(). Asked are those a
     driver knows by their device ID or USB IDs, and Brother's status request
     goes to printers that Brother's vendor ID or device ID names and those
     that tell neither, never to office printers: another printer may print
     it, a receipt printer takes ESC i as a cut."""
-    asked, other, hints = [], [], []
+    asked, other, hints = {}, [], []
     for dev in USB_PRINTER_DEVICES:
         if not os.path.exists(dev):
             continue
@@ -465,8 +466,10 @@ def _usblp_printers() -> tuple[list[str], list[dict], list[str]]:
         brother = unknown.brother(fields) or (ids[0] == BROTHER_VENDOR if ids else not device_id)
         if unknown.office(fields):
             logger.debug('Not asking %s, an office printer', dev)
-        elif brother or drivers.resolve(f'file://{dev}', 'Unknown')[1] in drivers.MODELS:
-            asked.append(f'file://{dev}')
+        elif brother:
+            asked[f'file://{dev}'] = None
+        elif (resolved := drivers.resolve(f'file://{dev}', 'Unknown'))[1] in drivers.MODELS:
+            asked[f'file://{dev}'] = resolved
         elif unknown.label_printer(fields, ids):
             other.append(unknown.on_usb(device_id, ids))
         else:
@@ -692,12 +695,13 @@ def get_ptr_status(config: Config, added=()):
                     # that usblp does not hold, e.g. all on macOS, those of a
                     # maker without a driver here told as unknown, see unknown.py
                     specs, other, hints = _usblp_printers()
+                    libusb = True
                     try:
                         found_usb, shared = devices.found_usb_printers()
                     except NoLibusb as e:
                         # Told once below the printers, which are still listed
                         logger.debug('No printers through PyUSB', exc_info=True)
-                        found_usb, shared = [], []
+                        found_usb, shared, libusb = [], [], False
                         hints.append(devices.unanswered_reason(e))
                     hints += [devices.shared_over_usbip(bus_id) for bus_id in shared]
                     for spec in found_usb:
@@ -710,20 +714,21 @@ def get_ptr_status(config: Config, added=()):
                         # A Brother printer telling no device ID or Brother's raster commands tells its model in the status
                         raster = spec.startswith(BROTHER_USB) and (not fields or 'PT-CBP' in fields.get('CMD', '').split(','))
                         if model in drivers.MODELS or raster:
-                            specs.append(spec)
+                            specs[spec] = None
                         elif unknown.label_printer(fields, ids := devices.usb_ids(spec)):
                             other.append(unknown.on_usb(device_id, ids))
                         elif not unknown.office(fields):
                             hints.append(unknown.left_out(unknown.on_usb(device_id, ids)))
-                    other += _other_usb_devices()
+                    if libusb:
+                        other += _other_usb_devices()
                     # The same kind of printer twice is told once
                     hints = list(dict.fromkeys(hints))
-                    for spec in specs:
+                    for spec, resolved in specs.items():
                         try:
                             # The configured model need not be the model of this
                             # printer. If it is busy before it ever answered, its
                             # model is unknown.
-                            driver, model = drivers.resolve(spec, 'Unknown')
+                            driver, model = resolved or drivers.resolve(spec, 'Unknown')
                             printer_state = driver.status(spec, model)
                             printer_state.setdefault('path', spec)
                             found_list.append(printer_state)
