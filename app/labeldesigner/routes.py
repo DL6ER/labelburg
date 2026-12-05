@@ -2184,14 +2184,7 @@ def _described(told: list[dict]):
         # Its connection can be closed after each use, see the setting save_energy
         printer['can_save_energy'] = drivers.for_model(model).keeps_connection(printer.get('path') or '', model)
         printer['settings'] = printer_settings.of_printer(kept, printer.get('path', ''), model)
-        # Where sheets of labels go on once the jobs in the queue printed
-        on_sheets = printer.get('path') and model in drivers.MODELS and drivers.for_model(model).capabilities(model)['sheets']
-        if on_sheets:
-            _keep_continue(printer['path'], retried=True)
-        if on_sheets and (going_on := _going_on(printer['path'], read)):
-            printer['settings'][printer_settings.CONTINUE_AT] = going_on
-        else:
-            printer['settings'].pop(printer_settings.CONTINUE_AT, None)
+        _tell_going_on(printer['settings'], printer.get('path'), model, read)
         drivers.for_model(model).note_settings(printer.get('path', ''), printer['settings'])
         printer.update(_as_set(printer, model, printer['settings']))
         # What the printer told of itself beyond its model, e.g. no cutter
@@ -2345,6 +2338,19 @@ def _loaded_tape(device: str, model: str, settings: dict) -> tape.Tape:
     return _tape_of(state, model, settings)
 
 
+def _tell_going_on(settings: dict, device: str | None, model: str, read: tuple[dict, int]):
+    """Put into settings where the sheets of labels of device go on once
+    the jobs in its queue printed, see _going_on() with read, left out where
+    its model takes no sheets."""
+    on_sheets = device and model in drivers.MODELS and drivers.for_model(model).capabilities(model)['sheets']
+    if on_sheets:
+        _keep_continue(device, retried=True)
+    if on_sheets and (going_on := _going_on(device, read)):
+        settings[printer_settings.CONTINUE_AT] = going_on
+    else:
+        settings.pop(printer_settings.CONTINUE_AT, None)
+
+
 def _sized(data: dict, loaded: tape.Tape) -> dict:
     """data with a label size: one left out or empty is that of the loaded
     tape where it is known, else LABEL_DEFAULT_SIZE as the printer's size of
@@ -2375,6 +2381,8 @@ def printer_settings_route():
         changes = printer_settings.checked(values, model, is_simulation(device), drivers.for_model(model).keeps_connection(device, model))
         repo = _get_repo_dir()
         with _saving(repo):
+            # As of the settings read here, see _settings_read()
+            saves = _saves
             data = printer_settings.changed(_kept_settings(changing=True), device, changes)
             if printer_settings.DEMO_MODEL in changes:
                 model = _demo_model(data)
@@ -2392,6 +2400,8 @@ def printer_settings_route():
     except ValueError as e:
         return _refused('Saving the settings', e, refusals.INVALID_INPUT)
     settings = printer_settings.of_printer(data, device, model)
+    # As the status tells it, after the jobs in the queue
+    _tell_going_on(settings, device, model, (data, saves))
     drivers.for_model(model).note_settings(device, settings)
     # Shown at once, from the last answer of the printer: asking it may take
     # long, the next status asks it

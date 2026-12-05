@@ -6,11 +6,12 @@ import io
 import json
 import re
 import struct
+import threading
 
 import pytest
 from PIL import Image
 
-from app.labeldesigner import ipp, printer, sheets
+from app.labeldesigner import ipp, print_queue, printer, sheets
 from app.labeldesigner.drivers.ipp import documents
 from app.labeldesigner.label_names import SIZES
 from tests.helpers import make_client, outcome
@@ -140,6 +141,27 @@ def test_status_tells_the_sheets_and_where_one_goes_on(client, shots):
     [demo] = [p for p in client.get(f'{API}/printer_status').get_json()['printers'] if p['path'] == 'simulation']
     assert demo['takes'][:2] == ['sheet-a4', 'sheet-l7160'] and demo['label_size'] == 'sheet-l7160'
     assert demo['settings']['continue_at'] == {'sheet-l7160': 3}
+
+
+def test_settings_tell_where_a_sheet_goes_on_as_the_status_does(client, monkeypatch, queued):
+    # After the jobs in the queue, also as another demo model is chosen
+    release = threading.Event()
+    release.set()
+    monkeypatch.setattr(printer._Simulator, '__call__', lambda self, image, name: release.wait(10))
+
+    def queued_job(start, labels):
+        return client.post(f'{API}/print', data={'label_size': 'sheet-l7160', 'text': TEXT, **DEMO, 'print_count': labels, 'sheet_start': start}).get_json()['job']
+    assert print_queue.get(queued_job(1, 2)).done.wait(10)
+    release.clear()
+    jobs = [queued_job('next', 3), queued_job('next', 1)]
+    told = []
+    for model in ('QL-800', 'Other/Office'):
+        answer = client.post(f'{API}/settings', data={'printer': 'simulation', 'demo_model': model}).get_json()
+        [demo] = [p for p in client.get(f'{API}/printer_status').get_json()['printers'] if p['path'] == 'simulation']
+        told.append((answer['settings'].get('continue_at'), demo['settings'].get('continue_at')))
+    release.set()
+    assert all(print_queue.get(job).done.wait(10) for job in jobs)
+    assert told == [(None, None), ({'sheet-l7160': 7}, {'sheet-l7160': 7})]
 
 
 def test_designer_gets_each_sheet(client):
