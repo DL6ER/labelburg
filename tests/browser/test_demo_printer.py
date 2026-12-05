@@ -83,6 +83,26 @@ def test_the_demo_printer_offers_every_model(designer):
     assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Other"] option', 'os => os.map(o => o.textContent)') == ['Office printer']
 
 
+def test_another_model_comes_with_its_calibration_at_once(designer):
+    # As the server tells them, before the printers are asked again, e.g. behind a look for printers
+    open_settings(designer)
+    held = []
+    designer.route('**/api/printer_status*', lambda route: held.append(route))
+    card = designer.locator('[data-card="0"]')
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(MODEL, 'Niimbot/B1')
+    designer.wait_for_function("() => labelEditor.S.printers[0].model === 'Niimbot/B1'", timeout=5000)
+    assert designer.evaluate('() => labelEditor.S.printers[0].calibration_kind') in ('narrow', 'wide', 'round')
+    card.locator('[data-cal-open]').wait_for()
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(MODEL, 'QL-800')
+    designer.wait_for_function("() => labelEditor.S.printers[0].model === 'QL-800' && !('calibration_kind' in labelEditor.S.printers[0])", timeout=5000)
+    assert card.locator('[data-cal-open]').count() == 0
+    for route in held:
+        with contextlib.suppress(Exception):
+            route.abort()
+
+
 def test_the_model_chosen_brings_its_tapes_and_prints_as_it(designer):
     open_settings(designer)
     with designer.expect_response('**/api/settings') as answer:

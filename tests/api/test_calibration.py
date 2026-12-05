@@ -150,6 +150,8 @@ def test_printers_without_calibration_are_refused(tmp_path):
 @pytest.mark.parametrize('label_size, kind', [('niimbot40x30', 'narrow'), ('niimbot50x30', 'wide'), ('niimbotd50', 'round')])
 def test_the_calibration_label_follows_the_roll(b1, label_size, kind):
     assert b1.get(URL, query_string={**B1, 'label_size': label_size}).get_json()['kind'] == kind
+    # Told as the roll is set by hand, as the status tells it
+    assert b1.post('/labeldesigner/api/settings', data={**B1, 'label_size': label_size}).get_json()['calibration_kind'] == kind
 
 
 USBIP, BT = 'usbip://192.0.2.7/1-1', 'bt://00:00:5E:00:53:01'

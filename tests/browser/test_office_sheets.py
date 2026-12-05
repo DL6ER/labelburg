@@ -634,6 +634,19 @@ def test_the_card_of_an_office_printer_on_a_sheet_of_one_label_has_no_position(d
     assert 'Sheets' in card and 'Position' not in card and 'If labels print off their place.' not in card
 
 
+@pytest.mark.parametrize('before, after, offered', [('sheet-l7160', 'sheet-a4', 0), ('sheet-a4', 'sheet-l7160', 1)])
+def test_another_sheet_tells_at_once_whether_it_can_be_calibrated(designer, server, app, before, after, offered):  # noqa: F811
+    # Without waiting for the status, e.g. behind a look for printers
+    office(designer, server, app, label_size=before)
+    open_settings(designer)
+    assert designer.locator('#setPrinters [data-cal-open]').count() == 1 - offered
+    held = held_status(designer)
+    with designer.expect_response('**/api/settings'):
+        designer.select_option('#setPrinters select[data-k="label_size"]', after)
+    designer.wait_for_function(f'() => document.querySelectorAll("#setPrinters [data-cal-open]").length === {offered}', timeout=5000)
+    given_up(held)
+
+
 def test_the_card_of_an_office_printer(designer, server, app):  # noqa: F811
     office(designer, server, app, label_size='sheet-l7160')
     open_settings(designer)

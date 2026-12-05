@@ -24,6 +24,8 @@ def test_settings_are_kept_per_printer_and_common(tmp_path):
     r = client.post(URL, data={'printer': 'tcp://a', 'label_size': '62', 'cut': 'last', 'quality': 'fast'})
     assert r.status_code == 200
     assert r.get_json()['settings'] == {'label_size': '62', 'cut': 'last', 'quality': 'fast'}
+    # It offers no calibration
+    assert 'calibration_kind' not in r.get_json()
     # Another printer has its own label size and cutting, the quality is
     # the same for all
     assert client.get(URL, query_string={'printer': 'tcp://b'}).get_json() == {'quality': 'fast'}

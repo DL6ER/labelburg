@@ -532,7 +532,9 @@ def test_test_sheet_is_printed_on_the_sheet_moved_as_set(tmp_path, laser):
 def test_a_sheet_of_one_label_is_not_calibrated(tmp_path, laser, label_size, kind):
     # It has no cut between labels for the scales of a test sheet to cross
     client = client_of(tmp_path, laser)
-    assert client.post(f'{API}/settings', data={'label_size': label_size}).status_code == 200
+    # The answer of the setting tells it as the status does
+    answer = client.post(f'{API}/settings', data={'label_size': label_size})
+    assert (answer.status_code, answer.get_json()['calibration_kind']) == (200, kind)
     [state] = [state for state in client.get(f'{API}/printer_status').get_json()['printers'] if state['path'] == laser.address]
     assert state['calibration_kind'] == kind
     if not kind:

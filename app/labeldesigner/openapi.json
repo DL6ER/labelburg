@@ -1667,6 +1667,21 @@
                     },
                     "tape": {
                       "$ref": "#/components/schemas/Tape"
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "Where `demo_model` changed: the model the demo printer prints as now."
+                    },
+                    "takes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Where `demo_model` changed: the label sizes that model takes, as `takes` of the printer status tells them."
+                    },
+                    "calibration_kind": {
+                      "type": "string",
+                      "description": "Of a printer that offers calibration: its calibration label for that tape, as `calibration_kind` of the printer status tells it."
                     }
                   }
                 }

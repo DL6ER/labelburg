@@ -2191,14 +2191,11 @@ def _described(told: list[dict]):
         # What the printer told of itself beyond its model, e.g. no cutter
         if model in drivers.MODELS and (own := drivers.for_model(model).device_capabilities(printer.get('path') or '', model)):
             printer['caps'] = own
-        if model in drivers.MODELS and drivers.for_model(model).capabilities(model)['calibration']:
-            printer['calibration'] = printer_settings.calibration_of(kept, printer.get('path', ''))
         # Labels are shown and printed on the tape in the printer
         printed_on = _tape_of(printer, model, printer['settings'])
         printer['tape'] = tape.describe(printed_on)
-        # Empty where its labels cannot be calibrated, e.g. a sheet of one label
-        if 'calibration' in printer:
-            printer['calibration_kind'] = drivers.for_model(model).calibration_kind(model, printed_on.id)
+        if kind := _calibration_kind(model, printed_on.id):
+            printer.update(calibration=printer_settings.calibration_of(kept, printer.get('path', '')), **kind)
         printer['takes'] = tape.takes(model)
         # What /api/feed does with that tape, where the model offers it
         feed = _feed_kind(printer.get('path') or '', model, printed_on.id) if model in drivers.MODELS else ''
@@ -2216,6 +2213,15 @@ def _described(told: list[dict]):
         job = progress.state(printer['path']) if printer.get('path') else None
         if job:
             printer['job'] = dict(printer.get('job') or {}, **job)
+
+
+def _calibration_kind(model: str, label_size: str) -> dict:
+    """calibration_kind of a printer of the model that offers calibration,
+    printing on label_size: empty where its labels cannot be calibrated,
+    e.g. a sheet of one label."""
+    if model in drivers.MODELS and drivers.for_model(model).capabilities(model)['calibration']:
+        return {'calibration_kind': drivers.for_model(model).calibration_kind(model, label_size)}
+    return {}
 
 
 @bp.route('/api/problem_report', methods=['GET'])
@@ -2385,7 +2391,9 @@ def printer_settings_route():
     # long, the next status asks it
     last = devices.status_cache.get(devices.lock_key(device), {})
     loaded = _tape_of(last, model, settings)
-    return jsonify({'success': True, 'settings': settings, 'tape': tape.describe(loaded)})
+    # The demo printer of another model prints as it, on the labels it takes
+    shown = {'model': model, 'takes': tape.takes(model)} if printer_settings.DEMO_MODEL in changes else {}
+    return jsonify({'success': True, 'settings': settings, 'tape': tape.describe(loaded), **shown, **_calibration_kind(model, loaded.id)})
 
 
 def _label_settings() -> dict:

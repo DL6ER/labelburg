@@ -7,7 +7,7 @@ import {
     printerLabel, printerName, isDemo, printerState, tapeLeft, sizeName, asksLength, isPtouch, isColorTape, detectTape, tapeState, CUTS, noCutter, cutShort,
     neverWhy, halfOf, chainOf, baseDesign, L, runsAlong, printerCaps, printJob, browserDateFormat, dateCodeExamples, settingsSaves,
     itemDesign, demoItem, originOf, kept, printerCut, cutText, leavesFirst, announcePrint, lineBusy, followJob, QUEUE, UNREACHABLE, SOURCE,
-    openLayer, closeLayer, loadPrinted, keptSub, printKeptAgain, IMAGE_GONE, keptLabel, withColors, SIZES, isPaper
+    openLayer, closeLayer, loadPrinted, keptSub, printKeptAgain, IMAGE_GONE, keptLabel, withColors, SIZES, isPaper, changedHere
 } from './core.js';
 import { openEditor, printerChanged } from './editor.js';
 import { fontButton, openFontMenu } from './fontmenu.js';
@@ -512,12 +512,18 @@ function saveSettings(p, changes) {
         // Plain paper names the sheet otherwise in the line under the label
         if ('cut_lines' in changes) printerChanged();
         if (!tape && !model && !('sensing' in changes)) return;
-        // The tape the server finds now, the status of all printers follows.
-        // Another model comes with a roll and cutting it takes.
+        // The tape the server finds now and whether it can be calibrated, the
+        // status of all printers follows. Another model comes with the labels,
+        // a roll and cutting it takes, and offers calibration where it tells it.
         settingsSaves.tapes++;
+        const told = Object.assign({ tape: answer.tape }, model ? { model: answer.model, takes: answer.takes, settings: answer.settings } : {},
+            'calibration_kind' in answer ? { calibration_kind: answer.calibration_kind } : {});
         [S.printer, ...S.printers].forEach(o => {
-            if (o && o.path === path) Object.assign(o, { tape: answer.tape }, model ? { settings: answer.settings } : {});
+            if (!o || o.path !== path) return;
+            if (model) delete o.calibration_kind;
+            Object.assign(o, told);
         });
+        changedHere(path, ['settings', 'tape', 'calibration_kind', ...(model ? ['model', 'takes'] : [])]);
         shown();
         host.refresh();
     }).catch(e => {
