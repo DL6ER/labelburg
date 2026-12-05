@@ -530,12 +530,15 @@ def test_label_printers_on_bluetooth_no_driver_prints_on_are_reported(nearby):
     assert 'Bluetooth name: B31\n' in b21['report'] and MAC not in str(b21) and 'H425040311' not in str(b21)
 
 
-def test_a_printer_on_bluetooth_the_next_search_does_not_find_is_no_longer_reported(nearby, monkeypatch):
+def test_a_printer_on_bluetooth_is_reported_until_three_searches_missed_it(nearby, monkeypatch):
     devices_found, status = nearby
     monkeypatch.setattr(printer, 'BLUETOOTH_INTERVAL', 0)
     devices_found.append({'address': MAC, 'name': 'B31-H425040311', 'le': True, 'services': []})
     assert [found['name'] for found in status()['unknown']] == ['Niimbot B31']
     devices_found.clear()
+    # A round of advertising it missed, then two
+    for _ in range(printer.UNKNOWN_KEPT - 1):
+        assert [found['name'] for found in status('?look=1')['unknown']] == ['Niimbot B31']
     assert status('?look=1')['unknown'] == []
 
 

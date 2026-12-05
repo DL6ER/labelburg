@@ -69,9 +69,11 @@ BLUETOOTH_DISCOVERY = True
 BLUETOOTH_SEARCH = 5.0
 BLUETOOTH_INTERVAL = 60
 _bluetooth: dict[str, str] = {}
-# Label printers the last search found there that no driver prints on, see
-# unknown.py, by address
-_bluetooth_unknown: dict[str, dict] = {}
+# Label printers the searches found there that no driver prints on, see
+# unknown.py, by address with the number of the search that found one last.
+# Kept for UNKNOWN_KEPT searches, as one may miss a round of advertising.
+UNKNOWN_KEPT = 3
+_bluetooth_unknown: dict[str, tuple[int, dict]] = {}
 # time.monotonic() of the last search started, None before the first; the
 # search running
 _bluetooth_searched = None
@@ -397,9 +399,11 @@ def _search_bluetooth(classic: bool = False):
             other[device['address']] = unclaimed
     with _bluetooth_lock:
         _bluetooth.update(found)
-        _bluetooth_unknown = other
         # Listed at the next status query, see get_ptr_status()
         _bluetooth_searches += 1
+        _bluetooth_unknown.update((address, (_bluetooth_searches, entry)) for address, entry in other.items())
+        _bluetooth_unknown = {address: kept for address, kept in _bluetooth_unknown.items()
+                              if _bluetooth_searches - kept[0] < UNKNOWN_KEPT}
 
 
 def bluetooth_searching() -> bool:
@@ -491,7 +495,7 @@ def unknown_printers(config: Config) -> list[dict]:
     if config.get('PRINTERS') or config['PRINTER_PRINTER'] != '?':
         return []
     with _bluetooth_lock:
-        found = _cached_unknown + list(_bluetooth_unknown.values())
+        found = _cached_unknown + [found for _, found in _bluetooth_unknown.values()]
     return [each for i, each in enumerate(found) if each not in found[:i]]
 
 
