@@ -579,7 +579,7 @@ def test_a_printer_without_a_device_id_is_not_asked_for_it_again_for_a_minute(de
     detected()
     # E.g. the label designer that follows it, its settings
     assert [devices.usb_device_id(PLAIN) for _ in range(3)] == ['', '', ''] and len(plain.asked) == 1
-    # Asked again after a minute, e.g. busy while the search asked it
+    # Asked again after a minute
     plain.device_id = QL700
     now = time.monotonic()
     monkeypatch.setattr(devices.time, 'monotonic', lambda: now + devices.NO_DEVICE_ID_KEPT)
@@ -603,18 +603,24 @@ class Meanwhile(dict):
     """The printers that told no device ID, of which another request keeps
     one while the detection goes through them."""
 
+    other = None
+
     def __iter__(self):
         for i, key in enumerate(dict.__iter__(self)):
-            if i == 0:
-                other = threading.Thread(target=devices._told, args=('0x1234:0x0002', ''))
-                other.start()
-                other.join(0.2)
+            if i == 0 and self.other is None:
+                self.other = threading.Thread(target=devices._told, args=('0x1234:0x0002', ''))
+                self.other.start()
+                self.other.join(0.2)
             yield key
 
 
 def test_a_printer_kept_meanwhile_does_not_fail_the_detection(monkeypatch):
-    monkeypatch.setattr(devices, '_no_device_id', Meanwhile({'0x1234:0x0001': time.monotonic()}))
+    meanwhile = Meanwhile({'0x1234:0x0001': time.monotonic()})
+    monkeypatch.setattr(devices, '_no_device_id', meanwhile)
     assert FOUND_USB_PRINTERS(backends.NO_DEVICES) == ([], [])
+    # Kept once the detection let go, before the test ends
+    meanwhile.other.join(5)
+    assert list(dict.keys(meanwhile)) == ['0x1234:0x0002']
 
 
 @pytest.mark.parametrize('error', [USBError(errno.EBUSY, 'Resource busy'), USBError(errno.EACCES, 'Access denied'),
