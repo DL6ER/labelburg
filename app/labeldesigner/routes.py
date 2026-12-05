@@ -1037,7 +1037,7 @@ def _queued(printer: PrinterQueue, *, run, title: str, source: str, labels: int,
         if isinstance(e, print_queue.Full):
             return _line_full(printer, str(e))
         raise
-    result = {'success': True, 'queued': True, 'job': job.id, 'state': job.state, 'start': print_queue.START, 'labels': labels, 'title': title,
+    result = {'success': True, 'queued': True, 'job': job.id, 'state': job.told()['state'], 'start': print_queue.START, 'labels': labels, 'title': title,
               **(extra or {})}
     # Where its sheet goes on after it, as the status tells it: the label
     # designer asks where its next print starts without waiting for one
@@ -2874,12 +2874,23 @@ PRINT_PARAMETERS = ('printer', 'model', 'print_count', 'source', 'return_format'
 PRINTER_PARAMETERS = ('high_res', 'fast_printing', 'leaves_first', 'cut', 'cut_once', 'half_cut', 'chain')
 
 
+def _once_kept(job_id: str, read):
+    """What read() finds of a label printed, read again where its job ended
+    but its end hook had not kept it yet."""
+    asked = time.monotonic()
+    found = read()
+    job = print_queue.wait_kept(job_id, print_store.LOCK_TIMEOUT) if found is None else None
+    if job is not None and job.done_at is not None and job.done_at >= asked:
+        found = read()
+    return found
+
+
 def _history_entry(job_id: str) -> tuple[dict | None, object]:
     """The entry of a label printed, else None and the answer why there is
     none."""
     if not _keeping():
         return None, _fail(print_store.NOT_KEPT, 404)
-    entry = print_store.entry(job_id)
+    entry = _once_kept(job_id, lambda: print_store.entry(job_id))
     if entry is None:
         return None, _fail(print_store.NO_SUCH_ENTRY, 404)
     return entry, None
@@ -2998,7 +3009,7 @@ def history_preview(job_id):
     # Read for each row of the list, the history file is not
     if not _keeping():
         return _fail(print_store.NOT_KEPT, 404)
-    path = print_store.preview_path(job_id)
+    path = _once_kept(job_id, lambda: print_store.preview_path(job_id))
     if path is None:
         return _fail(print_store.NO_SUCH_ENTRY, 404)
     return send_file(path, mimetype='image/png')
