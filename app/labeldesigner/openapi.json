@@ -5440,7 +5440,7 @@
                     },
                     "name": {
                       "type": "string",
-                      "description": "Maker and model as far as the printer tells them, e.g. `DYMO LabelWriter 550` or `Niimbot B31`."
+                      "description": "Maker and model as far as the printer tells them, e.g., `DYMO LabelWriter 550` or `Niimbot B31`."
                     },
                     "report": {
                       "type": "string",
