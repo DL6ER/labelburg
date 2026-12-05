@@ -604,6 +604,18 @@ def test_a_known_printer_whose_device_id_read_fails_keeps_the_one_it_told(detect
     assert [p['path'] for p in told['printers']] == ['simulation'] and laser.endpoints[1].written == []
 
 
+def test_a_printer_that_answered_no_device_id_takes_none_another_one_told(pyusb, monkeypatch):  # noqa: F811
+    # Its key told by another printer before, e.g. of the same model without a serial number
+    monkeypatch.setitem(devices._usb_device_ids, devices._usb_key(PLAIN), QL700)
+    plain = Device(0x2042, serial='000B2', device_id=QL700)
+
+    def stall(*args):
+        raise USBError(errno.EPIPE, 'Pipe error')
+    plain.ctrl_transfer = stall
+    pyusb.append(plain)
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(PLAIN, '')], [])
+
+
 def test_a_detection_reads_the_printers_linux_shares_once(detected, pyusb, monkeypatch):  # noqa: F811
     read = []
     monkeypatch.setattr(backends, '_shared_bus_ids', lambda: read.append(1) or set())

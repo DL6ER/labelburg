@@ -533,8 +533,9 @@ def found_usb_printers(listed) -> tuple[list[tuple[str, str]], list[str]]:
     for spec, told in printers:
         if told:
             _usb_device_ids[_usb_key(spec)] = told
-    # A read that told none, e.g. busy, takes the one it told last, e.g. of an office printer
-    return [(spec, told or known_device_id(spec)) for spec, told in printers], shared
+    # Only a read that failed, e.g. busy, takes the one it told last, e.g. of
+    # an office printer. One that answered none, e.g. a stall, stays without.
+    return [(spec, known_device_id(spec) if told is None else told) for spec, told in printers], shared
 
 
 def found_usb_devices(listed, vendors) -> list[tuple[int, int]]:
