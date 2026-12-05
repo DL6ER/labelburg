@@ -646,6 +646,24 @@ def test_a_printer_that_stalls_on_the_device_id_request_is_kept_as_telling_none(
     assert [devices.usb_device_id(PLAIN) for _ in range(2)] == ['', ''] and len(asked) == 1
 
 
+def test_a_printer_on_usb_that_is_not_there_is_not_looked_for_again_for_a_minute(pyusb, monkeypatch):  # noqa: F811
+    listings = []
+    fake = sys.modules['usb'].core
+    find = fake.find
+    monkeypatch.setattr(fake, 'find', lambda **kwargs: listings.append(kwargs) or find(**kwargs))
+    assert [devices.usb_device_id(PLAIN) for _ in range(3)] == ['', '', ''] and len(listings) == 1
+
+
+def test_a_printer_on_usb_is_not_looked_for_again_for_a_minute_without_libusb(monkeypatch):
+    looked = []
+
+    def no_libusb():
+        looked.append(1)
+        raise backends.NoLibusb('No backend available')
+    monkeypatch.setattr(backends, '_libusb', no_libusb)
+    assert [devices.usb_device_id(PLAIN) for _ in range(3)] == ['', '', ''] and len(looked) == 1
+
+
 def test_a_detection_reads_the_printers_linux_shares_once(detected, pyusb, monkeypatch):  # noqa: F811
     read = []
     monkeypatch.setattr(backends, '_shared_bus_ids', lambda: read.append(1) or set())

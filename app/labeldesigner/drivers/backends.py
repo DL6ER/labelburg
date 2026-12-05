@@ -325,8 +325,9 @@ def _device_id(usb, device) -> str | None:
 
 def device_id(device_specifier: str) -> str | None:
     """The IEEE 1284 device ID of the printer usb://..., empty when it tells
-    none, None when it could not be asked, e.g. not there. Asking claims its
-    interface, so a printer that usblp holds tells it only as /dev/usb/lp<N>."""
+    none or is not there, None when it could not be asked, see _device_id().
+    Asking claims its interface, so a printer that usblp holds tells it only
+    as /dev/usb/lp<N>."""
     try:
         import usb.core
         import usb.util
@@ -334,7 +335,7 @@ def device_id(device_specifier: str) -> str | None:
     except Exception:
         # Also no PyUSB backend, e.g. no libusb
         logger.debug('No device ID of %s', device_specifier, exc_info=True)
-        return None
+        return ''
 
 
 def _shared_bus_ids() -> set[str]:
