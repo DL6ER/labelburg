@@ -73,7 +73,8 @@ MOST_SERVICES = 8
 
 
 def _serial(word: str) -> bool:
-    return len(word) >= 6 and sum(c.isdigit() for c in word) >= 5
+    # As devices.device_name() tells a serial number from a model, e.g. ZT41042
+    return sum(c.isdigit() for c in word) >= devices.SERIAL_DIGITS
 
 
 def clean(text: str) -> str:
@@ -139,12 +140,11 @@ def on_usb(device_id: str, ids: tuple[int, int] | None) -> dict:
     named = {word.upper() for word in _WORD.findall(f'{maker} {model}')}
     if not {word.upper() for word in _WORD.findall(told.get('DES', ''))} <= named:
         del told['DES']
-    if not maker and ids:
-        maker = LABEL_MAKERS.get(ids[0], '')
-        model = model or PRODUCTS.get(ids, '')
-    if model and maker.upper() not in model.upper():
-        model = f'{maker} {model}'
-    return {'where': 'usb', 'name': model or (f'{maker} printer' if maker else ON_USB),
+    vendor = LABEL_MAKERS.get(ids[0], '') if ids else ''
+    maker = '' if maker.casefold() in devices.NO_MAKER else maker or vendor
+    # Named as the printer list names printers, see devices.device_name()
+    name = devices.device_name(f"MFG:{maker};MDL:{model or PRODUCTS.get(ids, '')};CMD:{fields.get('CMD', '')};", vendor)
+    return {'where': 'usb', 'name': name or (f'{maker} printer' if maker else ON_USB),
             'usb_id': f'{ids[0]:04x}:{ids[1]:04x}' if ids else '', 'device_id': told}
 
 

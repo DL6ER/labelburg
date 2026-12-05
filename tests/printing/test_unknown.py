@@ -105,6 +105,12 @@ def test_no_report_tells_other_fields(device_id, secret):
     assert secret.lower() not in told(found).lower()
 
 
+def test_a_model_with_digits_is_named_as_the_printer_list_names_printers():
+    found = unknown.on_usb('MFG:Zebra Technologies;CMD:EPL2;MDL:ZT41042;', (0x0a5f, 0x0099))
+    assert found['name'] == devices.device_name('MFG:Zebra Technologies;CMD:EPL2;MDL:ZT41042;', 'Zebra') == 'Zebra ZT41042'
+    assert found['device_id']['MDL'] == 'ZT41042'
+
+
 def test_a_description_repeating_maker_and_model_is_told():
     assert unknown.on_usb('MFG:Zebra;MDL:ZD421;DES:ZEBRA zd421;', None)['device_id']['DES'] == 'ZEBRA zd421'
 
