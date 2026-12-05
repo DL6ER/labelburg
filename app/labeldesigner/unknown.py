@@ -137,7 +137,7 @@ def asks_brother(fields: dict, ids: tuple[int, int] | None) -> bool:
     """Whether a printer no driver claims gets Brother's status request, which
     tells its model: one of Brother's that names PT-CBP or tells no device ID."""
     of_brother = brother(fields) or (ids[0] == BROTHER_VENDOR if ids else not fields)
-    return of_brother and (not fields or 'PT-CBP' in _commands(fields))
+    return of_brother and (not fields or 'PT-CBP' in (command.upper() for command in _commands(fields)))
 
 
 def label_maker(ids: tuple[int, int]) -> bool:

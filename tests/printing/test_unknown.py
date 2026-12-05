@@ -357,6 +357,13 @@ def test_usblp_printer_with_brothers_vendor_id_is_asked_also_where_its_device_id
     assert UsbPrinter.written == [('file:///dev/usb/lp0', STATUS_REQUEST)]
 
 
+def test_brother_printer_naming_pt_cbp_in_small_letters_is_sent_brothers_status_request(usblp):
+    plug, client = usblp
+    plug('lp0', 'MFG:Brother;CMD:pt-cbp;MDL:QL-9999;', (0x04f9, 0x2099))
+    status(client)
+    assert UsbPrinter.written == [('file:///dev/usb/lp0', STATUS_REQUEST)]
+
+
 @pytest.mark.parametrize('device_id', ['MFG:Brother;MDL:QL-1234;CLS:PRINTER;', 'MFG:Brother;CMD:PT-RASTER;MDL:QL-1234;'])
 def test_brother_printer_with_a_device_id_is_sent_brothers_status_request_only_for_pt_cbp(usblp, device_id):
     plug, client = usblp
