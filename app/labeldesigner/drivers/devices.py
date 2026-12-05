@@ -419,8 +419,12 @@ def usb_device_id(device_specifier: str, connect: bool = True) -> str:
             if time.monotonic() - _no_device_id.get(key, -NO_DEVICE_ID_KEPT) < NO_DEVICE_ID_KEPT:
                 return ''
             from . import backends
-            _told(key, backends.device_id(device_specifier))
-        return _usb_device_ids.get(key, '')
+            told = backends.device_id(device_specifier)
+            # Only an answer is kept, not a read that failed, e.g. busy
+            if told is not None:
+                _told(key, told)
+            return told or ''
+        return _usb_device_ids[key]
     name = _usblp_name(device_specifier)
     if name is None:
         return ''
@@ -536,13 +540,14 @@ def found_usb_printers(listed) -> tuple[list[tuple[str, str]], list[str]]:
     from . import backends
     printers, shared = backends.found_printers(listed)
     for spec, told in printers:
-        _told(_usb_key(spec), told)
+        if told is not None:
+            _told(_usb_key(spec), told)
     # Forgotten once a printer is gone, e.g. to be plugged in again
     found = {_usb_key(spec) for spec, _ in printers}
     with _no_device_id_lock:
         for key in [key for key in _no_device_id if key not in found]:
             del _no_device_id[key]
-    return printers, shared
+    return [(spec, told or '') for spec, told in printers], shared
 
 
 def _told(key: str, told: str):

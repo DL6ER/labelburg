@@ -303,23 +303,27 @@ def _find(usb, device_specifier: str, interface_class: int = 7):
     raise FileNotFoundError(errno.ENODEV, 'Device not found', device_specifier)
 
 
-def _device_id(usb, device) -> str:
+def _device_id(usb, device) -> str | None:
     """The IEEE 1284 device ID of a printer, e.g. MFG:EPSON;CMD:ESC/POS;
     MDL:TM-T20II;..., asked with GET_DEVICE_ID of the printer class, for
-    which PyUSB claims the interface. Empty when it does not tell."""
+    which PyUSB claims the interface. Empty when it tells none, None when it
+    could not be asked, e.g. busy."""
     try:
         interface = usb.util.find_descriptor(device.get_active_configuration(), bInterfaceClass=7)
         answer = bytes(device.ctrl_transfer(0xA1, 0, 0, interface.bInterfaceNumber << 8 | interface.bAlternateSetting, 1024, 1000))
-    except (AttributeError, NotImplementedError, ValueError, usb.core.USBError):
+    except AttributeError:
+        # No printer interface to ask
         return ''
+    except (NotImplementedError, ValueError, usb.core.USBError):
+        return None
     # Its length first, big-endian, the two bytes included
     return answer[2:int.from_bytes(answer[:2], 'big')].decode('ascii', 'replace')
 
 
-def device_id(device_specifier: str) -> str:
-    """The IEEE 1284 device ID of the printer usb://..., empty when it is not
-    there or does not tell. Asking claims its interface, so a printer that
-    usblp holds on Linux tells it only as /dev/usb/lp<N>."""
+def device_id(device_specifier: str) -> str | None:
+    """The IEEE 1284 device ID of the printer usb://..., empty when it tells
+    none, None when it could not be asked, e.g. not there. Asking claims its
+    interface, so a printer that usblp holds tells it only as /dev/usb/lp<N>."""
     try:
         import usb.core
         import usb.util
@@ -327,7 +331,7 @@ def device_id(device_specifier: str) -> str:
     except Exception:
         # Also no PyUSB backend, e.g. no libusb
         logger.debug('No device ID of %s', device_specifier, exc_info=True)
-        return ''
+        return None
 
 
 def _shared_bus_ids() -> set[str]:
@@ -377,7 +381,7 @@ def found_printers(listed: Listing) -> tuple[list[tuple[str, str]], list[str]]:
     return found, shared
 
 
-def _found_printer(usb, printer, is_port: bool) -> tuple[str, str] | None:
+def _found_printer(usb, printer, is_port: bool) -> tuple[str, str | None] | None:
     """usb://... and the device ID of a printer of the listing, None for one
     PyUSB cannot print on."""
     try:

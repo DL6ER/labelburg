@@ -616,6 +616,20 @@ def test_a_printer_kept_meanwhile_does_not_fail_the_detection(monkeypatch):
     assert FOUND_USB_PRINTERS(backends.NO_DEVICES) == ([], [])
 
 
+def test_a_failed_read_of_the_device_id_is_not_kept(pyusb):  # noqa: F811
+    plain = _counted(Device(0x2042, serial='000B2', device_id=QL700))
+    transfer = plain.ctrl_transfer
+
+    def busy(*args):
+        plain.ctrl_transfer = transfer
+        raise USBError('Resource busy')
+    plain.ctrl_transfer = busy
+    pyusb.append(plain)
+    assert devices.usb_device_id(PLAIN) == ''
+    # Asked again at once: only an empty answer is kept
+    assert devices.usb_device_id(PLAIN) == QL700
+
+
 def test_a_detection_reads_the_printers_linux_shares_once(detected, pyusb, monkeypatch):  # noqa: F811
     read = []
     monkeypatch.setattr(backends, '_shared_bus_ids', lambda: read.append(1) or set())
