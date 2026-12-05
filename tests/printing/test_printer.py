@@ -239,6 +239,139 @@ def test_status_query_during_a_detection_waits_for_it(client, monkeypatch):
     assert told == ['Reply to status request'] * 2
 
 
+def test_status_queries_that_waited_for_a_detection_take_its_printers(client, monkeypatch):
+    # Also of a busy printer, which the next query detects again: those
+    # waiting meanwhile do not detect one after the other
+    _only_lp0(monkeypatch)
+    monkeypatch.setattr(printer, '_last_scan_ts', 0)
+    monkeypatch.setattr(printer, '_cached_printers', [])
+    client.application.config['PRINTER_PRINTER'] = '?'
+    inside, go_on, detected = threading.Event(), threading.Event(), []
+
+    def found():
+        detected.append(1)
+        inside.set()
+        go_on.wait(5)
+        return [], []
+    monkeypatch.setattr(devices, 'found_usb_printers', found)
+
+    class Arriving:
+        """printer._detecting, telling each query that comes to it."""
+        lock, came = threading.Lock(), threading.Semaphore(0)
+
+        def __enter__(self):
+            self.came.release()
+            return self.lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self.lock.__exit__(*exc)
+    arriving = Arriving()
+    monkeypatch.setattr(printer, '_detecting', arriving)
+    told = []
+
+    def asked():
+        status = client.application.test_client().get('/labeldesigner/api/printer_status').get_json()
+        told.append(next(p for p in status['printers'] if p['path'] == DEVICE)['status_type'])
+    with devices.device_lock(DEVICE):
+        queries = [threading.Thread(target=asked) for _ in range(3)]
+        queries[0].start()
+        assert inside.wait(5)
+        for query in queries[1:]:
+            query.start()
+        assert all(arriving.came.acquire(timeout=5) for _ in queries)
+        go_on.set()
+        for query in queries:
+            query.join(5)
+    assert (len(detected), told) == (1, ['Printing'] * 3)
+    # The next one detects again
+    status = client.get('/labeldesigner/api/printer_status').get_json()
+    assert next(p for p in status['printers'] if p['path'] == DEVICE)['status_type'] == 'Reply to status request'
+    assert len(detected) == 2
+
+
+def _held_query(monkeypatch, error: int = 0) -> tuple[threading.Event, threading.Event]:
+    """lp0 as detected before, the first status query of it held: asked is
+    set once it holds the device, which it opens once go_on is set, or fails
+    to with error where given."""
+    _only_lp0(monkeypatch)
+    monkeypatch.setattr(printer, '_cached_printers', [{'path': DEVICE, 'model': 'QL-800'}])
+    monkeypatch.setattr(printer, '_status_queries', {})
+    monkeypatch.setattr(printer, '_last_states', {})
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
+    asked, go_on = threading.Event(), threading.Event()
+
+    def opened(device):
+        if not asked.is_set():
+            asked.set()
+            go_on.wait(5)
+        if error:
+            raise OSError(error, os.strerror(error), device)
+        return ExclusiveUsbPrinter(device)
+    monkeypatch.setattr(backends, 'KernelPrinter', opened)
+    return asked, go_on
+
+
+def _detected_while_followed(client, monkeypatch, error: int = 0) -> list[dict]:
+    """lp0 as a detection tells it while the label designer follows it, see
+    _held_query(): its status query goes on once the detection looks at the
+    status queries."""
+    asked, go_on = _held_query(monkeypatch, error)
+    client.application.config['PRINTER_PRINTER'] = '?'
+    detecting = threading.current_thread()
+
+    class Looking:
+        """printer._status_queries_lock, telling that the detection looks."""
+        lock = threading.Lock()
+
+        def __enter__(self):
+            if threading.current_thread() is detecting:
+                go_on.set()
+            return self.lock.__enter__()
+
+        def __exit__(self, *exc):
+            return self.lock.__exit__(*exc)
+    monkeypatch.setattr(printer, '_status_queries_lock', Looking())
+    followed = threading.Thread(target=client.application.test_client().get, args=(f'/labeldesigner/api/printer_status?printer={DEVICE}',))
+    followed.start()
+    assert asked.wait(5)
+    monkeypatch.setattr(printer, '_last_scan_ts', 0)
+    status = client.get('/labeldesigner/api/printer_status').get_json()
+    go_on.set()
+    followed.join(5)
+    return [p for p in status['printers'] if p['path'] == DEVICE]
+
+
+def test_detection_takes_the_answer_of_a_status_query_of_the_printer_it_follows(client, monkeypatch):
+    # The label designer follows a printer on USB: a detection while its
+    # status query holds the device does not tell it as printing
+    assert [p['status_type'] for p in _detected_while_followed(client, monkeypatch)] == ['Reply to status request']
+
+
+def test_detection_asks_a_printer_whose_status_query_failed_itself(client, monkeypatch):
+    # A device file left without a printer is not listed, as without that query
+    assert _detected_while_followed(client, monkeypatch, errno.ENOENT) == []
+
+
+def test_printer_whose_status_query_did_not_end_for_a_detection_is_detected_again(client, monkeypatch):
+    # Told as being asked, not for 10 s
+    asked, go_on = _held_query(monkeypatch)
+    monkeypatch.setattr(printer, 'FOLLOW_WAIT', 0)
+    detected = []
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda: detected.append(1) or ([], []))
+    client.application.config['PRINTER_PRINTER'] = '?'
+
+    def lp0():
+        status = client.get('/labeldesigner/api/printer_status').get_json()
+        return next(p for p in status['printers'] if p['path'] == DEVICE)['status_type']
+    client.application.test_client().get(f'/labeldesigner/api/printer_status?printer={DEVICE}')
+    assert asked.wait(5)
+    monkeypatch.setattr(printer, '_last_scan_ts', 0)
+    assert lp0() == printer.ASKING
+    go_on.set()
+    printer._status_queries[DEVICE].result(5)
+    assert (lp0(), len(detected)) == ('Reply to status request', 2)
+
+
 def test_configured_usb_printer_is_listed(client):
     # The label designer offers only the printers of the list
     status = client.get('/labeldesigner/api/printer_status').get_json()

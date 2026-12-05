@@ -506,6 +506,23 @@ def _state_of(future, model: str, device: str) -> dict:
     return _asking(device, model)
 
 
+def _running_answer(device: str, model: str) -> dict | None:
+    """The answer of a status query of device running now, e.g. of the
+    label designer that follows it, which holds the printer meanwhile: waited
+    for as status_of_printer() does. None where none runs or it did not
+    answer."""
+    key = devices.lock_key(device)
+    with _status_queries_lock:
+        running = next(((asked, future) for asked, future in _status_queries.items()
+                        if not future.done() and devices.lock_key(asked) == key), None)
+    if running is None:
+        return None
+    asked, future = running
+    concurrent.futures.wait([future], timeout=FOLLOW_WAIT)
+    state = dict(_state_of(future, model, asked))
+    return None if state.get('status_type') == devices.FAILED_STATUS_TYPE else state
+
+
 def _configured_states(printers) -> list[dict]:
     """The status of each configured (model, device), in their order."""
     with _status_queries_lock:
@@ -619,13 +636,14 @@ def get_ptr_status(config: Config, added=()):
             }
         # If device_specifier is the default '?', try to auto-detect multiple printers
         if device_specifier == '?':
-            on_bluetooth = _bluetooth_printers()
-            # One detection at a time: a status query meanwhile takes its printers,
-            # or detects again where a look for printers came after it began
+            # One detection at a time: a status query that waited for one takes its
+            # printers, or detects again where a look for printers came after it began
+            seen = _scan_began
             with _detecting:
+                on_bluetooth = _bluetooth_printers()
                 now = time.time()
                 # Refresh cache every 10 seconds and after a look for printers
-                if now - _last_scan_ts > 10 or devices.retried > _scan_began:
+                if _scan_began == seen and now - _last_scan_ts > 10 or devices.retried > _scan_began:
                     began = time.monotonic()
                     logger.debug('Auto-detecting printers: scanning local USB and network')
                     found_list = []
@@ -658,7 +676,8 @@ def get_ptr_status(config: Config, added=()):
                             # printer. If it is busy before it ever answered, its
                             # model is unknown.
                             driver, model = drivers.resolve(spec, 'Unknown')
-                            printer_state = driver.status(spec, model)
+                            # Not asked twice: a status query running now tells it
+                            printer_state = _running_answer(spec, model) or driver.status(spec, model)
                             printer_state.setdefault('path', spec)
                             found_list.append(printer_state)
                             logger.debug('Found compatible printer at %s -> %s', spec, printer_state.get('model'))
@@ -696,7 +715,7 @@ def get_ptr_status(config: Config, added=()):
                         logger.debug('Failed to read ARP table for network printer detection', exc_info=True)
                     for spec, model, unconfirmed, driver in candidates:
                         try:
-                            printer = driver.status(spec, model, unconfirmed)
+                            printer = _running_answer(spec, model) or driver.status(spec, model, unconfirmed)
                         except driver.errors as e:
                             devices.log_unanswered(spec, e)
                             printer = devices.failed_printer_state(spec, e, model)
@@ -709,9 +728,9 @@ def get_ptr_status(config: Config, added=()):
                     _cached_printers = found_list
                     _cached_hints = hints
                     _scan_began = began
-                    # A printer busy with a job is scanned again with the next
-                    # query instead of being shown as printing for 10 s
-                    busy = any(p.get('status_type') == devices.BUSY_STATUS_TYPE for p in found_list)
+                    # A printer busy with a job, or still being asked, is scanned again
+                    # with the next query instead of being shown so for 10 s
+                    busy = any(p.get('status_type') in (devices.BUSY_STATUS_TYPE, ASKING) for p in found_list)
                     _last_scan_ts = 0 if busy else now
             # Prepare response: include list of printers and a top-level status for the first one (compatibility)
             # Ensure simulator printer is always present
