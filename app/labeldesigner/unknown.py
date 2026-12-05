@@ -38,6 +38,9 @@ OFFICE = re.compile(r'(PCL|POSTSCRIPT|PS$|PDF|URF|PWG|ESCPL2|ESCPR|BJ|LIPS|PJL|H
 LABEL_COMMANDS = re.compile(r'(ZPL|EPL|TSPL|CPCL|DPL|ESC/?POS|PT-|XPP)', re.IGNORECASE)
 # Makers of label printers as device IDs name them
 LABEL_MFG = re.compile(r'(DYMO|TSC|NIIMBOT|ZEBRA|DATAMAX|SATO|CAB|KING ?JIM)\b', re.IGNORECASE)
+# Lines of label printers of makers of office printers, which may name
+# office commands: Epson's ColorWorks, Brother's QL, PT and TD
+LABEL_LINES = re.compile(r'\b(TM-C|CW-C|QL-|PT-[A-Z]?|TD-)\d', re.IGNORECASE)
 # Niimbot's models by niimbluelib (MIT), those a driver prints on left out
 # by on_bluetooth(). They tell <model>-<serial number> as their name; models
 # of two characters count only with Niimbot's service, other devices may be
@@ -85,11 +88,17 @@ def _commands(fields: dict) -> list[str]:
     return [command.strip() for command in fields.get('CMD', '').split(',') if command.strip()]
 
 
+def _label_line(fields: dict) -> bool:
+    """Whether a device ID names a maker of label printers or a line of them."""
+    return bool(LABEL_MFG.match(fields.get('MFG', '').strip()) or LABEL_LINES.search(fields.get('MDL', '')))
+
+
 def office(fields: dict) -> bool:
     """Whether a device ID, by its fields, is one of an office printer: it
-    names the commands of one and none of a label printer."""
+    names the commands of one and neither those nor the line of a label printer."""
     commands = _commands(fields)
-    return any(OFFICE.match(command) for command in commands) and not any(LABEL_COMMANDS.match(command) for command in commands)
+    return (any(OFFICE.match(command) for command in commands) and not _label_line(fields)
+            and not any(LABEL_COMMANDS.match(command) for command in commands))
 
 
 def label_printer(fields: dict, ids: tuple[int, int] | None) -> bool:
@@ -98,8 +107,7 @@ def label_printer(fields: dict, ids: tuple[int, int] | None) -> bool:
     label printers or that names their commands, never an office printer."""
     if office(fields):
         return False
-    return bool(ids and label_maker(ids) or LABEL_MFG.match(fields.get('MFG', '').strip())
-                or any(LABEL_COMMANDS.match(command) for command in _commands(fields)))
+    return bool(ids and label_maker(ids) or _label_line(fields) or any(LABEL_COMMANDS.match(command) for command in _commands(fields)))
 
 
 def brother(fields: dict) -> bool:

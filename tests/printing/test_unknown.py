@@ -20,6 +20,8 @@ EPL = 'MFG:Printer;MDL:Thermal Printer;CMD:EPL;'
 LASER = 'MFG:Brother;CMD:PJL,PCL,PCLXL,URF;MDL:HL-L2350DW series;CLS:PRINTER;'
 INKJET = 'MFG:EPSON;CMD:ESCPL2,BDC,D4,D4PX,ESCPR7,END4,GENEP;MDL:XP-2100 Series;CLS:PRINTER;'
 QL700 = 'MFG:Brother;CMD:PT-CBP;MDL:QL-700;CLS:PRINTER;'
+# A label printer whose commands are those of Epson's inkjets
+COLORWORKS = 'MFG:EPSON;CMD:ESCPL2,BDC,D4,D4PX,ESCPR7;MDL:TM-C3500;CLS:PRINTER;'
 # Lasers the computer draws for, a printer telling PJL only, with their USB IDs
 HOST_BASED = [('MFG:Brother;CMD:PJL,HBP;MDL:HL-1110 series;CLS:PRINTER;', (0x04f9, 0x0054)),
               ('MFG:Samsung;CMD:SPL,FWV,PIC,BDN,EXT;MDL:ML-2160 Series;CLS:PRINTER;', (0x04e8, 0x330f)),
@@ -119,7 +121,7 @@ def test_a_usb_device_without_a_device_id_is_named_by_its_maker():
     (LASER, True), (INKJET, True), ('MFG:Canon;CMD:BJL,BJRaster3,BSCCe,IVEC;MDL:MG3600 series;', True),
     ('MFG:HP;CMD:PJL,PML,POSTSCRIPT,PCLXL,PCL;MDL:LaserJet;', True), ('MFG:Apple;CMD:URF;', True),
     *[(device_id, True) for device_id, _ in HOST_BASED],
-    (DYMO, False), (EPL, False), (QL700, False), ('MFG:Zebra Technologies;CMD:ZPL;MDL:GK420t;', False), ('', False),
+    (DYMO, False), (EPL, False), (QL700, False), (COLORWORKS, False), ('MFG:Brother;CMD:PCL;MDL:TD-4550DNWB;', False), ('MFG:Zebra Technologies;CMD:ZPL;MDL:GK420t;', False), ('', False),
     # A label printer that takes PJL jobs too
     ('MFG:Brother;CMD:PT-CBP,PJL;MDL:TD-4550DNWB;', False)])
 def test_office_printers_are_known_by_their_commands(device_id, office):
@@ -282,6 +284,13 @@ def test_usblp_printer_of_another_maker_is_not_sent_brothers_status_request(usbl
     assert dymo == unknown.entry(unknown.on_usb(DYMO, (0x0922, 0x0028)), client.application.extensions['build'])
     assert set(dymo) == {'where', 'name', 'report', 'report_url'} and (dymo['where'], dymo['name']) == ('usb', 'DYMO LabelWriter 550')
     assert 'USB ID: 0922:0028' in dymo['report'] and 'lp0' not in str(told['unknown'])
+
+
+def test_a_label_printer_naming_office_commands_is_reported(usblp):
+    plug, client = usblp
+    plug('lp0', COLORWORKS, (0x04b8, 0x0e2e))
+    told = status(client)
+    assert [found['name'] for found in told['unknown']] == ['EPSON TM-C3500'] and UsbPrinter.written == []
 
 
 def test_office_printer_on_usblp_is_neither_asked_nor_reported(usblp):
