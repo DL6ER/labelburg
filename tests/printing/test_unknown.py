@@ -292,10 +292,9 @@ def test_usblp_printer_of_another_maker_is_not_sent_brothers_status_request(usbl
     plug, client = usblp
     plug('lp0', DYMO, (0x0922, 0x0028))
     plug('lp1', QL700, (0x04f9, 0x2042))
-    plug('lp2')
     told = status(client)
-    assert [p['path'] for p in told['printers']] == ['file:///dev/usb/lp1', 'file:///dev/usb/lp2', 'simulation']
-    assert UsbPrinter.written == [('file:///dev/usb/lp1', STATUS_REQUEST), ('file:///dev/usb/lp2', STATUS_REQUEST)]
+    assert [p['path'] for p in told['printers']] == ['file:///dev/usb/lp1', 'simulation']
+    assert UsbPrinter.written == [('file:///dev/usb/lp1', STATUS_REQUEST)]
     [dymo] = told['unknown']
     assert dymo == unknown.entry(unknown.on_usb(DYMO, (0x0922, 0x0028)), client.application.extensions['build'])
     assert set(dymo) == {'where', 'name', 'report', 'report_url'} and (dymo['where'], dymo['name']) == ('usb', 'DYMO LabelWriter 550')
@@ -337,16 +336,18 @@ def test_office_printer_drawn_for_by_the_computer_is_neither_asked_nor_reported(
     assert UsbPrinter.written == []
 
 
-def test_usblp_printer_without_a_device_id_is_asked_only_where_it_may_be_a_brother(usblp):
+def test_usblp_printer_without_a_device_id_is_asked_only_with_brothers_vendor_id(usblp):
     plug, client = usblp
-    # A POS-58 clone, which takes ESC i as a cut; a Brother; one of no known maker; a DYMO
+    # A POS-58 clone, which takes ESC i as a cut; a Brother; one that tells
+    # nothing; a DYMO; one whose device ID does not parse, its USB IDs unread
     plug('lp0', ids=(0x0416, 0x5011))
     plug('lp1', ids=(0x04f9, 0x2042))
     plug('lp2')
     plug('lp3', ids=(0x0922, 0x0028))
+    plug('lp4', 'POS58 receipt printer')
     told = status(client)
-    assert [p['path'] for p in told['printers']] == ['file:///dev/usb/lp1', 'file:///dev/usb/lp2', 'simulation']
-    assert UsbPrinter.written == [('file:///dev/usb/lp1', STATUS_REQUEST), ('file:///dev/usb/lp2', STATUS_REQUEST)]
+    assert [p['path'] for p in told['printers']] == ['file:///dev/usb/lp1', 'simulation']
+    assert UsbPrinter.written == [('file:///dev/usb/lp1', STATUS_REQUEST)]
     assert [found['name'] for found in told['unknown']] == ['DYMO printer']
 
 

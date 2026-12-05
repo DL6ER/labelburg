@@ -133,11 +133,15 @@ def brother(fields: dict) -> bool:
     return fields.get('MFG', '').strip().upper().startswith('BROTHER')
 
 
-def asks_brother(fields: dict, ids: tuple[int, int] | None) -> bool:
+def asks_brother(device_id: str, ids: tuple[int, int] | None) -> bool:
     """Whether a printer no driver claims gets Brother's status request, which
-    tells its model: one of Brother's that names PT-CBP or tells no device ID."""
-    of_brother = brother(fields) or (ids[0] == BROTHER_VENDOR if ids else not fields)
-    return of_brother and (not fields or 'PT-CBP' in (command.upper() for command in _commands(fields)))
+    tells its model: one of Brother's naming PT-CBP, or by Brother's vendor ID
+    one that tells no device ID. A receipt printer takes it as a cut."""
+    brothers_id = bool(ids) and ids[0] == BROTHER_VENDOR
+    if not device_id.strip():
+        return brothers_id
+    fields = devices.device_id_fields(device_id)
+    return (brother(fields) or brothers_id) and 'PT-CBP' in (command.upper() for command in _commands(fields))
 
 
 def label_maker(ids: tuple[int, int]) -> bool:

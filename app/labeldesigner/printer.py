@@ -476,7 +476,7 @@ def _sort_usb(spec: str, device_id: str, model: str, asked: dict, other: list, h
         return
     if found in drivers.MODELS:
         asked[spec] = driver, found
-    elif unknown.asks_brother(fields, ids):
+    elif unknown.asks_brother(device_id, ids):
         asked[spec] = None
     elif unknown.label_printer(fields, ids):
         other.append(unknown.on_usb(device_id, ids))
