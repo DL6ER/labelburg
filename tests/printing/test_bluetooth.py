@@ -267,23 +267,40 @@ def test_status_query_that_waited_for_a_detection_lists_a_printer_found_on_bluet
     assert told == {'first': [], 'second': [(f'bt://{B1}', 'Niimbot/B1')]}
 
 
-def test_printer_found_on_bluetooth_as_a_detection_began_is_listed_by_the_next_status_query(detecting, monkeypatch):
-    # The search ended after the detection took the printers found, which lists none
-    client, searches, release = detecting
+def _search_ending(monkeypatch, before: bool) -> list:
+    """printer._bluetooth_printers() of a detection, a search on Bluetooth
+    ending the first time just before or just after it takes the printers
+    found; with each detection."""
     monkeypatch.setattr(printer, '_bluetooth_searched', time.monotonic())
-    found, ended = printer._bluetooth_printers, []
+    found, ended, detected = printer._bluetooth_printers, [], []
 
-    def taken():
-        printers = found()
+    def taken(*args):
+        if before and not ended:
+            ended.append(printer._search_bluetooth())
+        printers = found(*args)
         if not ended:
-            ended.append(1)
-            with printer._bluetooth_lock:
-                printer._bluetooth[f'bt://{B1}'] = 'Niimbot/B1'
-                monkeypatch.setattr(printer, '_bluetooth_found', time.monotonic())
+            ended.append(printer._search_bluetooth())
         return printers
     monkeypatch.setattr(printer, '_bluetooth_printers', taken)
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda: detected.append(1) or ([], []))
+    return detected
+
+
+def test_printer_found_on_bluetooth_as_a_detection_began_is_listed_by_the_next_status_query(detecting, monkeypatch):
+    # The search ended after the detection took the printers found, which lists none
+    client, *_ = detecting
+    _search_ending(monkeypatch, before=False)
     assert _listed(client)[0] == []
     assert _listed(client)[0] == [(f'bt://{B1}', 'Niimbot/B1')]
+
+
+def test_printer_found_on_bluetooth_before_a_detection_took_them_is_not_detected_again(detecting, monkeypatch):
+    # That detection lists it, the next status query takes it from there
+    client, *_ = detecting
+    detected = _search_ending(monkeypatch, before=True)
+    assert _listed(client)[0] == [(f'bt://{B1}', 'Niimbot/B1')]
+    assert _listed(client)[0] == [(f'bt://{B1}', 'Niimbot/B1')]
+    assert len(detected) == 1
 
 
 def test_bluetooth_is_searched_again_only_when_looking_for_printers(detecting, monkeypatch):

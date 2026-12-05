@@ -379,7 +379,7 @@ def _discovered_label_printers() -> list[tuple[str, str]]:
 
 
 def _search_bluetooth(classic: bool = False):
-    global _bluetooth_found
+    global _bluetooth_searches
     found = {}
     try:
         nearby = bluetooth.discover(BLUETOOTH_SEARCH, classic=True) if classic else bluetooth.discover(BLUETOOTH_SEARCH)
@@ -392,19 +392,20 @@ def _search_bluetooth(classic: bool = False):
     with _bluetooth_lock:
         _bluetooth.update(found)
         # Listed at the next status query, see get_ptr_status()
-        _bluetooth_found = time.monotonic()
+        _bluetooth_searches += 1
 
 
 def bluetooth_searching() -> bool:
     return _bluetooth_thread is not None and _bluetooth_thread.is_alive()
 
 
-def _bluetooth_printers() -> list[tuple[str, str]]:
-    """The printers found on Bluetooth as (address, model), a search
-    started where one is due, see BLUETOOTH_INTERVAL."""
+def _bluetooth_printers() -> tuple[list[tuple[str, str]], int]:
+    """The printers found on Bluetooth as (address, model) and how many
+    searches had ended, a search started where one is due, see
+    BLUETOOTH_INTERVAL."""
     global _bluetooth_searched, _bluetooth_thread
     if not BLUETOOTH_DISCOVERY:
-        return []
+        return [], _bluetooth_searches
     with _bluetooth_lock:
         now = time.monotonic()
         looked = devices.looked > (_bluetooth_searched or 0.0)
@@ -417,7 +418,7 @@ def _bluetooth_printers() -> list[tuple[str, str]]:
                 devices.classic_search.set()
             _bluetooth_thread = threading.Thread(target=_search_bluetooth, args=(classic,), daemon=True)
             _bluetooth_thread.start()
-        return list(_bluetooth.items())
+        return list(_bluetooth.items()), _bluetooth_searches
 
 
 def _red_support(model: str) -> bool:
@@ -426,10 +427,11 @@ def _red_support(model: str) -> bool:
 
 _last_scan_ts = 0
 # When the last detection began, on the clock of devices.retried: a look for
-# printers or a search on Bluetooth that ended since is told by the next status query
+# printers made since is told by the next status query
 _scan_began = 0.0
-# When the last search on Bluetooth ended, on the same clock
-_bluetooth_found = 0.0
+# How many searches on Bluetooth ended, and how many the last detection listed
+_bluetooth_searches = 0
+_searches_listed = 0
 _detecting = threading.Lock()
 _cached_printers = []
 # What the search for printers could not do, e.g. look on USB without libusb
@@ -587,7 +589,7 @@ def get_ptr_status(config: Config, added=()):
     """The status of the printers: the configured or detected ones, then the
     ones added in the Settings, added as (model, device, name)."""
     # Simple in-memory cache for detected printers
-    global _last_scan_ts, _scan_began, _cached_printers, _cached_hints
+    global _last_scan_ts, _scan_began, _searches_listed, _cached_printers, _cached_hints
 
     device_specifier = config['PRINTER_PRINTER']
     default_model = drivers.canonical(config['PRINTER_MODEL'])
@@ -625,12 +627,11 @@ def get_ptr_status(config: Config, added=()):
             # printers, or detects again where a look for printers came after it began
             seen = _scan_began
             with _detecting:
-                # Before the printers found on Bluetooth: a search ending meanwhile is listed next time
-                began = time.monotonic()
-                on_bluetooth = _bluetooth_printers()
+                on_bluetooth, searches = _bluetooth_printers()
                 now = time.time()
                 # Refresh cache every 10 seconds, after a look for printers and a search on Bluetooth
-                if (_scan_began == seen and now - _last_scan_ts > 10) or max(devices.retried, _bluetooth_found) > _scan_began:
+                if (_scan_began == seen and now - _last_scan_ts > 10) or devices.retried > _scan_began or searches > _searches_listed:
+                    began = time.monotonic()
                     logger.debug('Auto-detecting printers: scanning local USB and network')
                     found_list = []
                     # usblp's devices on Linux, then the printers PyUSB finds
@@ -712,7 +713,7 @@ def get_ptr_status(config: Config, added=()):
 
                     _cached_printers = found_list
                     _cached_hints = hints
-                    _scan_began = began
+                    _scan_began, _searches_listed = began, searches
                     # A printer busy with a job is scanned again with the next
                     # query instead of being shown as printing for 10 s
                     busy = any(p.get('status_type') == devices.BUSY_STATUS_TYPE for p in found_list)

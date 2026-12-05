@@ -80,13 +80,16 @@ def printer_output(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_known_printers(monkeypatch):
-    # What one test found stays out of the next
+    # What one test found stays out of the next, also a search it left running
+    if printer._bluetooth_thread is not None:
+        printer._bluetooth_thread.join(5)
     monkeypatch.setattr(printer, '_cached_printers', [])
     monkeypatch.setattr(printer, '_found', {})
     monkeypatch.setattr(printer, '_cached_hints', [])
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(printer, '_scan_began', 0.0)
-    monkeypatch.setattr(printer, '_bluetooth_found', 0.0)
+    monkeypatch.setattr(printer, '_bluetooth_searches', 0)
+    monkeypatch.setattr(printer, '_searches_listed', 0)
     monkeypatch.setattr(printer, '_last_states', {})
     monkeypatch.setattr(printer, '_status_queries', {})
     monkeypatch.setattr(devices, 'status_cache', {})
