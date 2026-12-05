@@ -361,32 +361,42 @@ def found_printers(listed: Listing) -> tuple[list[tuple[str, str]], list[str]]:
     ports = [device for device, printer, serial in listed.devices
              if serial and _serial_listed((device.idVendor, device.idProduct), printer)]
     found, shared = [], []
-    usbip_host = listed.shared
     port_ids = {(device.idVendor, device.idProduct) for device in ports}
-    listed = [(printer, False) for printer in printers if (printer.idVendor, printer.idProduct) not in port_ids]
-    for printer, is_port in listed + [(device, True) for device in ports]:
+    candidates = [(printer, False) for printer in printers if (printer.idVendor, printer.idProduct) not in port_ids]
+    for printer, is_port in candidates + [(device, True) for device in ports]:
         # usbip-host holds the device, not its interfaces
-        if usbip_host and (bus_id := _bus_id(printer)) in usbip_host:
+        if listed.shared and (bus_id := _bus_id(printer)) in listed.shared:
             shared.append(bus_id)
             continue
         try:
-            if not is_port and printer.is_kernel_driver_active(0):
-                continue
-        except NotImplementedError:
-            pass
-        except usb.core.USBError:
-            # PyUSB may not open it, e.g. without permission, so it cannot print on it either
-            continue
-        try:
-            serial = _serial_number(usb, printer)
-        except NotImplementedError:
-            # On Windows a printer without the WinUSB driver
-            continue
-        spec = f'usb://0x{printer.idVendor:04x}:0x{printer.idProduct:04x}'
-        if serial and re.fullmatch(r'[A-Za-z0-9_-]+', serial):
-            spec += f'/{serial}'
-        found.append((spec, '' if is_port else _device_id(usb, printer)))
+            if told := _found_printer(usb, printer, is_port):
+                found.append(told)
+        finally:
+            # Not kept open while the printers are asked
+            usb.util.dispose_resources(printer)
     return found, shared
+
+
+def _found_printer(usb, printer, is_port: bool) -> tuple[str, str] | None:
+    """usb://... and the device ID of a printer of the listing, None for one
+    PyUSB cannot print on."""
+    try:
+        if not is_port and printer.is_kernel_driver_active(0):
+            return None
+    except NotImplementedError:
+        pass
+    except usb.core.USBError:
+        # PyUSB may not open it, e.g. without permission, so it cannot print on it either
+        return None
+    try:
+        serial = _serial_number(usb, printer)
+    except NotImplementedError:
+        # On Windows a printer without the WinUSB driver
+        return None
+    spec = f'usb://0x{printer.idVendor:04x}:0x{printer.idProduct:04x}'
+    if serial and re.fullmatch(r'[A-Za-z0-9_-]+', serial):
+        spec += f'/{serial}'
+    return spec, '' if is_port else _device_id(usb, printer)
 
 
 def found_devices(listed: Listing, vendors) -> list[tuple[int, int]]:

@@ -305,6 +305,21 @@ def test_label_printers_on_pyusb_are_listed(detect, pyusb, monkeypatch):
         'usb://0x04f9:0x20a7/000A1', 'usb://0x04f9:0x2042/000B2', 'usb://0x04b8:0x0e15/5443', 'simulation']
 
 
+class Held(Device):
+    """A printer PyUSB may not ask whether a driver of the kernel holds it."""
+
+    def is_kernel_driver_active(self, interface):
+        raise USBError('Access denied')
+
+
+def test_the_search_releases_the_printers_it_read(pyusb):
+    read, held = Device(0x2042, serial='000B2'), Held(0x209b, serial='000C3')
+    pyusb.extend([read, held])
+    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x2042/000B2', '')], [])
+    # Not kept open while the printers are asked, also where reading failed
+    assert 'dispose' in read.calls and 'dispose' in held.calls
+
+
 def test_device_id_asked_once(pyusb, monkeypatch):
     monkeypatch.setattr(devices, 'found_usb_printers', FOUND_USB_PRINTERS)
     monkeypatch.setattr(devices, '_usb_device_ids', {})

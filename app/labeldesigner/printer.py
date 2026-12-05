@@ -716,8 +716,6 @@ def get_ptr_status(config: Config, added=()):
                         elif not unknown.office(fields):
                             hints.append(unknown.left_out(unknown.on_usb(device_id, ids)))
                     other += _other_usb_devices(listed)
-                    # Released before the printers are asked: PyUSB keeps a device it opened open while it lives
-                    del listed
                     # The same kind of printer twice is told once
                     hints = list(dict.fromkeys(hints))
                     for spec, resolved in specs.items():
