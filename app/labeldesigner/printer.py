@@ -399,8 +399,9 @@ def _search_bluetooth(classic: bool = False):
         # Listed at the next status query, see get_ptr_status()
         _bluetooth_searches += 1
         _bluetooth_unknown.update((address, (_bluetooth_searches, entry)) for address, entry in other.items())
+        # Not one a driver prints on now
         _bluetooth_unknown = {address: kept for address, kept in _bluetooth_unknown.items()
-                              if _bluetooth_searches - kept[0] < UNKNOWN_KEPT}
+                              if _bluetooth_searches - kept[0] < UNKNOWN_KEPT and f'bt://{address}' not in found}
 
 
 def bluetooth_searching() -> bool:
