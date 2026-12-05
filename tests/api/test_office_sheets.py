@@ -158,10 +158,11 @@ def test_settings_tell_where_a_sheet_goes_on_as_the_status_does(client, monkeypa
     for model in ('QL-800', 'Other/Office'):
         answer = client.post(f'{API}/settings', data={'printer': 'simulation', 'demo_model': model}).get_json()
         [demo] = [p for p in client.get(f'{API}/printer_status').get_json()['printers'] if p['path'] == 'simulation']
-        told.append((answer['settings'].get('continue_at'), demo['settings'].get('continue_at')))
+        read = client.get(f'{API}/settings', query_string={'printer': 'simulation'}).get_json()
+        told.append((answer['settings'].get('continue_at'), demo['settings'].get('continue_at'), read.get('continue_at')))
     release.set()
     assert all(print_queue.get(job).done.wait(10) for job in jobs)
-    assert told == [(None, None), ({'sheet-l7160': 7}, {'sheet-l7160': 7})]
+    assert told == [(None, None, None), ({'sheet-l7160': 7}, {'sheet-l7160': 7}, {'sheet-l7160': 7})]
 
 
 def test_designer_gets_each_sheet(client):

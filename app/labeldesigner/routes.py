@@ -2375,7 +2375,12 @@ def printer_settings_route():
     try:
         requested = values.pop('printer', None), values.pop('model', None)
         if request.method == 'GET':
-            return jsonify(printer_settings.of_printer(_kept_settings(), *_printer(*requested)))
+            device, model = _printer(*requested)
+            read = _settings_read()
+            settings = printer_settings.of_printer(read[0], device, model)
+            # As the status tells it, after the jobs in the queue
+            _tell_going_on(settings, device, model, read)
+            return jsonify(settings)
         # Checked against the model the prints use
         device, model = _resolved_printer(*requested)
         changes = printer_settings.checked(values, model, is_simulation(device), drivers.for_model(model).keeps_connection(device, model))

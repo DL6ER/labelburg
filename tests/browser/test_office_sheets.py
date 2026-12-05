@@ -358,7 +358,7 @@ def test_a_question_left_open_holds_the_prints_after_it_in_their_order(designer,
         designer.click('.sheet-dialog .btn.primary')
     designer.wait_for_function("() => labelEditor.S.history.length === 3 && labelEditor.S.history.every(h => h.state === 'printed')")
     assert order == ['next', 'next', 'next']
-    assert app.test_client().get('/labeldesigner/api/settings?printer=simulation').get_json()['continue_at'] == {'sheet-l7160': 16}
+    assert app.test_client().get('/labeldesigner/api/settings?printer=simulation&model=Other/Office').get_json()['continue_at'] == {'sheet-l7160': 16}
 
 
 def test_the_page_behind_the_question_takes_no_focus(designer, server, app):  # noqa: F811
