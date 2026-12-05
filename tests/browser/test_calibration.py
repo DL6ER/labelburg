@@ -3,6 +3,7 @@ label designer at /labeldesigner/: the hint after a roll change and the
 calibration dialog, which changes nothing until it is saved. The server is
 stubbed."""
 
+import contextlib
 import json
 from urllib.parse import parse_qs
 
@@ -60,8 +61,12 @@ def _printer(designer, model='Niimbot/B1', roll='PZ1TEST00002', path='simulation
                          'media_width': width, 'media_length': length, 'follow': follow, **told})
     designer.evaluate('p => { labelEditor.S.printers = [p]; labelEditor.S.printer = p; }', printer)
     # Also as the server lists the printers, e.g. at the look as they open
-    designer.route(lambda url: '/api/printer_status' in url and 'printer=' not in url,
-                   lambda route: route.fulfill(json={**printer, 'printers': [printer], 'selected': path}))
+    designer.route(lambda url: '/api/printer_status' in url and 'printer=' not in url, lambda route: route.fulfill(json=_status(printer)))
+    return printer
+
+
+def _status(printer):
+    return {**printer, 'printers': [printer], 'selected': printer['path']}
 
 
 def test_the_buttons_of_the_calibration_keep_the_focus_as_the_printers_are_drawn_again(designer):
@@ -74,8 +79,9 @@ def test_the_buttons_of_the_calibration_keep_the_focus_as_the_printers_are_drawn
 
 def _panel(designer, **printer):
     """The printers at the printer chip, once the look as they open answered."""
-    _printer(designer, **printer)
+    told = _printer(designer, **printer)
     opened(designer)
+    return told
 
 
 def _dialog(designer, wide=False):
@@ -101,6 +107,43 @@ def test_calibration_is_not_offered_on_a_sheet_that_cannot_be_calibrated(designe
     # e.g. a sheet of one label; a B1 keeps it whatever its roll
     _panel(designer, model=model, calibration_kind='')
     assert designer.locator('[data-cal-open]').count() == offered
+
+
+def test_a_status_asked_before_a_calibration_keeps_it_and_shows_the_rest(designer, calibration):
+    # e.g. a look for printers answered after Dismiss: what it found shows,
+    # the hint stays away, nothing is asked again
+    printer = _panel(designer)
+    held = []
+    designer.route(lambda url: '/api/printer_status' in url and 'printer=' not in url, lambda route: held.append(route))
+    designer.click('.pp #look')
+    _until(designer, lambda: held)
+    designer.click('[data-cal-dismiss]')
+    designer.wait_for_function('() => !document.querySelector("[data-cal-dismiss]")')
+    found = {**printer, 'path': 'tcp://192.0.2.10', 'name': 'Found meanwhile'}
+    held[0].fulfill(json={**_status(printer), 'printers': [printer, found]})
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
+    assert 'Found meanwhile' in designer.inner_text('.pp') and HINT not in designer.inner_text('.pp')
+    designer.wait_for_timeout(300)
+    assert len(held) == 1
+
+
+def test_the_printer_followed_asked_before_a_calibration_brings_back_no_hint(designer, calibration):
+    # e.g. a B1 on USB, asked on its own every 2 s
+    designer.evaluate('() => { document.hasFocus = () => false; }')
+    printer = _panel(designer, path='file:///dev/usb/lp9', follow=True)
+    held = []
+    designer.route('**/api/printer_status?printer=*', lambda route: held.append(route))
+    designer.evaluate("""() => { document.hasFocus = () => true; Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+        window.followed = labelEditor.follow(); }""")
+    _until(designer, lambda: held)
+    designer.click('[data-cal-dismiss]')
+    designer.wait_for_function('() => !document.querySelector("[data-cal-dismiss]")')
+    held[0].fulfill(json={'printers': [printer]})
+    designer.evaluate('() => window.followed')
+    assert HINT not in designer.inner_text('.pp')
+    for route in held[1:]:
+        with contextlib.suppress(Exception):
+            route.abort()
 
 
 def test_calibrate_printer_is_named_so(designer, calibration):

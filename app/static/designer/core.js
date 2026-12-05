@@ -859,12 +859,28 @@ function keepTape(p, was) {
 // answered, see settings.js: a status asked for before keeps the settings as
 // shown, and the tape where one was set by hand since
 export const settingsSaves = { pending: 0, answered: 0, tapes: 0 };
+// Status requests numbered as they are asked; by printer path, the fields
+// changed here and the last request asked before
+let statusAsked = 0;
+const changed = new Map();
+// A status asked before keeps them as shown, e.g. a calibration kept here
+export function changedHere(path, fields) {
+    const at = changed.get(path) || {};
+    fields.forEach(f => { at[f] = statusAsked; });
+    changed.set(path, at);
+}
 function keepShown(printers, asked) {
-    if (!settingsSaves.pending && asked.answered === settingsSaves.answered) return;
+    const saving = settingsSaves.pending || asked.answered !== settingsSaves.answered;
     for (const p of printers) {
         const shown = [S.printer, ...S.printers].find(o => o && o.path === p.path);
-        if (shown) p.settings = shown.settings;
-        if (shown && asked.tapes !== settingsSaves.tapes) p.tape = shown.tape;
+        if (!shown) continue;
+        if (saving) p.settings = shown.settings;
+        if (saving && asked.tapes !== settingsSaves.tapes) p.tape = shown.tape;
+        Object.entries(changed.get(p.path) || {}).forEach(([f, at]) => {
+            if (asked.n > at) return;
+            if (f in shown) p[f] = shown[f];
+            else delete p[f];
+        });
     }
 }
 
@@ -885,8 +901,9 @@ async function askPrinters(query, wait) {
 
 // look: also look for printers that did not answer before
 export async function refreshPrinters(look = false) {
+    const n = ++statusAsked;
     try {
-        const asked = { ...settingsSaves };
+        const asked = { ...settingsSaves, n };
         const data = (await askPrinters(look ? `?look=${look === true ? '1' : look}` : '', STATUS_WAITS.list)).told;
         const printers = printersIn(data);
         for (const p of printers) keepTape(p, S.printers.find(o => o.path === p.path && o.name === p.name));
@@ -925,8 +942,9 @@ export async function followPrinter() {
     const p = S.printer;
     if (document.hidden || !document.hasFocus() || following || !(p && p.follow)) return false;
     following = true;
+    const n = ++statusAsked;
     try {
-        const asked = { ...settingsSaves };
+        const asked = { ...settingsSaves, n };
         const { ok, told } = await askPrinters('?printer=' + encodeURIComponent(p.path), STATUS_WAITS.follow);
         const fresh = ok && (told.printers || [])[0];
         // Chosen anew or asked for all meanwhile, that answer stays
