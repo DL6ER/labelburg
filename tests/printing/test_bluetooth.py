@@ -206,7 +206,7 @@ def detecting(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([], []))
     monkeypatch.setattr(devices, 'looked', 0.0)
     monkeypatch.setattr(niimbot.DRIVER, 'status', lambda device, model, unconfirmed=False: {
         'errors': [], 'path': device, 'model': model, 'status_type': 'Reply to status request'})
@@ -242,7 +242,7 @@ def test_status_query_that_waited_for_a_detection_lists_a_printer_found_on_bluet
     release.clear()
     inside, go_on = threading.Event(), threading.Event()
 
-    def found():
+    def found(listed):
         inside.set()
         go_on.wait(5)
         return [], []
@@ -281,7 +281,7 @@ def _search_ending(monkeypatch, before: bool) -> list:
             ended.append(printer._search_bluetooth())
         return printers
     monkeypatch.setattr(printer, '_bluetooth_printers', taken)
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: detected.append(1) or ([], []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: detected.append(1) or ([], []))
     return detected
 
 

@@ -517,13 +517,20 @@ def device_name(device_id: str, vendor: str = '', serial: str = '') -> str:
     return name if len(name) <= DEVICE_NAME_LENGTH else ''
 
 
-def found_usb_printers() -> tuple[list[str], list[str]]:
-    """The printers PyUSB finds that no driver of the kernel holds, as
+def usb_listing():
+    """The USB devices PyUSB finds, listed once for the searches of a
+    detection, see backends.listing()."""
+    from . import backends
+    return backends.listing()
+
+
+def found_usb_printers(listed) -> tuple[list[str], list[str]]:
+    """The printers of the listing that no driver of the kernel holds, as
     usb://..., their device IDs kept, and the bus IDs of those Linux shares
     over USB/IP."""
     from . import backends
     found = []
-    printers, shared = backends.found_printers()
+    printers, shared = backends.found_printers(listed)
     for spec, told in printers:
         if told:
             _usb_device_ids[_usb_key(spec)] = told
@@ -531,11 +538,11 @@ def found_usb_printers() -> tuple[list[str], list[str]]:
     return found, shared
 
 
-def found_usb_devices(vendors) -> list[tuple[int, int]]:
-    """Vendor and product ID of the devices of the makers PyUSB finds that
+def found_usb_devices(listed, vendors) -> list[tuple[int, int]]:
+    """Vendor and product ID of the devices of the makers in the listing that
     have no printer interface, see backends.found_devices()."""
     from . import backends
-    return backends.found_devices(vendors)
+    return backends.found_devices(listed, vendors)
 
 
 def _private_lock_dir() -> str:

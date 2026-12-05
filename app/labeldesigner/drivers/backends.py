@@ -4,7 +4,6 @@ the kernel (/dev/usb/lp<N>, Linux only), PyUSB
 USB/IP (usbip://<host>), after the backends of brother_ql by Philipp Klaus,
 and on classic Bluetooth (bt://<MAC>, see transports.RfcommPrinter)."""
 
-import contextlib
 import ctypes.util
 import errno
 import glob
@@ -14,8 +13,8 @@ import re
 import select
 import struct
 import sys
-import threading
 import time
+from typing import NamedTuple
 
 from . import usbip
 
@@ -249,33 +248,36 @@ def _usb_printers(usb, vendor: int | None = None, interface_class: int = 7):
         raise NoLibusb(str(e)) from e
 
 
-# The USB devices listed for the searches of one detection in this thread,
-# see one_listing()
-_listing = threading.local()
+class Listing(NamedTuple):
+    """The USB devices PyUSB finds, each with whether it has a printer and a
+    serial interface, and the bus IDs Linux shares over USB/IP."""
+    devices: list
+    shared: frozenset
 
 
-@contextlib.contextmanager
-def one_listing():
-    """Within it, the searches of this thread on PyUSB, for printers and for
-    other devices, read one listing of the USB devices."""
-    _listing.scope, _listing.devices = True, None
+NO_DEVICES = Listing([], frozenset())
+
+
+def listing() -> Listing:
+    """The USB devices for the searches of one detection, listed once."""
     try:
-        yield
-    finally:
-        _listing.scope, _listing.devices = False, None
-
-
-def _listed(usb) -> list:
-    """All USB devices PyUSB finds, listed once within one_listing()."""
-    if getattr(_listing, 'devices', None) is not None:
-        return _listing.devices
+        import usb.core
+        import usb.util
+    except ImportError:
+        logger.debug('No PyUSB', exc_info=True)
+        return NO_DEVICES
     try:
-        listed = list(usb.core.find(find_all=True, backend=_libusb()))
+        found = list(usb.core.find(find_all=True, backend=_libusb()))
+        devices = [(device, _has_interface(usb, device, 7), _has_interface(usb, device, 0x0A)) for device in found]
+    except NoLibusb:
+        # The printer list tells it
+        raise
     except usb.core.NoBackendError as e:
         raise NoLibusb(str(e)) from e
-    if getattr(_listing, 'scope', False):
-        _listing.devices = listed
-    return listed
+    except Exception:
+        logger.debug('No USB devices through PyUSB', exc_info=True)
+        return NO_DEVICES
+    return Listing(devices, frozenset(_shared_bus_ids()))
 
 
 def _ids(device_specifier: str) -> tuple[int, int]:
@@ -338,28 +340,22 @@ def _bus_id(device) -> str:
         return ''
 
 
-def found_printers() -> tuple[list[tuple[str, str]], list[str]]:
+def found_printers(listed: Listing) -> tuple[list[tuple[str, str]], list[str]]:
     """usb://<vendor>:<product>[/<serial>] and the IEEE 1284 device ID of the
     printers PyUSB finds that no driver of the kernel holds: on Linux usblp
     holds them as /dev/usb/lp<N>, on macOS none does. Serial ports a driver
     prints on are taken from the kernel's driver, see Driver.usb_serial_ids.
     Then the bus IDs of those Linux shares over USB/IP, which are left to
     the computers using them that way."""
-    try:
-        import usb.core
-        import usb.util
-        listed = _listed(usb)
-        printers = [device for device in listed if _has_interface(usb, device, 7)]
-        ports = [device for device in listed if _has_interface(usb, device, 0x0A)
-                 and _serial_listed((device.idVendor, device.idProduct), _has_interface(usb, device, 7))]
-    except NoLibusb:
-        # The printer list tells it
-        raise
-    except Exception:
-        logger.debug('No printers through PyUSB', exc_info=True)
+    if not listed.devices:
         return [], []
+    import usb.core
+    import usb.util
+    printers = [device for device, printer, _ in listed.devices if printer]
+    ports = [device for device, printer, serial in listed.devices
+             if serial and _serial_listed((device.idVendor, device.idProduct), printer)]
     found, shared = [], []
-    usbip_host = _shared_bus_ids()
+    usbip_host = listed.shared
     port_ids = {(device.idVendor, device.idProduct) for device in ports}
     listed = [(printer, False) for printer in printers if (printer.idVendor, printer.idProduct) not in port_ids]
     for printer, is_port in listed + [(device, True) for device in ports]:
@@ -387,24 +383,13 @@ def found_printers() -> tuple[list[tuple[str, str]], list[str]]:
     return found, shared
 
 
-def found_devices(vendors) -> list[tuple[int, int]]:
-    """Vendor and product ID of the devices of the makers PyUSB finds that
-    have no printer interface, e.g. a printer reached as a serial port, that
-    no driver reaches as one, see _serial_listed(), and that Linux does not
-    share over USB/IP. Only the descriptors the system keeps are read,
-    nothing is sent to the devices. Empty where PyUSB finds none, e.g.
-    without libusb, which the printer list tells already. Within
-    one_listing() the devices the search for printers listed."""
-    try:
-        import usb.core
-        import usb.util
-        found = [device for device in _listed(usb) if device.idVendor in vendors and not _has_interface(usb, device, 7)
-                 and not _serial_listed((device.idVendor, device.idProduct), False)]
-    except Exception:
-        logger.debug('No other USB devices through PyUSB', exc_info=True)
-        return []
-    shared = _shared_bus_ids()
-    return [(device.idVendor, device.idProduct) for device in found if not (shared and _bus_id(device) in shared)]
+def found_devices(listed: Listing, vendors) -> list[tuple[int, int]]:
+    """Vendor and product ID of the devices of the makers without a printer
+    interface, e.g. a printer that is a serial port no driver reaches, read
+    from what the system keeps: nothing is sent to them."""
+    return [(device.idVendor, device.idProduct) for device, printer, _ in listed.devices
+            if device.idVendor in vendors and not printer and not _serial_listed((device.idVendor, device.idProduct), False)
+            and not (listed.shared and _bus_id(device) in listed.shared)]
 
 
 def _libusb():

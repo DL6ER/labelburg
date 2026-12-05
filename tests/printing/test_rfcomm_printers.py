@@ -380,7 +380,7 @@ def nearby(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([], []))
     monkeypatch.setattr(devices, 'looked', 0.0)
     client = make_client(tmp_path)
     client.application.config['PRINTER_PRINTER'] = '?'
@@ -525,7 +525,7 @@ def test_printer_that_was_off_answers_as_the_list_opens_soon_after_a_status_quer
     fake.error = 0
     monkeypatch.setattr(devices, 'retried', devices.retried - devices.LOOK_AUTO)
     detected = []
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: detected.append(1) or ([], []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: detected.append(1) or ([], []))
 
     def errors(look=''):
         return [p['errors'] for p in client.get(STATUS + look).get_json()['printers'] if p['path'] == DEVICE]

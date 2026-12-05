@@ -12,7 +12,7 @@ from app.labeldesigner.drivers import backends, devices, dymo, niimbot
 from tests.helpers import make_client
 from tests.printing.test_bluetooth import NIIMBOT
 from tests.printing.test_printer import _status_packet
-from tests.printing.test_usb_backends import FOUND_USB_PRINTERS, Device, pyusb  # noqa: F401
+from tests.printing.test_usb_backends import FOUND_USB_PRINTERS, USB_LISTING, Device, pyusb  # noqa: F401
 
 BUILD = {'release': 'v8.0.0', 'commit': '42ef2db6aa', 'date': '2026-11-20 21:17 UTC'}
 DYMO = 'MFG:DYMO;CMD: ;MDL:LabelWriter 550;CLS:PRINTER;DES:DYMO LabelWriter 550;SN:12345678901;SERN:AB1234567;'
@@ -409,6 +409,7 @@ def test_unknown_printers_only_where_printers_are_searched_for(usblp):
 @pytest.fixture
 def detected(pyusb, tmp_path, monkeypatch):  # noqa: F811
     """What the printer status tells with PRINTER_PRINTER '?', PyUSB faked."""
+    monkeypatch.setattr(devices, 'usb_listing', USB_LISTING)
     monkeypatch.setattr(devices, 'found_usb_printers', FOUND_USB_PRINTERS)
     monkeypatch.setattr(devices, 'found_usb_devices', backends.found_devices)
     monkeypatch.setattr(devices, '_usb_device_ids', {})
@@ -459,7 +460,7 @@ def test_other_devices_of_makers_of_label_printers_are_reported(detected, pyusb,
 def test_a_driver_reaching_a_device_as_a_serial_port_claims_it(detected, pyusb, monkeypatch):  # noqa: F811
     monkeypatch.setattr(niimbot.DRIVER, 'usb_serial_ids', ((0x3513, 0x0001),))
     # Not asked as a printer, see test_usb_backends.py
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([], []))
     pyusb.append(_untouched(Device(0x0001, vendor=0x3513, classes=(2, 10))))
     assert detected()['unknown'] == []
 
@@ -468,16 +469,16 @@ def test_no_other_devices_are_looked_for_without_libusb(detected, monkeypatch):
     def no_libusb():
         raise backends.NoLibusb('No backend available')
     looked = []
-    monkeypatch.setattr(devices, 'found_usb_printers', no_libusb)
-    monkeypatch.setattr(devices, 'found_usb_devices', lambda vendors: looked.append(vendors) or [])
+    monkeypatch.setattr(devices, 'usb_listing', no_libusb)
+    monkeypatch.setattr(devices, 'found_usb_devices', lambda listed, vendors: looked.append(listed) or [])
     told = detected()
-    assert told['unknown'] == [] and len(told['hints']) == 1 and looked == []
+    assert told['unknown'] == [] and len(told['hints']) == 1 and looked == [backends.NO_DEVICES]
 
 
 def test_a_driver_reaching_the_devices_of_a_maker_as_serial_ports_claims_them(detected, pyusb, monkeypatch):  # noqa: F811
     # The Niimbot driver takes every device of Niimbot's without a printer interface
     assert (0x3513, None) in niimbot.DRIVER.usb_serial_ids
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([], []))
     pyusb.append(_untouched(Device(0x0002, vendor=0x3513, classes=(2, 10))))
     assert detected()['unknown'] == []
 
@@ -491,6 +492,13 @@ def test_a_detection_lists_the_usb_devices_once(detected, pyusb, monkeypatch):  
     assert [found['name'] for found in detected()['unknown']] == ['Thermal Printer', 'DYMO LabelManager PnP']
     # For the printers, the serial ports and the other devices of makers of label printers
     assert len(listings) == 1
+
+
+def test_a_detection_reads_the_printers_linux_shares_once(detected, pyusb, monkeypatch):  # noqa: F811
+    read = []
+    monkeypatch.setattr(backends, '_shared_bus_ids', lambda: read.append(1) or set())
+    pyusb.extend([Device(0x0081, vendor=0x0a5f, serial='S1', device_id=EPL), Device(0x1001, vendor=0x0922, classes=(3, 8))])
+    assert len(detected()['unknown']) == 2 and len(read) == 1
 
 
 def test_the_same_printer_twice_is_reported_once(detected, pyusb):  # noqa: F811
@@ -548,8 +556,9 @@ def test_a_printer_on_bluetooth_is_reported_until_three_searches_missed_it(nearb
     assert status('?look=1')['unknown'] == []
 
 
-def test_searching_for_other_devices_without_libusb_finds_none(monkeypatch):
+def test_the_usb_devices_are_not_listed_without_libusb(monkeypatch):
     def no_libusb():
         raise backends.NoLibusb('No backend available')
     monkeypatch.setattr(backends, '_libusb', no_libusb)
-    assert backends.found_devices(unknown.LABEL_MAKERS) == []
+    with pytest.raises(backends.NoLibusb):
+        backends.listing()

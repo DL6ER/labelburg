@@ -226,7 +226,7 @@ def test_status_query_during_a_detection_waits_for_it(client, monkeypatch):
     _only_lp0(monkeypatch)
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(printer, '_cached_printers', [])
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([], []))
     monkeypatch.setattr(ExclusiveUsbPrinter, 'status_seconds', 0.5)
     client.application.config['PRINTER_PRINTER'] = '?'
     result = {}
@@ -248,7 +248,7 @@ def test_status_queries_that_waited_for_a_detection_take_its_printers(client, mo
     client.application.config['PRINTER_PRINTER'] = '?'
     inside, go_on, detected = threading.Event(), threading.Event(), []
 
-    def found():
+    def found(listed):
         detected.append(1)
         inside.set()
         go_on.wait(5)
@@ -286,7 +286,7 @@ def test_status_query_that_waited_for_a_detection_detects_again_after_a_look_mad
     client.application.config['PRINTER_PRINTER'] = '?'
     inside, go_on, detected = threading.Event(), threading.Event(), []
 
-    def found():
+    def found(listed):
         detected.append(1)
         if len(detected) == 1:
             inside.set()

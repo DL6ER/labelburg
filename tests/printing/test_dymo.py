@@ -596,7 +596,7 @@ def test_found_on_usb(tmp_path, monkeypatch, printer):
     told = {'usb://0x0922:0x0022/01010112345': 'MFG:DYMO;MDL:LabelWriter 450 Twin Turbo;',
             'usb://0x0922:0x0028/02020212345': 'MFG:DYMO;MDL:LabelWriter 550;'}
     monkeypatch.setattr(devices, 'usb_device_id', lambda device, connect=True: told.get(device, ''))
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: (list(told), []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: (list(told), []))
     monkeypatch.setattr(printer_module, '_last_scan_ts', 0)
     monkeypatch.setattr(printer_module, '_cached_printers', [])
     client = make_client(tmp_path)
@@ -708,7 +708,7 @@ def test_the_first_status_after_a_restart_of_a_twin_turbo_the_search_finds(tmp_p
     monkeypatch.setattr(devices, 'usb_device_id', lambda device, connect=True: device_id)
     if serial:
         device = 'usb://0x0922:0x0022/01010112345'
-        monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([device], []))
+        monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([device], []))
     else:
         (tmp_path / 'lp0').write_bytes(b'')
         device = f'file://{tmp_path}/lp0'
