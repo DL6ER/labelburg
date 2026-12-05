@@ -334,9 +334,20 @@ def test_usblp_printer_a_driver_knows_by_its_usb_ids_is_asked(usblp, monkeypatch
 def test_usblp_printer_of_no_maker_of_label_printers_is_neither_asked_nor_reported(usblp):
     plug, client = usblp
     plug('lp0', 'MFG:Acme;CMD:FOO;MDL:Bar;', (0x1234, 0x5678))
+    # A POS-58 clone without a device ID
+    plug('lp1', ids=(0x0416, 0x5011))
     told = status(client)
     assert [p['path'] for p in told['printers']] == ['simulation'] and told['unknown'] == []
     assert UsbPrinter.written == []
+    # Told below the printers, so that it does not seem unseen
+    assert told['hints'] == ['Found Acme Bar on USB, Labelburg cannot print on it',
+                             'Found a printer on USB that Labelburg cannot print on']
+
+
+def test_office_printers_are_not_told_as_found(usblp):
+    plug, client = usblp
+    plug('lp0', LASER, (0x04f9, 0x0042))
+    assert status(client)['hints'] == []
 
 
 def test_usblp_printer_without_its_usb_ids_is_reported(usblp):
@@ -388,6 +399,7 @@ def test_printer_on_pyusb_no_driver_prints_on_is_reported(detected, pyusb):  # n
     [found] = told['unknown']
     assert (found['name'], 'USB ID: 0a5f:0081' in found['report']) == ('Thermal Printer', True)
     assert 'S1234567890' not in str(found) and 'E78123' not in str(told['unknown'])
+    assert told['hints'] == ['Found Acme Bar on USB, Labelburg cannot print on it']
     assert all(device.endpoints[1].written == [] for device in [epl, laser, *others])
 
 

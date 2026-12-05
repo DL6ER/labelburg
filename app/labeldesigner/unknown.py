@@ -63,6 +63,8 @@ _ADDRESS = re.compile(r'(?<![0-9A-Z])[0-9A-F]{2}([:. -]?[0-9A-F]{2}){5}(?![0-9A-
                       r'|(?<![\w:])[0-9A-F]{0,4}(:[0-9A-F]{0,4}){2,7}(?![\w:])'
                       r'|[A-Z0-9-]+(\.[A-Z0-9-]+)*\.[A-Z]{2,}\b|(?<![\w/])/\S*|\b[A-Z]:\\\S*', re.IGNORECASE)
 _WORD = re.compile(r'[A-Z0-9]+', re.IGNORECASE)
+# A printer on USB that tells neither its maker nor its model
+ON_USB = 'Printer on USB'
 # Characters of a field and services told at most
 LONGEST = 120
 MOST_SERVICES = 8
@@ -128,8 +130,16 @@ def on_usb(device_id: str, ids: tuple[int, int] | None) -> dict:
         model = model or PRODUCTS.get(ids, '')
     if model and maker.upper() not in model.upper():
         model = f'{maker} {model}'
-    return {'where': 'usb', 'name': model or (f'{maker} printer' if maker else 'Printer on USB'),
+    return {'where': 'usb', 'name': model or (f'{maker} printer' if maker else ON_USB),
             'usb_id': f'{ids[0]:04x}:{ids[1]:04x}' if ids else '', 'device_id': told}
+
+
+def left_out(found: dict) -> str:
+    """The hint for a printer on USB, as on_usb() tells it, that is no label
+    printer and no office printer, which is neither asked nor reported."""
+    if found['name'] == ON_USB:
+        return 'Found a printer on USB that Labelburg cannot print on'
+    return f"Found {found['name']} on USB, Labelburg cannot print on it"
 
 
 def _brother(name: str) -> tuple[str, bool] | None:

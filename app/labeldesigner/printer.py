@@ -447,14 +447,15 @@ _cached_hints = []
 _cached_unknown = []
 
 
-def _usblp_printers() -> tuple[list[str], list[dict]]:
-    """usblp's devices to ask for their status, as file://..., and the
-    label printers among them that no driver prints on. Asked are those a
+def _usblp_printers() -> tuple[list[str], list[dict], list[str]]:
+    """usblp's devices to ask for their status, as file://..., the label
+    printers among them that no driver prints on and the hints for the other
+    printers, see unknown.left_out(). Asked are those a
     driver knows by their device ID or USB IDs, and Brother's status request
     goes to printers that Brother's vendor ID or device ID names and those
     that tell neither, never to office printers: another printer may print
     it, a receipt printer takes ESC i as a cut."""
-    asked, other = [], []
+    asked, other, hints = [], [], []
     for dev in USB_PRINTER_DEVICES:
         if not os.path.exists(dev):
             continue
@@ -470,7 +471,8 @@ def _usblp_printers() -> tuple[list[str], list[dict]]:
             other.append(unknown.on_usb(device_id, ids))
         else:
             logger.debug('Not asking %s, a printer no driver here prints on', dev)
-    return asked, other
+            hints.append(unknown.left_out(unknown.on_usb(device_id, ids)))
+    return asked, other, hints
 
 
 def _other_usb_devices() -> list[dict]:
@@ -689,8 +691,7 @@ def get_ptr_status(config: Config, added=()):
                     # usblp's devices on Linux, then the printers PyUSB finds
                     # that usblp does not hold, e.g. all on macOS, those of a
                     # maker without a driver here told as unknown, see unknown.py
-                    specs, other = _usblp_printers()
-                    hints = []
+                    specs, other, hints = _usblp_printers()
                     try:
                         found_usb, shared = devices.found_usb_printers()
                     except NoLibusb as e:
@@ -710,9 +711,13 @@ def get_ptr_status(config: Config, added=()):
                         raster = spec.startswith(BROTHER_USB) and (not fields or 'PT-CBP' in fields.get('CMD', '').split(','))
                         if model in drivers.MODELS or raster:
                             specs.append(spec)
-                        elif unknown.label_printer(fields, devices.usb_ids(spec)):
-                            other.append(unknown.on_usb(device_id, devices.usb_ids(spec)))
+                        elif unknown.label_printer(fields, ids := devices.usb_ids(spec)):
+                            other.append(unknown.on_usb(device_id, ids))
+                        elif not unknown.office(fields):
+                            hints.append(unknown.left_out(unknown.on_usb(device_id, ids)))
                     other += _other_usb_devices()
+                    # The same kind of printer twice is told once
+                    hints = list(dict.fromkeys(hints))
                     for spec in specs:
                         try:
                             # The configured model need not be the model of this
