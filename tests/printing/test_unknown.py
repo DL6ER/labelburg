@@ -1,6 +1,7 @@
 """Label printers the search finds that no driver prints on: found on USB
 and Bluetooth without anything sent to them, told in /api/printer_status
 with a report that names the kind of printer only."""
+import errno
 import os
 import sys
 import threading
@@ -14,7 +15,7 @@ from app.labeldesigner.drivers import backends, devices, dymo, niimbot
 from tests.helpers import make_client
 from tests.printing.test_bluetooth import NIIMBOT
 from tests.printing.test_printer import _status_packet
-from tests.printing.test_usb_backends import FOUND_USB_PRINTERS, USB_LISTING, Device, USBError, pyusb  # noqa: F401
+from tests.printing.test_usb_backends import FOUND_USB_PRINTERS, USB_LISTING, Device, USBError, USBTimeoutError, pyusb  # noqa: F401
 
 BUILD = {'release': 'v8.0.0', 'commit': '42ef2db6aa', 'date': '2026-11-20 21:17 UTC'}
 DYMO = 'MFG:DYMO;CMD: ;MDL:LabelWriter 550;CLS:PRINTER;DES:DYMO LabelWriter 550;SN:12345678901;SERN:AB1234567;'
@@ -616,18 +617,33 @@ def test_a_printer_kept_meanwhile_does_not_fail_the_detection(monkeypatch):
     assert FOUND_USB_PRINTERS(backends.NO_DEVICES) == ([], [])
 
 
-def test_a_failed_read_of_the_device_id_is_not_kept(pyusb):  # noqa: F811
+@pytest.mark.parametrize('error', [USBError(errno.EBUSY, 'Resource busy'), USBError(errno.EACCES, 'Access denied'),
+                                   USBTimeoutError(errno.ETIMEDOUT, 'Operation timed out')], ids=['busy', 'refused', 'timeout'])
+def test_a_failed_read_of_the_device_id_is_not_kept(pyusb, error):  # noqa: F811
     plain = _counted(Device(0x2042, serial='000B2', device_id=QL700))
     transfer = plain.ctrl_transfer
 
-    def busy(*args):
+    def failed(*args):
         plain.ctrl_transfer = transfer
-        raise USBError('Resource busy')
-    plain.ctrl_transfer = busy
+        raise error
+    plain.ctrl_transfer = failed
     pyusb.append(plain)
     assert devices.usb_device_id(PLAIN) == ''
     # Asked again at once: only an empty answer is kept
     assert devices.usb_device_id(PLAIN) == QL700
+
+
+def test_a_printer_that_stalls_on_the_device_id_request_is_kept_as_telling_none(pyusb):  # noqa: F811
+    plain = Device(0x2042, serial='000B2', device_id=QL700)
+    asked = []
+
+    def stall(*args):
+        asked.append(args)
+        raise USBError(errno.EPIPE, 'Pipe error')
+    plain.ctrl_transfer = stall
+    pyusb.append(plain)
+    # It does not take the request: an answer, kept
+    assert [devices.usb_device_id(PLAIN) for _ in range(2)] == ['', ''] and len(asked) == 1
 
 
 def test_a_detection_reads_the_printers_linux_shares_once(detected, pyusb, monkeypatch):  # noqa: F811
