@@ -22,6 +22,7 @@ from config import Default
 from . import bluetooth, drivers, ipp, mdns, sheets, unknown
 from .drivers import devices, progress, reach, transports, usbip
 from .drivers.backends import NoLibusb
+from .drivers.brother import USB_VENDOR as BROTHER_VENDOR
 from .drivers.base import network_status
 from .label_names import check_label_size, label_of
 
@@ -44,7 +45,6 @@ logger = logging.getLogger(__name__)
 USB_PRINTER_DEVICES = [f'/dev/usb/lp{i}' for i in range(0, 11)]
 # Brother printers on USB, which the Brother driver asks for their model
 BROTHER_USB = 'usb://0x04f9:'
-BROTHER_VENDOR = 0x04f9
 ARP_TABLE = '/proc/net/arp'
 # Network printers that announce themselves (DNS-SD, as for Bonjour and
 # CUPS). Asking takes a second, the answer is kept for a minute.
@@ -451,9 +451,9 @@ def _usblp_printers() -> tuple[list[str], list[dict]]:
     """usblp's devices to ask for their status, as file://..., and the
     label printers among them that no driver prints on. Asked are those a
     driver knows by their device ID or USB IDs, and Brother's status request
-    goes to Brother printers and those that tell no device ID unless their
-    vendor ID names another maker, never to office printers: another printer
-    may print it, a receipt printer takes ESC i as a cut."""
+    goes to printers that Brother's vendor ID or device ID names and those
+    that tell neither, never to office printers: another printer may print
+    it, a receipt printer takes ESC i as a cut."""
     asked, other = [], []
     for dev in USB_PRINTER_DEVICES:
         if not os.path.exists(dev):
@@ -461,7 +461,7 @@ def _usblp_printers() -> tuple[list[str], list[dict]]:
         device_id = devices.usb_device_id(dev)
         fields = devices.device_id_fields(device_id)
         ids = devices.usb_ids(dev)
-        brother = unknown.brother(fields) if device_id else ids is None or ids[0] == BROTHER_VENDOR
+        brother = unknown.brother(fields) or (ids[0] == BROTHER_VENDOR if ids else not device_id)
         if unknown.office(fields):
             logger.debug('Not asking %s, an office printer', dev)
         elif brother or drivers.resolve(f'file://{dev}', 'Unknown')[1] in drivers.MODELS:

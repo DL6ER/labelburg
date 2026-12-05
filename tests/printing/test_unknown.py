@@ -314,6 +314,13 @@ def test_usblp_printer_without_a_device_id_is_asked_only_where_it_may_be_a_broth
     assert [found['name'] for found in told['unknown']] == ['DYMO printer']
 
 
+def test_usblp_printer_with_brothers_vendor_id_is_asked_also_where_its_device_id_names_no_maker(usblp):
+    plug, client = usblp
+    plug('lp0', 'MDL:QL-1234;CLS:PRINTER;', (0x04f9, 0x2099))
+    status(client)
+    assert UsbPrinter.written == [('file:///dev/usb/lp0', STATUS_REQUEST)]
+
+
 def test_usblp_printer_a_driver_knows_by_its_usb_ids_is_asked(usblp, monkeypatch):
     plug, client = usblp
     monkeypatch.setattr(dymo.DRIVER, 'status', lambda device, model, unconfirmed=False: {
