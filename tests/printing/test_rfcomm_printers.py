@@ -18,7 +18,7 @@ from app.labeldesigner.drivers import devices, escpos, niimbot, progress, transp
 from app.labeldesigner.drivers.escpos import protocol as escpos_protocol
 from app.labeldesigner.drivers.tspl import protocol as tspl_protocol
 from tests.helpers import closed, closing_soon, make_client, outcome
-from tests.printing.test_bluetooth import Management, event, found
+from tests.printing.test_bluetooth import Management, adapter, event, found
 from tests.printing.test_escpos import QUIET, Usblp as EscposUsblp
 from tests.printing.test_transports import PRINTER_CLASS, class_of_device
 from tests.printing.test_tspl import FakeTspl, FakeUsblp
@@ -59,6 +59,9 @@ class Connection:
     def __init__(self, fake):
         self.fake = fake
         self.ours, self.theirs = socket.socketpair()
+
+    def bind(self, address):
+        self.fake.bound.append(address)
 
     def connect(self, address):
         self.fake.addresses.append(address)
@@ -104,6 +107,8 @@ class OnBluetooth:
     def __init__(self, printer_):
         self.printer, self.error, self.during_page = printer_, 0, None
         self.made, self.addresses, self.received, self.threads, self.closed = [], [], [], [], 0
+        # The adapter each connection was bound to
+        self.bound = []
 
     def __call__(self, family, kind, proto):
         self.made.append((family, kind, proto))
@@ -406,12 +411,16 @@ def listed(client, look=False):
 def test_epson_printer_found_on_classic_bluetooth_prints_as_on_usb(tmp_path, monkeypatch, nearby, on_bluetooth):
     client, management = nearby(found(MAC, kind=0, name='TM-P20_123456', raw=class_of_device(PRINTER_CLASS)))
     fake = on_bluetooth(FakeEscpos())
+    # The kernel's first adapter is another one than the one that hears it
+    monkeypatch.setattr(bluetooth, 'classic_adapters', lambda looked=0.0: [adapter(1), adapter(0)])
     # Classic Bluetooth is searched only when the label designer looks for printers
     assert listed(client) == []
     assert listed(client, look=True) == [(DEVICE, 'Epson/ESC-POS', [])]
     assert [params for op, _, params in management.sent if op == 0x0023] == [b'\x06', b'\x07']
     response = client.post('/labeldesigner/api/print', data=dict(ESCPOS_LABEL, printer=DEVICE, model='Epson/ESC-POS'))
     assert outcome(client, response) == ('printed', '')
+    # Each connection through the adapter that heard it
+    assert fake.addresses and fake.bound == [(adapter(0), 0)] * len(fake.addresses)
     job = printed(fake)
     assert escpos_on_usb(tmp_path, monkeypatch, ESCPOS_LABEL).endswith(job)
     assert job.startswith(escpos_protocol.OFFLINE + escpos_protocol.PAPER + escpos_protocol.INIT)

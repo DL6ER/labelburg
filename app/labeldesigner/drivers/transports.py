@@ -30,6 +30,10 @@ RFCOMM_CHANNEL = 1
 # How Linux tells a refused pairing (Authentication Failure, Pairing Not
 # Allowed, PIN or Key Missing), unlike one switched off (EHOSTDOWN)
 NOT_PAIRED = (errno.EACCES, getattr(errno, 'EBADE', errno.EACCES))
+# How Linux tells that the adapter bound to is removed or off
+ADAPTER_GONE = (errno.EHOSTUNREACH, errno.ENETDOWN, errno.ENODEV, errno.EADDRNOTAVAIL)
+# The adapter that last reached each printer on classic Bluetooth, by address
+_paged_through: dict[str, str] = {}
 # Seconds a connection set up giving way takes to stop, see connect()
 GIVE_WAY_WITHIN = 0.05
 # Seconds before a connection over classic Bluetooth is set up again where
@@ -53,8 +57,14 @@ def connect(s: socket.socket, address: tuple, classic: bool = False):
     is, and stops as soon as devices.wanted() says so. On Bluetooth LE
     closing s ends it, on classic Bluetooth cancel_paging()."""
     if not devices.gives_way():
-        with devices.bluetooth_turn:
-            s.connect(address)
+        try:
+            with devices.bluetooth_turn:
+                s.connect(address)
+        except TimeoutError:
+            # Its adapter pages on otherwise, e.g. while another one is tried
+            if classic:
+                cancel_paging(address[0])
+            raise
         return
     timeout = s.gettimeout()
     with devices.bluetooth_turn.if_free():
@@ -136,16 +146,68 @@ def cancel_paging(mac: str):
 
 def rfcomm(device: str, channel: int) -> socket.socket:
     """A connection over classic Bluetooth to bt://<MAC>[/<channel>], on
-    channel where it names none. Set up again for up to CONNECT_WAIT seconds
-    where the adapter is setting up a link to the printer already, e.g. one
-    the printer asked for itself as it was switched on: the adapter tells
-    EALREADY."""
+    channel where it names none, through the first adapter that reaches it,
+    see _paging_order(): a pairing holds for one adapter only."""
+    mac, _ = address = bt_address(device, channel)
+    errors = []
+    for adapter in _paging_order(mac, bluetooth.classic_adapters(devices.looked)):
+        try:
+            s = _rfcomm_through(adapter, address)
+        except devices.GaveWay:
+            raise
+        except OSError as e:
+            errors.append(e)
+            if e.errno in ADAPTER_GONE and adapter != socket.BDADDR_ANY:
+                _forget_adapter(mac, adapter)
+            continue
+        if adapter != socket.BDADDR_ANY:
+            _paged_through[mac] = adapter
+        return s
+    raise _first_told(errors)
+
+
+def _paging_order(mac: str, adapters: list[str]) -> list[str]:
+    """The adapters to page the printer at mac through: the one that last
+    reached it, the one that heard it best, then the kernel's order."""
+    if not adapters:
+        return [socket.BDADDR_ANY]
+    known = [adapter for adapter in (_paged_through.get(mac), bluetooth.adapter_for(mac)) if adapter in adapters]
+    return list(dict.fromkeys(known + adapters))
+
+
+def _forget_adapter(mac: str, adapter: str):
+    bluetooth.forget_adapters()
+    if bluetooth.adapter_for(mac) == adapter:
+        bluetooth.forget(mac)
+    if _paged_through.get(mac) == adapter:
+        _paged_through.pop(mac, None)
+
+
+def _first_told(errors: list[OSError]) -> OSError:
+    """What paging told, the most telling first: an adapter that reached the
+    printer but is not paired, any other answer of it, that it is switched
+    off, a timeout, then gone adapters."""
+    for told in (lambda e: isinstance(e, backends.NotPaired), lambda e: e.errno not in (errno.EHOSTDOWN, None, *ADAPTER_GONE),
+                 lambda e: e.errno == errno.EHOSTDOWN, lambda e: e.errno not in ADAPTER_GONE):
+        for error in errors:
+            if told(error):
+                return error
+    gone = OSError(errno.EHOSTUNREACH, 'No Bluetooth adapter reaches the printer')
+    gone.__cause__ = errors[-1]
+    return gone
+
+
+def _rfcomm_through(adapter: str, address: tuple[str, int]) -> socket.socket:
+    """A connection to address through adapter, set up again for up to
+    CONNECT_WAIT seconds where the adapter tells EALREADY, e.g. setting up a
+    link the printer asked for itself as it was switched on."""
     deadline = time.monotonic() + CONNECT_WAIT
     while True:
         s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
         s.settimeout(CONNECT_WAIT)
         try:
-            connect(s, bt_address(device, channel), classic=True)
+            s.bind((adapter, 0))
+            connect(s, address, classic=True)
             return s
         except OSError as e:
             s.close()
