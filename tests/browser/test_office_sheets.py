@@ -13,7 +13,7 @@ from urllib.request import urlopen
 import pytest
 
 from app.labeldesigner import printer_settings
-from tests.browser.helpers import clear_printed, png
+from tests.browser.helpers import clear_printed, opened, png
 from tests.browser.test_editor import type_label, wait_for_preview
 from tests.browser.test_gallery import open_saved, save_new
 from tests.browser.test_settings import designer, open_settings, printers_are, status_of  # noqa: F401
@@ -645,6 +645,16 @@ def test_another_sheet_tells_at_once_whether_it_can_be_calibrated(designer, serv
         designer.select_option('#setPrinters select[data-k="label_size"]', after)
     designer.wait_for_function(f'() => document.querySelectorAll("#setPrinters [data-cal-open]").length === {offered}', timeout=5000)
     given_up(held)
+
+
+def test_an_office_printer_that_does_not_answer_offers_no_calibration(designer, server, app):  # noqa: F811
+    # Kept from before, it does not tell whether its sheet can be calibrated
+    office(designer, server, app, label_size='sheet-a4')
+    designer.route('**/api/printer_status*', lambda route: route.fulfill(json={'printers': []}))
+    designer.reload()
+    designer.wait_for_selector('#field .ln')
+    opened(designer)
+    assert designer.evaluate('() => labelEditor.S.printer.missing') and designer.locator('.pp [data-cal-open]').count() == 0
 
 
 def test_the_card_of_an_office_printer(designer, server, app):  # noqa: F811

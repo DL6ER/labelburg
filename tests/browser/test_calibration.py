@@ -55,10 +55,11 @@ def _printer(designer, model='Niimbot/B1', roll='PZ1TEST00002', path='simulation
     """The printer chosen as the server tells it, by default a B1 with a
     50 x 30 mm roll calibrated on another one. One to follow is asked on its
     own, as the server tells of one on USB. told: what else it tells, e.g.
-    its calibration_kind."""
+    its calibration_kind, None to leave it out."""
     printer = with_tape({'path': path, 'name': '', 'model': model, 'status_type': 'Reply to status request', 'errors': [], 'settings': {},
                          'roll': roll, 'calibration': {'across': 0, 'along': 0, 'roll': 'PZ1TEST00001'},
                          'media_width': width, 'media_length': length, 'follow': follow, **told})
+    printer = {k: v for k, v in printer.items() if v is not None}
     designer.evaluate('p => { labelEditor.S.printers = [p]; labelEditor.S.printer = p; }', printer)
     # Also as the server lists the printers, e.g. at the look as they open
     designer.route(lambda url: '/api/printer_status' in url and 'printer=' not in url, lambda route: route.fulfill(json=_status(printer)))
@@ -102,10 +103,11 @@ def test_calibration_is_offered_only_where_the_printer_has_it(designer, calibrat
     assert designer.locator('.pp [data-cal-open]').is_visible()
 
 
-@pytest.mark.parametrize('model, offered', [('Niimbot/B1', 1), ('Other/Office', 0)])
-def test_calibration_is_not_offered_on_a_sheet_that_cannot_be_calibrated(designer, calibration, model, offered):
-    # e.g. a sheet of one label; a B1 keeps it whatever its roll
-    _panel(designer, model=model, calibration_kind='')
+@pytest.mark.parametrize('model, kind, offered', [('Niimbot/B1', '', 1), ('Other/Office', '', 0), ('Other/Office', None, 0), ('Other/Office', 'sheet', 1)])
+def test_calibration_is_offered_on_a_sheet_only_where_it_can_be_calibrated(designer, calibration, model, kind, offered):
+    # Not on a sheet of one label, nor where the printer does not tell it; a
+    # B1 keeps it whatever its roll
+    _panel(designer, model=model, calibration_kind=kind)
     assert designer.locator('[data-cal-open]').count() == offered
 
 
