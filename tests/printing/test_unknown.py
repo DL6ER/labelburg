@@ -513,6 +513,17 @@ def test_a_detection_lists_the_usb_devices_once(detected, pyusb, monkeypatch):  
     assert len(listings) == 1
 
 
+def test_a_printer_without_a_device_id_is_asked_for_it_once_per_detection(detected, pyusb):  # noqa: F811
+    # A Brother printer that tells none, asked for its status then
+    plain = Device(0x2042, serial='000B2')
+    asked = []
+    transfer = plain.ctrl_transfer
+    plain.ctrl_transfer = lambda *args: asked.append(args) or transfer(*args)
+    pyusb.append(plain)
+    assert 'usb://0x04f9:0x2042/000B2' in [p['path'] for p in detected()['printers']]
+    assert len(asked) == 1
+
+
 def test_a_detection_reads_the_printers_linux_shares_once(detected, pyusb, monkeypatch):  # noqa: F811
     read = []
     monkeypatch.setattr(backends, '_shared_bus_ids', lambda: read.append(1) or set())

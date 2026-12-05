@@ -372,6 +372,8 @@ USB_DESCRIPTOR = '/sys/class/usbmisc/{name}/device/../{field}'
 
 # The device IDs of printers on usb://, which do not change, asked once
 _usb_device_ids: dict[str, str] = {}
+# Those that told none to the last detection, not asked again before the next
+_no_device_id: set[str] = set()
 
 
 def _usb_key(device_specifier: str) -> str:
@@ -410,6 +412,8 @@ def usb_device_id(device_specifier: str, connect: bool = True) -> str:
     if device_specifier.startswith('usb://'):
         key = _usb_key(device_specifier)
         if key not in _usb_device_ids:
+            if key in _no_device_id:
+                return ''
             from . import backends
             told = backends.device_id(device_specifier)
             if not told:
@@ -528,13 +532,17 @@ def found_usb_printers(listed) -> tuple[list[str], list[str]]:
     """The printers of the listing that no driver of the kernel holds, as
     usb://..., their device IDs kept, and the bus IDs of those Linux shares
     over USB/IP."""
+    global _no_device_id
     from . import backends
-    found = []
+    found, none = [], set()
     printers, shared = backends.found_printers(listed)
     for spec, told in printers:
         if told:
             _usb_device_ids[_usb_key(spec)] = told
+        else:
+            none.add(_usb_key(spec))
         found.append(spec)
+    _no_device_id = none
     return found, shared
 
 
