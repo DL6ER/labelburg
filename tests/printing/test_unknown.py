@@ -12,7 +12,7 @@ from app.labeldesigner.drivers import backends, devices, dymo, niimbot
 from tests.helpers import make_client
 from tests.printing.test_bluetooth import NIIMBOT
 from tests.printing.test_printer import _status_packet
-from tests.printing.test_usb_backends import FOUND_USB_PRINTERS, USB_LISTING, Device, pyusb  # noqa: F401
+from tests.printing.test_usb_backends import FOUND_USB_PRINTERS, USB_LISTING, Device, USBError, pyusb  # noqa: F401
 
 BUILD = {'release': 'v8.0.0', 'commit': '42ef2db6aa', 'date': '2026-11-20 21:17 UTC'}
 DYMO = 'MFG:DYMO;CMD: ;MDL:LabelWriter 550;CLS:PRINTER;DES:DYMO LabelWriter 550;SN:12345678901;SERN:AB1234567;'
@@ -529,6 +529,18 @@ def test_a_detection_reads_the_printers_linux_shares_once(detected, pyusb, monke
     monkeypatch.setattr(backends, '_shared_bus_ids', lambda: read.append(1) or set())
     pyusb.extend([Device(0x0081, vendor=0x0a5f, serial='S1', device_id=EPL), Device(0x1001, vendor=0x0922, classes=(3, 8))])
     assert len(detected()['unknown']) == 2 and len(read) == 1
+
+
+class Unreadable(Device):
+    """A device whose configurations cannot be read."""
+
+    def __iter__(self):
+        raise USBError('Pipe error')
+
+
+def test_a_device_that_cannot_be_read_leaves_the_others_listed(detected, pyusb):  # noqa: F811
+    pyusb.extend([Unreadable(0x0001, vendor=0x1234), Device(0x0081, vendor=0x0a5f, serial='S1', device_id=EPL)])
+    assert [found['name'] for found in detected()['unknown']] == ['Zebra Thermal Printer']
 
 
 def test_the_same_printer_twice_is_reported_once(detected, pyusb):  # noqa: F811

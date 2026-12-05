@@ -268,7 +268,6 @@ def listing() -> Listing:
         return NO_DEVICES
     try:
         found = list(usb.core.find(find_all=True, backend=_libusb()))
-        devices = [(device, _has_interface(usb, device, 7), _has_interface(usb, device, 0x0A)) for device in found]
     except NoLibusb:
         # The printer list tells it
         raise
@@ -277,6 +276,13 @@ def listing() -> Listing:
     except Exception:
         logger.debug('No USB devices through PyUSB', exc_info=True)
         return NO_DEVICES
+    devices = []
+    for device in found:
+        try:
+            devices.append((device, _has_interface(usb, device, 7), _has_interface(usb, device, 0x0A)))
+        except Exception:
+            # Only this one is left out, e.g. its descriptors not readable
+            logger.debug('USB device %04x:%04x not read', device.idVendor, device.idProduct, exc_info=True)
     return Listing(devices, frozenset(_shared_bus_ids()))
 
 
