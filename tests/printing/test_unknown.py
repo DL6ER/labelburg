@@ -14,8 +14,8 @@ from tests.printing.test_printer import _status_packet
 from tests.printing.test_usb_backends import FOUND_USB_PRINTERS, Device, pyusb  # noqa: F401
 
 BUILD = {'release': 'v8.0.0', 'commit': '42ef2db6aa', 'date': '2026-11-20 21:17 UTC'}
-DYMO = 'MFG:DYMO;CMD: ;MDL:LabelWriter 450;CLS:PRINTER;DES:DYMO LabelWriter 450;SN:12345678901;SERN:AB1234567;'
-ROLLO = 'MFG:Printer;MDL:Thermal Printer;CMD:XPP,XL;'
+DYMO = 'MFG:DYMO;CMD: ;MDL:LabelWriter 550;CLS:PRINTER;DES:DYMO LabelWriter 550;SN:12345678901;SERN:AB1234567;'
+EPL = 'MFG:Printer;MDL:Thermal Printer;CMD:EPL;'
 LASER = 'MFG:Brother;CMD:PJL,PCL,PCLXL,URF;MDL:HL-L2350DW series;CLS:PRINTER;'
 INKJET = 'MFG:EPSON;CMD:ESCPL2,BDC,D4,D4PX,ESCPR7,END4,GENEP;MDL:XP-2100 Series;CLS:PRINTER;'
 QL700 = 'MFG:Brother;CMD:PT-CBP;MDL:QL-700;CLS:PRINTER;'
@@ -37,22 +37,22 @@ def told(found):
 
 
 def test_a_usb_printer_is_reported_by_its_ids_and_the_fields_naming_its_model():
-    found = unknown.on_usb(DYMO, (0x0922, 0x0020))
-    assert found == {'where': 'usb', 'name': 'DYMO LabelWriter 450', 'usb_id': '0922:0020',
-                     'device_id': {'MFG': 'DYMO', 'MDL': 'LabelWriter 450', 'CLS': 'PRINTER', 'DES': 'DYMO LabelWriter 450'}}
+    found = unknown.on_usb(DYMO, (0x0922, 0x0028))
+    assert found == {'where': 'usb', 'name': 'DYMO LabelWriter 550', 'usb_id': '0922:0028',
+                     'device_id': {'MFG': 'DYMO', 'MDL': 'LabelWriter 550', 'CLS': 'PRINTER', 'DES': 'DYMO LabelWriter 550'}}
     assert unknown.report(found, BUILD) == '\n'.join([
-        'Version: v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC', 'Printer: DYMO LabelWriter 450', 'Connection: USB',
-        'USB ID: 0922:0020', 'Device ID: MFG:DYMO;MDL:LabelWriter 450;CLS:PRINTER;DES:DYMO LabelWriter 450;'])
+        'Version: v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC', 'Printer: DYMO LabelWriter 550', 'Connection: USB',
+        'USB ID: 0922:0028', 'Device ID: MFG:DYMO;MDL:LabelWriter 550;CLS:PRINTER;DES:DYMO LabelWriter 550;'])
 
 
 def test_the_form_for_new_printers_is_filled_in():
-    found = unknown.on_usb(DYMO, (0x0922, 0x0020))
+    found = unknown.on_usb(DYMO, (0x0922, 0x0028))
     url = urlsplit(unknown.report_url(found, BUILD))
     assert (url.scheme, url.netloc, url.path) == ('https', 'github.com', '/DL6ER/labelburg/issues/new')
     assert parse_qs(url.query) == {
-        'template': ['new_printer.yml'], 'title': ['New printer: DYMO LabelWriter 450'],
-        'version': ['v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC'], 'printer': ['DYMO LabelWriter 450'],
-        'found': ['Connection: USB\nUSB ID: 0922:0020\nDevice ID: MFG:DYMO;MDL:LabelWriter 450;CLS:PRINTER;DES:DYMO LabelWriter 450;']}
+        'template': ['new_printer.yml'], 'title': ['New printer: DYMO LabelWriter 550'],
+        'version': ['v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC'], 'printer': ['DYMO LabelWriter 550'],
+        'found': ['Connection: USB\nUSB ID: 0922:0028\nDevice ID: MFG:DYMO;MDL:LabelWriter 550;CLS:PRINTER;DES:DYMO LabelWriter 550;']}
     # Its fields are those of the form
     with open(os.path.join(os.path.dirname(__file__), '..', '..', '.github', 'ISSUE_TEMPLATE', 'new_printer.yml')) as form:
         text = form.read()
@@ -60,7 +60,7 @@ def test_the_form_for_new_printers_is_filled_in():
 
 
 def test_a_long_device_id_keeps_the_address_short():
-    found = unknown.on_usb('MFG:' + 'A' * 5000 + ';MDL:' + 'B' * 5000 + ';DES:' + '\u00e4' * 5000 + ';', (0x0922, 0x0020))
+    found = unknown.on_usb('MFG:' + 'A' * 5000 + ';MDL:' + 'B' * 5000 + ';DES:' + '\u00e4' * 5000 + ';', (0x0922, 0x0028))
     assert all(len(value) <= unknown.LONGEST for value in found['device_id'].values())
     assert len(unknown.report_url(found, BUILD)) < 8000
 
@@ -118,7 +118,7 @@ def test_a_usb_device_without_a_device_id_is_named_by_its_maker():
     (LASER, True), (INKJET, True), ('MFG:Canon;CMD:BJL,BJRaster3,BSCCe,IVEC;MDL:MG3600 series;', True),
     ('MFG:HP;CMD:PJL,PML,POSTSCRIPT,PCLXL,PCL;MDL:LaserJet;', True), ('MFG:Apple;CMD:URF;', True),
     *[(device_id, True) for device_id, _ in HOST_BASED],
-    (DYMO, False), (ROLLO, False), (QL700, False), ('MFG:Zebra Technologies;CMD:ZPL;MDL:GK420t;', False), ('', False),
+    (DYMO, False), (EPL, False), (QL700, False), ('MFG:Zebra Technologies;CMD:ZPL;MDL:GK420t;', False), ('', False),
     # A label printer that takes PJL jobs too
     ('MFG:Brother;CMD:PT-CBP,PJL;MDL:TD-4550DNWB;', False)])
 def test_office_printers_are_known_by_their_commands(device_id, office):
@@ -128,9 +128,9 @@ def test_office_printers_are_known_by_their_commands(device_id, office):
 @pytest.mark.parametrize('device_id, ids, label', [
     *[(device_id, ids, False) for device_id, ids in HOST_BASED],
     # By the maker's vendor ID or name, or by the commands of label printers
-    ('', (0x0922, 0x1001), True), ('MFG:DYMO;CMD: ;MDL:LabelWriter 450;', None, True),
+    ('', (0x0922, 0x1001), True), ('MFG:DYMO;CMD: ;MDL:LabelWriter 550;', None, True),
     ('MFG:Zebra Technologies;MDL:ZTC GK420t;', None, True), ('MFG:NIIMBOT;CMD:ESC;MDL: K9;', (0x3513, 0x0002), True),
-    (ROLLO, None, True), ('MFG:Acme;CMD:EPL2;MDL:LP 2844;', None, True), ('MFG:Acme;CMD:ESCPOS;MDL:P58;', None, True),
+    (EPL, None, True), ('MFG:Acme;CMD:EPL2;MDL:LP 2844;', None, True), ('MFG:Acme;CMD:ESCPOS;MDL:P58;', None, True),
     ('MFG:DatamaxONeil ;CMD:DPL;MDL:E4204B Mark III;', None, True),
     # Neither, e.g. a receipt printer of a maker without a driver here
     ('', (0x0416, 0x5011), False), ('', None, False), ('MFG:Acme;CMD:FOO;MDL:Bar;', (0x1234, 0x5678), False),
@@ -157,10 +157,10 @@ NIIMBOT_UUID = 'e7810a71-73ae-499d-8c15-faa9aef0c3f2'
 
 
 @pytest.mark.parametrize('device, found', [
-    (le('B21-H425040311', NIIMBOT),
-     {'where': 'bluetooth', 'name': 'Niimbot B21', 'connection': 'Bluetooth LE', 'bluetooth_name': 'B21', 'services': [NIIMBOT_UUID]}),
-    (le('D11_H-G1234567'),
-     {'where': 'bluetooth', 'name': 'Niimbot D11_H', 'connection': 'Bluetooth LE', 'bluetooth_name': 'D11_H', 'services': []}),
+    (le('B31-H425040311', NIIMBOT),
+     {'where': 'bluetooth', 'name': 'Niimbot B31', 'connection': 'Bluetooth LE', 'bluetooth_name': 'B31', 'services': [NIIMBOT_UUID]}),
+    (le('D11_PRO-G1234567'),
+     {'where': 'bluetooth', 'name': 'Niimbot D11_PRO', 'connection': 'Bluetooth LE', 'bluetooth_name': 'D11_PRO', 'services': []}),
     # A model of two characters with Niimbot's service only
     (le('K3-H1234567', NIIMBOT, bytes(range(16))),
      {'where': 'bluetooth', 'name': 'Niimbot K3', 'connection': 'Bluetooth LE', 'bluetooth_name': 'K3',
@@ -168,8 +168,8 @@ NIIMBOT_UUID = 'e7810a71-73ae-499d-8c15-faa9aef0c3f2'
     # Niimbot's service and a name as Niimbot gives them, of no model known
     (le('ANNA-H1234567', NIIMBOT),
      {'where': 'bluetooth', 'name': 'Niimbot printer', 'connection': 'Bluetooth LE', 'bluetooth_name': '', 'services': [NIIMBOT_UUID]}),
-    (classic('PT-P710BT6795'),
-     {'where': 'bluetooth', 'name': 'Brother PT-P710BT', 'connection': 'classic Bluetooth', 'bluetooth_name': 'PT-P710BT', 'services': []}),
+    (classic('PT-P300BT6795'),
+     {'where': 'bluetooth', 'name': 'Brother PT-P300BT', 'connection': 'classic Bluetooth', 'bluetooth_name': 'PT-P300BT', 'services': []}),
     # A model Labelburg prints on over USB and the network only
     (classic('QL-820NWB1234'),
      {'where': 'bluetooth', 'name': 'Brother QL-820NWB over Bluetooth', 'connection': 'classic Bluetooth',
@@ -178,23 +178,21 @@ NIIMBOT_UUID = 'e7810a71-73ae-499d-8c15-faa9aef0c3f2'
     # service, e.g. one renamed, and other devices
     (le('D110-H1234567', NIIMBOT), None), (le('D110_M-H1234567', NIIMBOT), None),
     (le('KITCHEN', NIIMBOT), None), (le('ANNA', NIIMBOT), None), (le('MPT-II', NIIMBOT), None),
-    (le('H1234567890', NIIMBOT), None), (le('', NIIMBOT), None), (le('B21-SHELF', NIIMBOT), None),
-    (le('S1-H1234567'), None), (le('B21'), None), (le('Phone'), None), (le('ANNA-H1234567'), None),
+    (le('H1234567890', NIIMBOT), None), (le('', NIIMBOT), None), (le('B31-SHELF', NIIMBOT), None),
+    (le('S1-H1234567'), None), (le('B31'), None), (le('Phone'), None), (le('ANNA-H1234567'), None),
 ])
 def test_label_printers_on_bluetooth_by_their_name_or_service(device, found):
     assert unknown.on_bluetooth(device) == found
 
 
-def test_a_brother_model_printed_on_over_bluetooth_is_left_out(monkeypatch):
-    from app.labeldesigner.drivers.brother.models import MODELS, Model
-    monkeypatch.setitem(MODELS, 'PT-P710BT', Model('PT-P710BT', bluetooth=True))
+def test_a_brother_model_printed_on_over_bluetooth_is_left_out():
     assert unknown.on_bluetooth(classic('PT-P710BT6795')) is None
-    assert unknown.on_bluetooth(classic('PT-P910BT6795'))['name'] == 'Brother PT-P910BT'
+    assert unknown.on_bluetooth(classic('PT-P300BT6795'))['name'] == 'Brother PT-P300BT'
 
 
-@pytest.mark.parametrize('name, secret', [('B21-H425040311', 'H425040311'), ('B21-H425040311', 'H425'),
-                                          ('PT-P710BT6795', '6795'), ('ANNA-H1234567', 'ANNA'),
-                                          ('ANNA-H1234567', 'H1234567'), ('D11_H-' + MAC.replace(':', ''), '5E00')])
+@pytest.mark.parametrize('name, secret', [('B31-H425040311', 'H425040311'), ('B31-H425040311', 'H425'),
+                                          ('PT-P300BT6795', '6795'), ('ANNA-H1234567', 'ANNA'),
+                                          ('ANNA-H1234567', 'H1234567'), ('D11_PRO-' + MAC.replace(':', ''), '5E00')])
 def test_no_bluetooth_report_tells_the_serial_number_or_the_address(name, secret):
     found = unknown.on_bluetooth(le(name, NIIMBOT))
     assert secret not in told(found)
@@ -202,10 +200,10 @@ def test_no_bluetooth_report_tells_the_serial_number_or_the_address(name, secret
 
 
 def test_a_bluetooth_report():
-    found = unknown.on_bluetooth({'address': MAC, 'name': 'B21-H425040311', 'le': True, 'classic': True, 'services': [NIIMBOT]})
+    found = unknown.on_bluetooth({'address': MAC, 'name': 'B31-H425040311', 'le': True, 'classic': True, 'services': [NIIMBOT]})
     assert unknown.report(found, BUILD) == '\n'.join([
-        'Version: v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC', 'Printer: Niimbot B21',
-        'Connection: Bluetooth LE and classic Bluetooth', 'Bluetooth name: B21', 'Services: e7810a71-73ae-499d-8c15-faa9aef0c3f2'])
+        'Version: v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC', 'Printer: Niimbot B31',
+        'Connection: Bluetooth LE and classic Bluetooth', 'Bluetooth name: B31', 'Services: e7810a71-73ae-499d-8c15-faa9aef0c3f2'])
 
 
 # --- Detection ---------------------------------------------------------------------
@@ -261,16 +259,16 @@ def status(client, query=''):
 
 def test_usblp_printer_of_another_maker_is_not_sent_brothers_status_request(usblp):
     plug, client = usblp
-    plug('lp0', DYMO, (0x0922, 0x0020))
+    plug('lp0', DYMO, (0x0922, 0x0028))
     plug('lp1', QL700, (0x04f9, 0x2042))
     plug('lp2')
     told = status(client)
     assert [p['path'] for p in told['printers']] == ['file:///dev/usb/lp1', 'file:///dev/usb/lp2', 'simulation']
     assert UsbPrinter.written == [('file:///dev/usb/lp1', STATUS_REQUEST), ('file:///dev/usb/lp2', STATUS_REQUEST)]
     [dymo] = told['unknown']
-    assert dymo == unknown.entry(unknown.on_usb(DYMO, (0x0922, 0x0020)), client.application.extensions['build'])
-    assert set(dymo) == {'where', 'name', 'report', 'report_url'} and (dymo['where'], dymo['name']) == ('usb', 'DYMO LabelWriter 450')
-    assert 'USB ID: 0922:0020' in dymo['report'] and 'lp0' not in str(told['unknown'])
+    assert dymo == unknown.entry(unknown.on_usb(DYMO, (0x0922, 0x0028)), client.application.extensions['build'])
+    assert set(dymo) == {'where', 'name', 'report', 'report_url'} and (dymo['where'], dymo['name']) == ('usb', 'DYMO LabelWriter 550')
+    assert 'USB ID: 0922:0028' in dymo['report'] and 'lp0' not in str(told['unknown'])
 
 
 def test_office_printer_on_usblp_is_neither_asked_nor_reported(usblp):
@@ -297,7 +295,7 @@ def test_usblp_printer_without_a_device_id_is_asked_only_where_it_may_be_a_broth
     plug('lp0', ids=(0x0416, 0x5011))
     plug('lp1', ids=(0x04f9, 0x2042))
     plug('lp2')
-    plug('lp3', ids=(0x0922, 0x0020))
+    plug('lp3', ids=(0x0922, 0x0028))
     told = status(client)
     assert [p['path'] for p in told['printers']] == ['file:///dev/usb/lp1', 'file:///dev/usb/lp2', 'simulation']
     assert UsbPrinter.written == [('file:///dev/usb/lp1', STATUS_REQUEST), ('file:///dev/usb/lp2', STATUS_REQUEST)]
@@ -314,15 +312,15 @@ def test_usblp_printer_of_no_maker_of_label_printers_is_neither_asked_nor_report
 
 def test_usblp_printer_without_its_usb_ids_is_reported(usblp):
     plug, client = usblp
-    plug('lp0', ROLLO)
-    [rollo] = status(client)['unknown']
-    assert rollo['name'] == 'Thermal Printer' and 'USB ID' not in rollo['report']
+    plug('lp0', EPL)
+    [epl] = status(client)['unknown']
+    assert epl['name'] == 'Thermal Printer' and 'USB ID' not in epl['report']
     assert UsbPrinter.written == []
 
 
 def test_unknown_printers_only_where_printers_are_searched_for(usblp):
     plug, client = usblp
-    plug('lp0', DYMO, (0x0922, 0x0020))
+    plug('lp0', DYMO, (0x0922, 0x0028))
     plug('lp1', QL700, (0x04f9, 0x2042))
     assert len(status(client)['unknown']) == 1
     # One printer asked alone tells nothing more
@@ -351,45 +349,47 @@ def _untouched(device):
 
 
 def test_printer_on_pyusb_no_driver_prints_on_is_reported(detected, pyusb):  # noqa: F811
-    rollo = Device(0x0081, vendor=0x0a5f, serial='S1234567890', device_id=ROLLO)
+    epl = Device(0x0081, vendor=0x0a5f, serial='S1234567890', device_id=EPL)
     laser = Device(0x0042, serial='E78123', device_id=LASER)
     others = [Device(ids[1], vendor=ids[0], serial=f'X{i}', device_id=device_id) for i, (device_id, ids) in enumerate(HOST_BASED)]
     others.append(Device(0x5678, vendor=0x1234, serial='Y1', device_id='MFG:Acme;CMD:FOO;MDL:Bar;'))
-    pyusb.extend([rollo, laser, *others])
+    pyusb.extend([epl, laser, *others])
     told = detected()
     assert [p['path'] for p in told['printers']] == ['simulation']
     [found] = told['unknown']
     assert (found['name'], 'USB ID: 0a5f:0081' in found['report']) == ('Thermal Printer', True)
     assert 'S1234567890' not in str(found) and 'E78123' not in str(told['unknown'])
-    assert all(device.endpoints[1].written == [] for device in [rollo, laser, *others])
+    assert all(device.endpoints[1].written == [] for device in [epl, laser, *others])
 
 
 def test_other_devices_of_makers_of_label_printers_are_reported(detected, pyusb, tmp_path, monkeypatch):  # noqa: F811
-    # A Niimbot reached as a serial port, a DYMO LabelManager PnP, a DYMO
-    # scale, a device of another maker, one shared over USB/IP
+    # A DYMO LabelManager PnP, a DYMO scale, a device of another maker, one
+    # shared over USB/IP
     usbip_host = tmp_path / 'usbip-host'
     (usbip_host / '3-2').mkdir(parents=True)
     monkeypatch.setattr(backends, 'USBIP_HOST', str(usbip_host))
-    niimbot_, labelmanager = Device(0x0001, vendor=0x3513, classes=(2, 10)), Device(0x1001, vendor=0x0922, classes=(3, 8))
+    labelmanager = Device(0x1001, vendor=0x0922, classes=(3, 8))
     scale, other, shared = Device(0x8003, vendor=0x0922, classes=(3,)), Device(0x0001, vendor=0x1234, classes=(2, 10)), \
         Device(0x0002, vendor=0x1203, classes=(2, 10))
-    for device, port in zip((niimbot_, labelmanager, scale, other, shared), ((1,), (2,), (3,), (4,), None)):
+    for device, port in zip((labelmanager, scale, other, shared), ((2,), (3,), (4,), None)):
         device.bus, device.port_numbers = (3, (2,)) if port is None else (1, port)
         _untouched(device)
-    pyusb.extend([niimbot_, labelmanager, scale, other, shared])
-    assert [(found['where'], found['name']) for found in detected()['unknown']] == [('usb', 'Niimbot printer'), ('usb', 'DYMO LabelManager PnP')]
-    assert all(device.calls == [] and device.endpoints[1].written == [] for device in (niimbot_, labelmanager, scale, other, shared))
+    pyusb.extend([labelmanager, scale, other, shared])
+    assert [(found['where'], found['name']) for found in detected()['unknown']] == [('usb', 'DYMO LabelManager PnP')]
+    assert all(device.calls == [] and device.endpoints[1].written == [] for device in (labelmanager, scale, other, shared))
 
 
 def test_a_driver_reaching_a_device_as_a_serial_port_claims_it(detected, pyusb, monkeypatch):  # noqa: F811
     monkeypatch.setattr(niimbot.DRIVER, 'usb_serial_ids', ((0x3513, 0x0001),))
+    # Not asked as a printer, see test_usb_backends.py
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
     pyusb.append(_untouched(Device(0x0001, vendor=0x3513, classes=(2, 10))))
     assert detected()['unknown'] == []
 
 
 def test_the_same_printer_twice_is_reported_once(detected, pyusb):  # noqa: F811
-    pyusb.extend([Device(0x0081, vendor=0x0a5f, serial='S1', device_id=ROLLO),
-                  Device(0x0081, vendor=0x0a5f, serial='S2', device_id=ROLLO)])
+    pyusb.extend([Device(0x0081, vendor=0x0a5f, serial='S1', device_id=EPL),
+                  Device(0x0081, vendor=0x0a5f, serial='S2', device_id=EPL)])
     assert len(detected()['unknown']) == 1
 
 
@@ -420,21 +420,21 @@ def nearby(tmp_path, monkeypatch):
 
 def test_label_printers_on_bluetooth_no_driver_prints_on_are_reported(nearby):
     devices_found, status = nearby
-    devices_found += [{'address': MAC, 'name': 'B21-H425040311', 'le': True, 'services': [NIIMBOT]},
+    devices_found += [{'address': MAC, 'name': 'B31-H425040311', 'le': True, 'services': [NIIMBOT]},
                       {'address': '00:00:5E:00:53:02', 'name': 'B1-TEST0001', 'le': True, 'services': [NIIMBOT]},
                       {'address': '00:00:5E:00:53:03', 'name': 'Phone', 'le': True, 'services': []}]
     told = status()
     assert [p['path'] for p in told['printers']] == ['bt://00:00:5E:00:53:02', 'simulation']
     [b21] = told['unknown']
-    assert (b21['where'], b21['name']) == ('bluetooth', 'Niimbot B21')
-    assert 'Bluetooth name: B21\n' in b21['report'] and MAC not in str(b21) and 'H425040311' not in str(b21)
+    assert (b21['where'], b21['name']) == ('bluetooth', 'Niimbot B31')
+    assert 'Bluetooth name: B31\n' in b21['report'] and MAC not in str(b21) and 'H425040311' not in str(b21)
 
 
 def test_a_printer_on_bluetooth_the_next_search_does_not_find_is_no_longer_reported(nearby, monkeypatch):
     devices_found, status = nearby
     monkeypatch.setattr(printer, 'BLUETOOTH_INTERVAL', 0)
-    devices_found.append({'address': MAC, 'name': 'B21-H425040311', 'le': True, 'services': []})
-    assert [found['name'] for found in status()['unknown']] == ['Niimbot B21']
+    devices_found.append({'address': MAC, 'name': 'B31-H425040311', 'le': True, 'services': []})
+    assert [found['name'] for found in status()['unknown']] == ['Niimbot B31']
     devices_found.clear()
     assert status('?look=1')['unknown'] == []
 

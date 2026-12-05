@@ -3,13 +3,13 @@
   "info": {
     "title": "Labelburg",
     "version": "1",
-    "description": "Everything the label designer does is available through this API. The label designer itself sends the same requests.\n\nRequests that print, save or delete labels are refused when a browser sends them from another website. Scripts and tools like `curl` are not affected. Requests for other host names than those of the home network (see Host names in the README) and of `HOSTS`, also in `Origin`, are refused with status 403; with `TRUSTED_HOSTS` set, those for other names than its own.\n\nErrors are returned with status 400 (or 404, 413, 500) and a JSON object with `message`."
+    "description": "Everything the label designer does is available through this API. The label designer itself sends the same requests.\n\nRequests that print, save or delete labels are refused when a browser sends them from another website. Scripts and tools like `curl` are not affected. Requests for other host names than those of the home network (see [Host names](https://github.com/DL6ER/labelburg/blob/master/docs/setup.md#host-names)) and of `HOSTS`, also in `Origin`, are refused with status 403; with `TRUSTED_HOSTS` set, those for other names than its own.\n\nErrors are returned with status 400 (or 404, 413, 500) and a JSON object with `message`."
   },
   "paths": {
     "/labeldesigner/api/preview": {
       "post": {
         "summary": "Generate the label image without printing",
-        "description": "The label as it is printed: the quality the request leaves out is taken from the printer settings (`/labeldesigner/api/settings`) of its printer. A label size left out is that of the tape the printer reports, else the one set in its printer settings, else `LABEL_DEFAULT_SIZE`. A label size the request names is shown as it is, not placed on the tape loaded in the printer. On a roll of several labels to a page, the preview is its first page as the label is seen upright: the label first, top left, followed by as many of the `print_count` copies as fit, each with its counter, the rest of the page blank.",
+        "description": "The label as it is printed: the quality the request leaves out is taken from the printer settings (`/labeldesigner/api/settings`) of its printer. A label size left out is that of the tape the printer reports, else the one set in its printer settings, else `LABEL_DEFAULT_SIZE`. A label size the request names is shown as it is, not placed on the tape loaded in the printer. On a roll of several labels to a page, the preview is its first page as the label is seen upright: the label first, top left, followed by as many of the `print_count` copies as fit, each with its counter, the rest of the page blank. On a sheet of labels of an office printer it is one label, the whole sheet with `whole_sheet`.",
         "operationId": "preview",
         "parameters": [
           {
@@ -33,6 +33,9 @@
               "schema": {
                 "allOf": [
                   {
+                    "$ref": "#/components/schemas/SheetOptions"
+                  },
+                  {
                     "$ref": "#/components/schemas/Label"
                   },
                   {
@@ -57,12 +60,40 @@
                         "type": "integer",
                         "minimum": 1,
                         "default": 1,
-                        "description": "Number of labels to be printed, for `X-Label-Sheet`."
+                        "description": "Number of labels to be printed, for `X-Label-Sheet` and `{{total}}`."
                       },
                       "labels_per_copy": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Number of labels each copy prints, e.g. of several files or the pages of PDFs, for `X-Label-Sheet`. Left out, the pages `pdf_pages` selects of the file sent, else 1."
+                        "description": "Number of labels each copy prints, e.g. of several files or the pages of PDFs, for `X-Label-Sheet` and `{{total}}`. Left out, as the files sent print: of an image label one of each file, of a PDF one of each page `pdf_pages` selects, else 1."
+                      },
+                      "total": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Number of labels `{{total}}` shows, e.g. of a job printed before, without the copies on a page of `X-Label-Sheet`. Left out, `print_count` times `labels_per_copy`."
+                      },
+                      "whole_sheet": {
+                        "type": "string",
+                        "enum": [
+                          "0",
+                          "1"
+                        ],
+                        "default": "0",
+                        "description": "On a sheet of labels of an office printer: 1 shows the whole first sheet with the copies from `sheet_start` on, and the lines to cut along with `cut_lines`, instead of one label."
+                      },
+                      "date_format": {
+                        "type": "string",
+                        "description": "How dates are written, a `date_format` of the label settings, e.g., as a label printed before wrote them (`dates` of `/labeldesigner/api/history/{job_id}/label`). Left out, as the label settings write them."
+                      },
+                      "date_language": {
+                        "type": "string",
+                        "description": "The language of the names in dates, a `date_language` of the label settings, e.g., as a label printed before wrote them. Left out, as the label settings write them."
+                      },
+                      "tape_colors": {
+                        "type": "string",
+                        "enum": ["0", "1"],
+                        "default": "0",
+                        "description": "1 shows the label in the colors of the tape in its printer (`printer`, `model`, else the configured one) as the label designer does, where the last status of the printer tells them (`colors` of `/labeldesigner/api/printer_status`) and the label is on that tape: white in the color of the tape, black in that of the print, red stays red. Clear tape is transparent. The printer is not asked. Only the preview changes, not the print. See `X-Label-Tape-Colors`."
                       }
                     }
                   }
@@ -78,6 +109,9 @@
               "schema": {
                 "allOf": [
                   {
+                    "$ref": "#/components/schemas/SheetOptions"
+                  },
+                  {
                     "$ref": "#/components/schemas/Label"
                   },
                   {
@@ -102,12 +136,40 @@
                         "type": "integer",
                         "minimum": 1,
                         "default": 1,
-                        "description": "Number of labels to be printed, for `X-Label-Sheet`."
+                        "description": "Number of labels to be printed, for `X-Label-Sheet` and `{{total}}`."
                       },
                       "labels_per_copy": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Number of labels each copy prints, e.g. of several files or the pages of PDFs, for `X-Label-Sheet`. Left out, the pages `pdf_pages` selects of the file sent, else 1."
+                        "description": "Number of labels each copy prints, e.g. of several files or the pages of PDFs, for `X-Label-Sheet` and `{{total}}`. Left out, as the files sent print: of an image label one of each file, of a PDF one of each page `pdf_pages` selects, else 1."
+                      },
+                      "total": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Number of labels `{{total}}` shows, e.g. of a job printed before, without the copies on a page of `X-Label-Sheet`. Left out, `print_count` times `labels_per_copy`."
+                      },
+                      "whole_sheet": {
+                        "type": "string",
+                        "enum": [
+                          "0",
+                          "1"
+                        ],
+                        "default": "0",
+                        "description": "On a sheet of labels of an office printer: 1 shows the whole first sheet with the copies from `sheet_start` on, and the lines to cut along with `cut_lines`, instead of one label."
+                      },
+                      "date_format": {
+                        "type": "string",
+                        "description": "How dates are written, a `date_format` of the label settings, e.g., as a label printed before wrote them (`dates` of `/labeldesigner/api/history/{job_id}/label`). Left out, as the label settings write them."
+                      },
+                      "date_language": {
+                        "type": "string",
+                        "description": "The language of the names in dates, a `date_language` of the label settings, e.g., as a label printed before wrote them. Left out, as the label settings write them."
+                      },
+                      "tape_colors": {
+                        "type": "string",
+                        "enum": ["0", "1"],
+                        "default": "0",
+                        "description": "1 shows the label in the colors of the tape in its printer (`printer`, `model`, else the configured one) as the label designer does, where the last status of the printer tells them (`colors` of `/labeldesigner/api/printer_status`) and the label is on that tape: white in the color of the tape, black in that of the print, red stays red. Clear tape is transparent. The printer is not asked. Only the preview changes, not the print. See `X-Label-Tape-Colors`."
                       }
                     }
                   }
@@ -121,13 +183,13 @@
             "description": "The label as it is printed.",
             "headers": {
               "X-Label-Warning": {
-                "description": "Set when text, a code or an image does not fit on the label and is cut off, when a font is not installed and the default font is used instead, when a fitted RMQR or PDF417 code makes the label longer than 200 mm, or when the printer (`printer`, `model`, else the configured one) refuses a label this long.",
+                "description": "Set when text, a code or an image does not fit on the label and is cut off, when a font is not installed and the default font is used instead, when a fitted RMQR or PDF417 code makes the label longer than 200 mm, when a code may be too small to scan, with a dot of a 2D code under 0.25 mm, a bar of a barcode under 0.19 mm, or either under 2 dots, or when the printer (`printer`, `model`, else the configured one) refuses a label this long.",
                 "schema": {
                   "type": "string"
                 }
               },
               "X-Label-Sheet": {
-                "description": "On a roll of several labels to a page, how `print_count` copies of `labels_per_copy` labels fill the last page, as JSON: `size` of the page and its `labels` as `[x, y, width, height]` in mm as the label is seen upright, in the order they are filled, how many of them are `filled`, and the `print_count` that would `fill` the page, null where it is full or that would be more than `PRINT_MAX_COUNT` labels. Not set for other label sizes.",
+                "description": "On a roll of several labels to a page, how `print_count` copies of `labels_per_copy` labels fill the last page, as JSON: `size` of the page and its `labels` as `[x, y, width, height]` in mm as the label is seen upright, in the order they are filled, how many of them are `filled`, and the `print_count` that would `fill` the page, null where it is full or that would be more than `PRINT_MAX_COUNT` labels. On a sheet of labels of an office printer, also of one label, the copies start at label `start` of the first sheet, `sheets` is how many sheets they take, `labels` are as the sheet lies and `filled` is the last label of the last sheet. Not set for other label sizes.",
                 "schema": {
                   "type": "string"
                 }
@@ -142,6 +204,12 @@
                 "description": "Number of the pages of an uploaded PDF `pdf_pages` selects, each printed as a label of its own.",
                 "schema": {
                   "type": "integer"
+                }
+              },
+              "X-Label-Tape-Colors": {
+                "description": "The colors of the tape and of its print the preview is shown in with `tape_colors`, e.g. `#ffd400,#000000` for black on yellow, `#ffffff00` for clear tape. Not set where it is shown as printed on white.",
+                "schema": {
+                  "type": "string"
                 }
               },
               "X-Image-Faint": {
@@ -227,7 +295,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Message"
+                  "$ref": "#/components/schemas/Result"
                 }
               }
             }
@@ -237,7 +305,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Message"
+                  "$ref": "#/components/schemas/Result"
                 }
               }
             }
@@ -248,7 +316,7 @@
     "/labeldesigner/api/calibration": {
       "get": {
         "summary": "Calibration of a printer",
-        "description": "How far the labels of a printer that offers it (the Niimbot B1) are moved, kept on the server for every print on it, and which calibration label fits the label size.",
+        "description": "How far the labels of a printer that offers it (the Niimbot B1, an office printer) are moved, kept on the server for every print on it, and which calibration label fits the label size.",
         "operationId": "getCalibration",
         "parameters": [
           {
@@ -293,8 +361,12 @@
                       "properties": {
                         "kind": {
                           "type": "string",
-                          "enum": ["narrow", "wide", "round", ""],
-                          "description": "narrow: the calibration label is read at triangles on both edges; wide: the roll is wider than the printhead, its white strips are compared; round: round labels, the white ring around a circle is compared."
+                          "enum": ["narrow", "wide", "round", "sheet", ""],
+                          "description": "narrow: the calibration label is read at triangles on both edges; wide: the roll is wider than the printhead, its white strips are compared; round: round labels, the white ring around a circle is compared; sheet: an office printer prints a test sheet, read where its scales cross the cuts."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Of an office printer on a sheet that cannot be calibrated, e.g. of one label: why, as the label designer shows it."
                         }
                       }
                     }
@@ -342,7 +414,15 @@
                   },
                   "across": {
                     "type": "number",
-                    "description": "Moved right, in place of left and right."
+                    "description": "Moved right, in place of left and right; with read_across and read_along, the offsets the test sheet was printed with."
+                  },
+                  "read_across": {
+                    "type": "number",
+                    "description": "Of an office printer, the number read where the cut crosses the scale across on its test sheet, in steps of 0.25 from -3 to 3: the labels are moved right by it."
+                  },
+                  "read_along": {
+                    "type": "number",
+                    "description": "The number read where the cut crosses the scale down on the test sheet, likewise: the labels are moved down by it."
                   },
                   "along": {
                     "type": "number",
@@ -381,7 +461,15 @@
                   },
                   "across": {
                     "type": "number",
-                    "description": "Moved right, in place of left and right."
+                    "description": "Moved right, in place of left and right; with read_across and read_along, the offsets the test sheet was printed with."
+                  },
+                  "read_across": {
+                    "type": "number",
+                    "description": "Of an office printer, the number read where the cut crosses the scale across on its test sheet, in steps of 0.25 from -3 to 3: the labels are moved right by it."
+                  },
+                  "read_along": {
+                    "type": "number",
+                    "description": "The number read where the cut crosses the scale down on the test sheet, likewise: the labels are moved down by it."
                   },
                   "along": {
                     "type": "number",
@@ -460,7 +548,7 @@
     "/labeldesigner/api/calibration/print": {
       "post": {
         "summary": "Print a calibration label",
-        "description": "Prints the calibration label for the roll in a printer that offers calibration, moved as the printer is calibrated: on a narrow roll a triangle at each edge to read the numbers at, on a wider one a frame to compare the white strips beside, on round labels a circle to compare the white ring around.",
+        "description": "Prints the calibration label for the roll in a printer that offers calibration, moved as the printer is calibrated: on a narrow roll a triangle at each edge to read the numbers at, on a wider one a frame to compare the white strips beside, on round labels a circle to compare the white ring around. An office printer prints a test sheet on its sheet of labels: a scale across the cut right of the first label and one down the cut below it, 0 where the cut is meant to be, and a line of 100 mm.",
         "operationId": "printCalibration",
         "requestBody": {
           "content": {
@@ -555,7 +643,7 @@
     "/labeldesigner/api/calibration/example.png": {
       "get": {
         "summary": "Example of a calibration label",
-        "description": "A calibration label of the kind printed 1 mm too far right, which shows where to read it.",
+        "description": "A calibration label of the kind printed 1 mm too far right, which shows where to read it; a test sheet (`sheet`) also 0.5 mm too far down.",
         "operationId": "calibrationExample",
         "parameters": [
           {
@@ -581,7 +669,16 @@
             "required": true,
             "schema": {
               "type": "string",
-              "enum": ["narrow", "wide", "round"]
+              "enum": ["narrow", "wide", "round", "sheet"]
+            }
+          },
+          {
+            "name": "label_size",
+            "in": "query",
+            "required": false,
+            "description": "Of a test sheet the sheet of labels it is drawn for, the one set for the printer if left out.",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -599,6 +696,85 @@
           },
           "400": {
             "description": "Unknown kind, or a printer that offers no calibration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/feed": {
+      "post": {
+        "summary": "Feed and cut",
+        "description": "Feeds the paper of a printer that offers it and cuts it, e.g. to cut off the last label of a job printed without a cut or chain printed, as `feed` of the printer in `/labeldesigner/api/printer_status` tells: `cut` prints the shortest empty label the tape takes and cuts it (Brother QL and P-touch printers, which then end chain printing), `cut_paper` feeds the paper to the cutter and cuts it (ESC/POS printers, which cut after the last receipt anyway); `cut_label` feeds one empty die-cut label and cuts it (Brother QL printers); `label` feeds one empty label (ZPL, as the feed button of the printer). It waits in the line of the printer like a label.",
+        "operationId": "feed",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "printer": {
+                    "type": "string",
+                    "description": "The device or name of the printer, the configured one if left out."
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "label_size": {
+                    "type": "string",
+                    "description": "The label size of the roll in the printer, as set for the printer if left out."
+                  }
+                }
+              }
+            },
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "printer": {
+                    "type": "string",
+                    "description": "The device or name of the printer, the configured one if left out."
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "label_size": {
+                    "type": "string",
+                    "description": "The label size of the roll in the printer, as set for the printer if left out."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted: the job waits in the line of its printer, or runs at once if the line is empty. `success` tells that the job was accepted, not that it was done: read the outcome from `/labeldesigner/api/queue/{job_id}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown printer or label size, or a printer that offers no feed and cut.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The line of the printer is full, or its waiting jobs hold too many large images, `message` says which. The same request may succeed later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -633,6 +809,9 @@
               "schema": {
                 "allOf": [
                   {
+                    "$ref": "#/components/schemas/SheetOptions"
+                  },
+                  {
                     "$ref": "#/components/schemas/Label"
                   },
                   {
@@ -640,17 +819,17 @@
                     "properties": {
                       "printer": {
                         "type": "string",
-                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>` or a VC-500W as `vc500w://<host>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
+                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>`, a VC-500W as `vc500w://<host>` or another printer on IPP as `ipp://<host>[:<port>][/<path>]`, `ipps://` alike or `cups://<queue>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
                       },
                       "model": {
                         "type": "string",
-                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. `Unknown`, as the printer status names a printer that has not told its model yet, asks the printer. Default: `PRINTER_MODEL`."
+                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. `Unknown`, as the printer status names a printer that has not told its model yet, asks the printer. A printer whose device ID names its model is that model, the one named here only where its driver also takes the printer, e.g. `Zebra/ZPL` for one that also names TSPL, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`. Default: the model the search found of a printer it found, else `PRINTER_MODEL`."
                       },
                       "print_count": {
                         "type": "integer",
                         "minimum": 1,
                         "default": 1,
-                        "description": "Number of labels, at most `PRINT_MAX_COUNT` (default 100). `{{counter}}` counts up from label to label. On a roll of several labels to a page they fill the pages one after the other."
+                        "description": "Number of labels, at most `PRINT_MAX_COUNT` (default 100), but a whole sheet of labels of an office printer. `{{counter}}` counts up from label to label, `{{total}}` is the number of labels of the job: the copies of every file and PDF page. On a roll of several labels to a page or on sheets of labels they fill the pages one after the other."
                       },
                       "collate": {
                         "type": "integer",
@@ -697,6 +876,9 @@
               "schema": {
                 "allOf": [
                   {
+                    "$ref": "#/components/schemas/SheetOptions"
+                  },
+                  {
                     "$ref": "#/components/schemas/Label"
                   },
                   {
@@ -704,17 +886,17 @@
                     "properties": {
                       "printer": {
                         "type": "string",
-                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>` or a VC-500W as `vc500w://<host>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
+                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>`, a VC-500W as `vc500w://<host>` or another printer on IPP as `ipp://<host>[:<port>][/<path>]`, `ipps://` alike or `cups://<queue>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
                       },
                       "model": {
                         "type": "string",
-                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. `Unknown`, as the printer status names a printer that has not told its model yet, asks the printer. Default: `PRINTER_MODEL`."
+                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. `Unknown`, as the printer status names a printer that has not told its model yet, asks the printer. A printer whose device ID names its model is that model, the one named here only where its driver also takes the printer, e.g. `Zebra/ZPL` for one that also names TSPL, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`. Default: the model the search found of a printer it found, else `PRINTER_MODEL`."
                       },
                       "print_count": {
                         "type": "integer",
                         "minimum": 1,
                         "default": 1,
-                        "description": "Number of labels, at most `PRINT_MAX_COUNT` (default 100). `{{counter}}` counts up from label to label. On a roll of several labels to a page they fill the pages one after the other."
+                        "description": "Number of labels, at most `PRINT_MAX_COUNT` (default 100), but a whole sheet of labels of an office printer. `{{counter}}` counts up from label to label, `{{total}}` is the number of labels of the job: the copies of every file and PDF page. On a roll of several labels to a page or on sheets of labels they fill the pages one after the other."
                       },
                       "collate": {
                         "type": "integer",
@@ -838,7 +1020,7 @@
     "/labeldesigner/api/queue/{job_id}": {
       "get": {
         "summary": "Read a print job",
-        "description": "The state of a job a print request added. A job that ended is told for 24 hours, its preview for 10 minutes. `start` changes when the server restarts: jobs it did not print are lost with it.",
+        "description": "The state of a job a print request added. A job that ended is told for 24 hours, its preview for 10 minutes, and after that, also after a restart, as the printed labels keep it (see `/labeldesigner/api/history`). Jobs waiting when the server stops print when it starts again, with their ids; the one that printed then ends as `unknown`. `start` changes when the server restarts.",
         "operationId": "getQueueJob",
         "parameters": [
           {
@@ -863,7 +1045,7 @@
             }
           },
           "404": {
-            "description": "No such job, e.g. it ended long ago or the server was restarted.",
+            "description": "No such job, e.g. it ended long ago and printed labels are not kept.",
             "content": {
               "application/json": {
                 "schema": {
@@ -878,7 +1060,7 @@
     "/labeldesigner/api/queue/{job_id}/preview.png": {
       "get": {
         "summary": "The preview of a print job",
-        "description": "Its first label, at most 240 pixels on the long side.",
+        "description": "Its first label, at most 240 pixels on the long side, of a job that ended as the printed labels keep it.",
         "operationId": "getQueuePreview",
         "parameters": [
           {
@@ -1014,6 +1196,302 @@
         }
       }
     },
+    "/labeldesigner/api/history": {
+      "get": {
+        "summary": "Labels printed",
+        "description": "The labels printed on this server, newest first, from every browser and program, also those that did not print. Kept on the server in `.print-history` in the folder of the labels: the entries of the last year, at most 1000, the images of the oldest ones go beyond 200 MB. Calibration labels are not kept. Nothing is kept while the label setting `history` is 0, setting it to 0 removes what was kept.",
+        "operationId": "getHistory",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many, at most 200.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 60
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "The `id` of an entry: those printed before it, for the next page.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The labels printed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/History"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`limit` is not a whole number from 1 to 200.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/history/{job_id}/preview.png": {
+      "get": {
+        "summary": "The preview of a label printed",
+        "description": "Its first label as the queue showed it, at most 240 pixels on the long side.",
+        "operationId": "getHistoryPreview",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "description": "The `id` of a label printed, the `job` of the answer to the print request.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The preview.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such label printed, or printed labels are not kept (`history` is 0), `message` says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/history/{job_id}/label": {
+      "get": {
+        "summary": "Open a label printed",
+        "description": "The label as it was printed, as `/labeldesigner/api/repository/load` answers for a saved label: with the values of its blanks in `blanks`, its first image as base64 in `image_data` and its title. Only labels made from a label of this server, not images of the webhook or Homebox.",
+        "operationId": "getHistoryLabel",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "description": "The `id` of a label printed, the `job` of the answer to the print request.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The label.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/SavedLabel"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "printed_for": {
+                          "type": "integer",
+                          "description": "The time its dates showed as it printed, as a Unix timestamp: `timestamp` of a preview that shows it as it printed."
+                        },
+                        "printed_dates": {
+                          "type": "object",
+                          "additionalProperties": {
+                            "type": "string",
+                            "format": "date"
+                          },
+                          "description": "The days its date blanks that follow the day showed as it printed, by the name of the blank."
+                        },
+                        "dates": {
+                          "type": "object",
+                          "properties": {
+                            "date_format": {
+                              "type": "string"
+                            },
+                            "date_language": {
+                              "type": "string"
+                            }
+                          },
+                          "description": "The label settings its dates were written with, for a preview that shows it as it printed."
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such label printed, or printed labels are not kept (`history` is 0), `message` says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An image of the webhook or Homebox, not a label made here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/history/{job_id}/print": {
+      "post": {
+        "summary": "Print a label printed again",
+        "description": "Prints the label again on the printer of the request, the configured one where it names none, as a new job. A label made here is placed on the tape in that printer and printed in the quality and cut as set for it, like a saved label; an image of the webhook or Homebox is printed on the label size it was made for. Counters count as before, random texts and UUIDs are new. The entry tells in `again_asks` what `as_before` changes.",
+        "operationId": "printHistoryAgain",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "description": "The `id` of a label printed, the `job` of the answer to the print request.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "return_format",
+            "in": "query",
+            "description": "`png` adds the image of the first label printed, as the printer got it, as base64 in `image`.",
+            "schema": {
+              "type": "string",
+              "enum": ["png"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrintAgain"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/PrintAgain"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted into the queue of the printer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueuedAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The printer or the label size is refused, `message` says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such label printed, or printed labels are not kept (`history` is 0), `message` says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Its image is no longer kept.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The printer is busy: its queue is full.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/history/clear": {
+      "post": {
+        "summary": "Clear the labels printed",
+        "description": "Removes every entry with its images, also jobs of the queue on disk that could not be read.",
+        "operationId": "clearHistory",
+        "responses": {
+          "200": {
+            "description": "Cleared.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Not cleared, the log of the server names the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/labeldesigner/api/printer_status": {
       "get": {
         "summary": "Status of the printers",
@@ -1024,10 +1502,10 @@
             "name": "look",
             "in": "query",
             "required": false,
-            "description": "`1` also looks for printers on Bluetooth that did not answer before. The status queries leave them alone otherwise, as looking for one that is switched off keeps the radio busy, on a Raspberry Pi also its Wi-Fi. Printing on one looks for it too.",
+            "description": "`1` looks for printers on Bluetooth again and asks every printer again, also those that did not answer before and those that save energy. The status queries leave printers that did not answer alone otherwise, as looking for one that is switched off keeps the radio busy, on a Raspberry Pi also its Wi-Fi. Printing on one looks for it too. `load`, as the label designer loads, looks the same way unless anyone looked so within a minute, and asks those that save energy only where their last answer is over an hour old. `auto`, as its list of printers opens, asks only those that did not answer before, unless anyone looked within a minute.",
             "schema": {
               "type": "string",
-              "enum": ["1"]
+              "enum": ["1", "load", "auto"]
             }
           },
           {
@@ -1064,10 +1542,58 @@
         }
       }
     },
+    "/labeldesigner/api/problem_report": {
+      "get": {
+        "summary": "Details for a problem report",
+        "description": "The version and each listed printer with its model, kind of connection (USB, network, Bluetooth, USB on another device or demo printer), whether it answered and its labels, in plain words, and the bug form on GitHub with them filled in. The demo printer is left out next to other printers unless it is configured. Nothing is sent anywhere: the label designer opens `url` in a new tab only when the user clicks \"Report a problem\". Addresses, host names, serial numbers, the names of printers, files and label texts are never included.",
+        "operationId": "problemReport",
+        "responses": {
+          "200": {
+            "description": "The details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "details": {
+                      "type": "object",
+                      "description": "The fields of the bug form by their id. Several printers are separated by `; `, those beyond a few hundred characters counted.",
+                      "properties": {
+                        "version": {
+                          "type": "string",
+                          "example": "v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC"
+                        },
+                        "printer": {
+                          "type": "string",
+                          "example": "QL-810W over the network; QL-800 as the demo printer"
+                        },
+                        "label_size": {
+                          "type": "string",
+                          "example": "QL-810W: 62 mm endless (DK-22205 / DK-2205), reported by the printer; Demo printer: 29 x 90 mm die-cut (DK-11201 / DK-1201), chosen in the Settings"
+                        }
+                      }
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "The details as lines named like the fields of the form, to copy."
+                    },
+                    "url": {
+                      "type": "string",
+                      "description": "The bug form on GitHub with the details filled in.",
+                      "example": "https://github.com/DL6ER/labelburg/issues/new?template=bug_report.yml&version=v8.0.0%2C%20commit%2042ef2db&printer=QL-810W%20over%20the%20network&label_size=62%20mm%20endless%20%28DK-22205%20%2F%20DK-2205%29%2C%20reported%20by%20the%20printer"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/labeldesigner/api/settings": {
       "get": {
         "summary": "Settings of a printer",
-        "description": "The settings made in the printer settings of the label designer, kept on the server for every browser: the label size set by hand, the cutting and which end of the labels leaves first of the printer, the quality of all printers. Print requests and previews take what they leave out from them. A label size left out is that of the tape the printer reports, else the one set in its printer settings, else `LABEL_DEFAULT_SIZE`. A setting not made is left out.",
+        "description": "The settings made in the printer settings of the label designer, kept on the server for every browser: the label size set by hand, the cutting, which end of the labels leaves first and how it finds its labels of the printer, the quality of all printers. Print requests and previews take what they leave out from them. A label size left out is that of the tape the printer reports, else the one set in its printer settings, else `LABEL_DEFAULT_SIZE`. A setting not made is left out.",
         "operationId": "getSettings",
         "parameters": [
           {
@@ -1145,6 +1671,21 @@
                     },
                     "tape": {
                       "$ref": "#/components/schemas/Tape"
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "Where `demo_model` changed: the model the demo printer prints as now."
+                    },
+                    "takes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Where `demo_model` changed: the label sizes that model takes, as `takes` of the printer status tells them."
+                    },
+                    "calibration_kind": {
+                      "type": "string",
+                      "description": "Of a printer that offers calibration: its calibration label for that tape, as `calibration_kind` of the printer status tells it."
                     }
                   }
                 }
@@ -1223,7 +1764,7 @@
     "/labeldesigner/api/printers/identify": {
       "post": {
         "summary": "Ask what answers at an address",
-        "description": "Asks the device at an address what it is, without adding it: a printer shared over USB/IP for its IEEE 1284 device ID, a network printer over SNMP and IPP. Nothing is sent to the port a printer takes jobs on before it is known as a printer of a model this server prints on; then its status is read, e.g. the tape in it. Where the address may be is set by `ADD_PRINTERS` of the server: `local` (the default) only in the local network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), `any` also elsewhere, `off` not at all. Every address a host name resolves to must be allowed, link-local, multicast, broadcast and reserved ones never are.",
+        "description": "Asks the device at an address what it is, without adding it: a printer shared over USB/IP for its IEEE 1284 device ID, a network printer over SNMP and IPP, e.g. a TSC printer by the maker its SNMP system description names, a host alone over USB/IP first. Nothing is sent to the port a printer takes jobs on before it is known as a printer of a model this server prints on; then its status is read, e.g. the tape in it. A network printer no driver prints on that takes PWG raster, PNG or PDF over IPP is offered as \"Other printer\" (`Other/IPP`, `Other/IPP-203` for one of 203 dpi) at `ipp://<host>/ipp/print`, printed on over IPP; one at an `ipp://`, `ipps://` or `cups://` address always is. Where the address may be is set by `ADD_PRINTERS` of the server: `local` (the default) only in the local network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), `any` also elsewhere, `off` not at all. Every address a host name resolves to must be allowed, link-local, multicast, broadcast and reserved ones never are.",
         "operationId": "identifyPrinter",
         "requestBody": {
           "content": {
@@ -1274,7 +1815,7 @@
     "/labeldesigner/api/printers/add": {
       "post": {
         "summary": "Add a printer",
-        "description": "Adds the printer at an address, asked what it is first as by `printers/identify`. It is kept with the printer settings in the folder of the labels. A network printer is kept by the address its model takes, e.g. `vc500w://` for a VC-500W given as `tcp://`. Where the address may be is set by `ADD_PRINTERS` of the server: `local` (the default) only in the local network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), `any` also elsewhere, `off` not at all. Every address a host name resolves to must be allowed, link-local, multicast, broadcast and reserved ones never are.",
+        "description": "Adds the printer at an address, asked what it is first as by `printers/identify`. It is kept with the printer settings in the folder of the labels. A network printer is kept by the address its model takes, e.g. `vc500w://` for a VC-500W given as `tcp://` or alone. Where the address may be is set by `ADD_PRINTERS` of the server: `local` (the default) only in the local network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), `any` also elsewhere, `off` not at all. Every address a host name resolves to must be allowed, link-local, multicast, broadcast and reserved ones never are.",
         "operationId": "addPrinter",
         "requestBody": {
           "content": {
@@ -1408,7 +1949,7 @@
     "/labeldesigner/api/settings/labels": {
       "get": {
         "summary": "Settings of labels",
-        "description": "The settings made under Settings > Labels of the label designer, kept on the server for every browser and the API: how dates are written, the order of copies of several files and the font of new labels. Print requests and previews take what they leave out from them. A setting not made is empty.",
+        "description": "The settings made under Settings > Labels and Printed labels of the label designer, kept on the server for every browser and the API: how dates are written and the language of their names, the order of copies of several files, the font of new labels and whether labels printed are kept. Print requests and previews take what they leave out from them. A setting not made is empty.",
         "operationId": "getLabelSettings",
         "responses": {
           "200": {
@@ -1850,7 +2391,7 @@
             "name": "name",
             "in": "query",
             "required": true,
-            "description": "File name of the saved label, e.g. `EAN-Label.json`.",
+            "description": "The saved label: the name it is saved under in the label designer, e.g. `Frozen on`, or its file name, e.g. `Frozen_on.json`, also without `.json`.",
             "schema": {
               "type": "string"
             }
@@ -2003,7 +2544,7 @@
             "name": "name",
             "in": "query",
             "required": true,
-            "description": "File name of the saved label, e.g. `EAN-Label.json`.",
+            "description": "The saved label: the name it is saved under in the label designer, e.g. `Frozen on`, or its file name, e.g. `Frozen_on.json`, also without `.json`.",
             "schema": {
               "type": "string"
             }
@@ -2044,6 +2585,16 @@
             "schema": {
               "$ref": "#/components/schemas/SavedLabelBlanks"
             }
+          },
+          {
+            "name": "print_count",
+            "in": "query",
+            "description": "Number of labels it is printed with, for `{{total}}`. Default: as saved with the label, else 1.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
           }
         ],
         "responses": {
@@ -2051,7 +2602,7 @@
             "description": "The label as it is printed.",
             "headers": {
               "X-Label-Warning": {
-                "description": "Set when text, a code or an image does not fit on the label and is cut off, when a font is not installed and the default font is used instead, or when a fitted RMQR or PDF417 code makes the label longer than 200 mm.",
+                "description": "Set when text, a code or an image does not fit on the label and is cut off, when a font is not installed and the default font is used instead, when a fitted RMQR or PDF417 code makes the label longer than 200 mm, or when a code may be too small to scan, with a dot of a 2D code under 0.25 mm, a bar of a barcode under 0.19 mm, or either under 2 dots.",
                 "schema": {
                   "type": "string"
                 }
@@ -2119,7 +2670,7 @@
             "name": "name",
             "in": "query",
             "required": true,
-            "description": "File name of the saved label, e.g. `EAN-Label.json`.",
+            "description": "The saved label: the name it is saved under in the label designer, e.g. `Frozen on`, or its file name, e.g. `Frozen_on.json`, also without `.json`.",
             "schema": {
               "type": "string"
             }
@@ -2144,10 +2695,20 @@
             "schema": {
               "$ref": "#/components/schemas/SavedLabelBlanks"
             }
+          },
+          {
+            "name": "print_count",
+            "in": "query",
+            "description": "Number of labels it is printed with, for `{{total}}`. Default: as saved with the label, else 1.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
           }
         ],
         "requestBody": {
-          "description": "name and blanks may also be sent in the body instead of the query.",
+          "description": "name, blanks and print_count may also be sent in the body instead of the query.",
           "required": false,
           "content": {
             "application/json": {
@@ -2159,6 +2720,10 @@
                   },
                   "blanks": {
                     "$ref": "#/components/schemas/SavedLabelBlanks"
+                  },
+                  "print_count": {
+                    "type": "integer",
+                    "minimum": 1
                   }
                 }
               }
@@ -2172,6 +2737,10 @@
                   },
                   "blanks": {
                     "$ref": "#/components/schemas/SavedLabelBlanks"
+                  },
+                  "print_count": {
+                    "type": "integer",
+                    "minimum": 1
                   }
                 }
               }
@@ -2183,7 +2752,7 @@
             "description": "The label as it is printed.",
             "headers": {
               "X-Label-Warning": {
-                "description": "Set when text, a code or an image does not fit on the label and is cut off, when a font is not installed and the default font is used instead, or when a fitted RMQR or PDF417 code makes the label longer than 200 mm.",
+                "description": "Set when text, a code or an image does not fit on the label and is cut off, when a font is not installed and the default font is used instead, when a fitted RMQR or PDF417 code makes the label longer than 200 mm, or when a code may be too small to scan, with a dot of a 2D code under 0.25 mm, a bar of a barcode under 0.19 mm, or either under 2 dots.",
                 "schema": {
                   "type": "string"
                 }
@@ -2262,7 +2831,7 @@
             "name": "name",
             "in": "query",
             "required": false,
-            "description": "File name of the saved label, also accepted as `name` in a JSON body or form.",
+            "description": "The saved label: the name it is saved under in the label designer, e.g. `Frozen on`, or its file name, e.g. `Frozen_on.json`, also without `.json`. Also accepted as `name` in a JSON body or form.",
             "schema": {
               "type": "string"
             }
@@ -2271,19 +2840,6 @@
         "requestBody": {
           "content": {
             "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string"
-                  },
-                  "blanks": {
-                    "$ref": "#/components/schemas/SavedLabelBlanks"
-                  }
-                }
-              }
-            },
-            "application/x-www-form-urlencoded": {
               "schema": {
                 "allOf": [
                   {
@@ -2326,7 +2882,80 @@
                         "type": "integer",
                         "minimum": 1,
                         "default": 1,
-                        "description": "Number of labels, at most `PRINT_MAX_COUNT` (default 100). `{{counter}}` counts up from label to label. On a roll of several labels to a page they fill the pages one after the other."
+                        "description": "Number of labels, at most `PRINT_MAX_COUNT` (default 100). `{{counter}}` counts up from label to label, `{{total}}` is the number of labels of the job: the copies of every file and PDF page. On a roll of several labels to a page they fill the pages one after the other."
+                      },
+                      "collate": {
+                        "type": "integer",
+                        "enum": [0, 1],
+                        "description": "Order of the copies of several files or PDF pages: 1 as sets (ABC ABC), 0 grouped (AA BB CC). Default: as saved with the label, else as set in the label settings (`/labeldesigner/api/settings/labels`), else 1."
+                      },
+                      "cut_once": {
+                        "type": "integer",
+                        "enum": [
+                          0,
+                          1
+                        ],
+                        "default": 0,
+                        "description": "1 cuts only after the last label, like `cut` `last`."
+                      },
+                      "blanks": {
+                        "$ref": "#/components/schemas/SavedLabelBlanks"
+                      }
+                    }
+                  },
+                  {
+                    "$ref": "#/components/schemas/Cutting"
+                  }
+                ]
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/SheetOptions"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "high_res": {
+                        "type": "integer",
+                        "enum": [
+                          0,
+                          1
+                        ]
+                      },
+                      "fast_printing": {
+                        "type": "integer",
+                        "enum": [
+                          0,
+                          1
+                        ]
+                      },
+                      "leaves_first": {
+                        "type": "string",
+                        "enum": [
+                          "top",
+                          "bottom"
+                        ],
+                        "description": "The end of the labels that leaves the printer first, `top` or `bottom`, e.g. to stick them on as they come out. Set for each printer in the printer settings (`/labeldesigner/api/settings`), never saved with a label. Default: as set there, else as the driver prints them."
+                      },
+                      "printer": {
+                        "type": "string",
+                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>` or another printer on IPP as `ipp://<host>[:<port>][/<path>]`, `ipps://` alike or `cups://<queue>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
+                      },
+                      "model": {
+                        "type": "string",
+                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. A printer whose device ID names its model is that model, the one named here only where its driver also takes the printer, e.g. `Zebra/ZPL` for one that also names TSPL, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`. Default: the model the search found of a printer it found, else `PRINTER_MODEL`."
+                      },
+                      "print_count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "default": 1,
+                        "description": "Number of labels, at most `PRINT_MAX_COUNT` (default 100), but a whole sheet of labels of an office printer. `{{counter}}` counts up from label to label, `{{total}}` is the number of labels of the job: the copies of every file and PDF page. On a roll of several labels to a page or on sheets of labels they fill the pages one after the other."
                       },
                       "collate": {
                         "type": "integer",
@@ -2398,6 +3027,131 @@
           },
           "503": {
             "description": "The line of the printer is full, or its waiting jobs hold too many large images, `message` says which. The same request may succeed later. Also when another label was being saved or deleted for longer than 10 seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/scan": {
+      "post": {
+        "summary": "Print a saved label filled with a scanned code",
+        "description": "Loads the saved label `name`, fills its blanks from the scanned text `code` and prints it as `repository/print` does (saved copies, cutting, quality), or with `preview_only` only returns its image. A blank named `code` gets the text as it is. Without one, the only blank of the label gets it. A vCard or MECARD fills the blanks named like its details, e.g. `Name`, `First name`, `Last name`, `Company`, `Street`, `Postcode`, `City`, `Country`, `Phone`, `Email` and `Address`. Other fields of the request never fill blanks.",
+        "operationId": "scanPrint",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanRequest"
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Queued for printing as any print, with the fields of `QueuedAnswer`, or with `preview_only` only previewed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "printed": {
+                      "type": "boolean",
+                      "description": "True where the label was sent to the printer, false for `preview_only`. Whether it printed tells `/labeldesigner/api/queue/{job_id}` with `job`."
+                    },
+                    "job": {
+                      "type": "string",
+                      "description": "The id of the print job, not for `preview_only`."
+                    },
+                    "label": {
+                      "type": "string",
+                      "description": "File name of the saved label."
+                    },
+                    "filled": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "The values the blanks got, by name."
+                    },
+                    "image": {
+                      "type": "string",
+                      "description": "The image of the first label as base64 PNG: as the printer got it, or with `preview_only` placed on the tape loaded in the printer."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused, `message` says why: no name, nothing scanned, no blank or several blanks for the code, a contact none of whose details fits a blank, a scanner with another keyboard layout, a code that came in incomplete, is not text or is too long, a value of the request that is invalid, or a label that cannot be printed or previewed as asked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Result"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "hint": {
+                          "type": "string",
+                          "description": "What to change in the label, with its name and blanks, or at the scanner, e.g., `In the editor, rename the blank \"Room\" of \"Shelf\" to code.`"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No saved label has that name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "With `preview_only`, the text does not fit on the label, `message` says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The saved label could not be read, `message` says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not printed, the printer could not print the label, `message` says why. The same request may succeed later. Also when another label was being saved or deleted for longer than 10 seconds.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2591,6 +3345,16 @@
             "schema": {
               "$ref": "#/components/schemas/SavedLabelBlanks"
             }
+          },
+          {
+            "name": "print_count",
+            "in": "query",
+            "description": "Number of labels it is printed with, for `{{total}}`. Default: as saved with the label, else 1.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
           }
         ],
         "responses": {
@@ -2598,7 +3362,7 @@
             "description": "The label as it is saved.",
             "headers": {
               "X-Label-Warning": {
-                "description": "Set when text, a code or an image does not fit on the label and is cut off, when a font is not installed and the default font is used instead, or when a fitted RMQR or PDF417 code makes the label longer than 200 mm.",
+                "description": "Set when text, a code or an image does not fit on the label and is cut off, when a font is not installed and the default font is used instead, when a fitted RMQR or PDF417 code makes the label longer than 200 mm, or when a code may be too small to scan, with a dot of a 2D code under 0.25 mm, a bar of a barcode under 0.19 mm, or either under 2 dots.",
                 "schema": {
                   "type": "string"
                 }
@@ -2687,6 +3451,9 @@
               "schema": {
                 "allOf": [
                   {
+                    "$ref": "#/components/schemas/SheetOptions"
+                  },
+                  {
                     "type": "object",
                     "properties": {
                       "id": {
@@ -2716,17 +3483,17 @@
                       },
                       "printer": {
                         "type": "string",
-                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>` or `tcp://<host>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
+                        "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>` or another printer on IPP as `ipp://<host>[:<port>][/<path>]`, `ipps://` alike or `cups://<queue>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
                       },
                       "model": {
                         "type": "string",
-                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. Default: `PRINTER_MODEL`."
+                        "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. A printer whose device ID names its model is that model, the one named here only where its driver also takes the printer, e.g. `Zebra/ZPL` for one that also names TSPL, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`. Default: the model the search found of a printer it found, else `PRINTER_MODEL`."
                       },
                       "print_count": {
                         "type": "integer",
                         "minimum": 1,
                         "default": 1,
-                        "description": "Number of labels, at most `PRINT_MAX_COUNT` (default 100). `{{counter}}` counts up from label to label. On a roll of several labels to a page they fill the pages one after the other."
+                        "description": "Number of labels, at most `PRINT_MAX_COUNT` (default 100), but a whole sheet of labels of an office printer. `{{counter}}` counts up from label to label, `{{total}}` is the number of labels of the job: the copies of every file and PDF page. On a roll of several labels to a page or on sheets of labels they fill the pages one after the other."
                       },
                       "cut_once": {
                         "type": "integer",
@@ -2835,6 +3602,9 @@
               "schema": {
                 "allOf": [
                   {
+                    "$ref": "#/components/schemas/SheetOptions"
+                  },
+                  {
                     "$ref": "#/components/schemas/WebhookOptions"
                   },
                   {
@@ -2881,6 +3651,9 @@
               "application/json": {
                 "schema": {
                   "allOf": [
+                    {
+                      "$ref": "#/components/schemas/SheetOptions"
+                    },
                     {
                       "$ref": "#/components/schemas/QueuedAnswer"
                     },
@@ -3254,6 +4027,34 @@
       }
     },
     "schemas": {
+      "ScanRequest": {
+        "type": "object",
+        "required": ["name", "code"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "File name of the saved label, e.g. `Box.json`."
+          },
+          "code": {
+            "type": ["string", "integer"],
+            "description": "The scanned text; a whole number in JSON is read as its digits, e.g. an EAN."
+          },
+          "printer": {
+            "type": "string",
+            "description": "Printer to use, as for `repository/print`."
+          },
+          "model": {
+            "type": "string",
+            "description": "Printer model, as for `repository/print`."
+          },
+          "preview_only": {
+            "type": "integer",
+            "enum": [0, 1],
+            "default": 0,
+            "description": "1 (also `true`) prints nothing and only returns the image. 0 (also `false`) or left out prints. Any other value is refused."
+          }
+        }
+      },
       "QueuedAnswer": {
         "type": "object",
         "description": "The answer to a print request: the job is accepted. `success` does not tell that it printed, read that from `/labeldesigner/api/queue/{job_id}`.",
@@ -3284,9 +4085,24 @@
             "type": "string",
             "description": "Changes when the server restarts."
           },
+          "labels": {
+            "type": "integer",
+            "description": "Number of labels of the job, which `{{total}}` shows, not its pages on a roll of several labels to a page."
+          },
+          "title": {
+            "type": "string",
+            "description": "What the job prints, as the queue and the labels printed name it: the `title` of the request, else its first line as printed, else its code, else the name of the file of its picture. A Wi-Fi code names it by its network alone, a contact, an event or a one-time password key not at all."
+          },
           "image": {
             "type": "string",
             "description": "The image of the first label as base64 PNG, with `return_format=png`."
+          },
+          "continue_at": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Of a job on a sheet of several labels, e.g. `{\"sheet-l7160\": 7}`: the label of its sheet the next print on it goes on at, after this job and those before it, as `continue_at` of the printer settings in the printer status tells it; 1 where it takes a new sheet."
           }
         }
       },
@@ -3319,8 +4135,10 @@
               "printing",
               "printed",
               "failed",
-              "removed"
-            ]
+              "removed",
+              "unknown"
+            ],
+            "description": "`unknown`: it printed as the server stopped, it may not have printed."
           },
           "message": {
             "type": "string",
@@ -3402,6 +4220,153 @@
           }
         }
       },
+      "History": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether labels printed are kept, see the label setting `history`. `false` lists none."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoryEntry"
+            }
+          }
+        }
+      },
+      "HistoryEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The `job` of the answer to the print request."
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it printed, in UTC: the time dates on it show."
+          },
+          "title": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "integer"
+          },
+          "copies": {
+            "type": "integer",
+            "description": "The copies it was printed with, which printing it again takes unless `print_count` is given."
+          },
+          "date_blanks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The date blanks that show the day it printed, e.g. today or 5 days later, not a date of their own. A value given for one in `blanks` printing it again takes its place."
+          },
+          "from": {
+            "type": "string",
+            "description": "As `from` of a job of the queue, empty for the label designer."
+          },
+          "from_detail": {
+            "type": "string"
+          },
+          "printer_name": {
+            "type": "string",
+            "description": "The printer it was sent to, by its name, else `Demo printer` or its model."
+          },
+          "state": {
+            "type": "string",
+            "enum": ["printed", "failed", "removed", "unknown"]
+          },
+          "message": {
+            "type": "string",
+            "description": "Why it did not print, or may not have."
+          },
+          "preview": {
+            "type": ["string", "null"],
+            "description": "The URL of its preview, `null` without one."
+          },
+          "again": {
+            "type": "boolean",
+            "description": "Whether it can be printed again: its images are kept."
+          },
+          "again_asks": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["date", "asn"]
+            },
+            "description": "What printing it again with `as_before` 0 changes: `date` for a date or time of when it printed, `asn` for Paperless-ngx archive serial numbers."
+          },
+          "open": {
+            "type": "boolean",
+            "description": "Whether `/labeldesigner/api/history/{job_id}/label` opens it: a label made here, not an image of the webhook or Homebox."
+          }
+        }
+      },
+      "PrintAgain": {
+        "allOf": [
+          {
+            "type": "object",
+            "properties": {
+              "printer": {
+                "type": "string",
+                "description": "The device or name of the printer, as `/labeldesigner/api/print` takes it. Default: the configured printer."
+              },
+              "model": {
+                "type": "string"
+              },
+              "as_before": {
+                "type": "integer",
+                "enum": [0, 1],
+                "description": "1: the dates it printed with and the same archive serial numbers, e.g. for a label that tore; with them only the first labels as they were printed, at most as many as before, else it is refused with \"Print all its labels again, or choose the next number.\" 0: today's date and the next numbers. Default: 1."
+              },
+              "print_count": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Copies, as for `/labeldesigner/api/print`, e.g. 1 for one label that tore of 10. Default: the copies it was printed with."
+              },
+              "blanks": {
+                "$ref": "#/components/schemas/BlankValues",
+                "description": "Values for blanks in place of those it printed with, the others as printed, also as a JSON object in a JSON body. Not for an image of the webhook or Homebox."
+              },
+              "title": {
+                "type": "string",
+                "description": "The title of the job in the queue. Default: as before while it prints as before, else as it prints now, e.g., its first line."
+              },
+              "source": {
+                "type": "string",
+                "enum": ["designer", "mcp"],
+                "description": "Where the job comes from, as for `/labeldesigner/api/print`."
+              },
+              "high_res": {
+                "type": "integer",
+                "enum": [0, 1],
+                "description": "Default: as set in the printer settings (`/labeldesigner/api/settings`) of the printer it prints on, not as it printed before."
+              },
+              "fast_printing": {
+                "type": "integer",
+                "enum": [0, 1],
+                "description": "Default: as set in the printer settings."
+              },
+              "leaves_first": {
+                "type": "string",
+                "enum": ["top", "bottom"],
+                "description": "Default: as set in the printer settings."
+              },
+              "cut_once": {
+                "type": "integer",
+                "enum": [0, 1],
+                "description": "1 cuts only after the last label, like `cut` `last`. Without `cut` and `cut_once` it is cut as set in the printer settings."
+              }
+            }
+          },
+          {
+            "$ref": "#/components/schemas/Cutting"
+          }
+        ]
+      },
       "QueueNotFound": {
         "type": "object",
         "properties": {
@@ -3456,6 +4421,22 @@
       "PrinterSettings": {
         "type": "object",
         "properties": {
+          "cut_lines": {
+            "type": "string",
+            "enum": [
+              "0",
+              "1"
+            ],
+            "description": "Of an office printer: 1 for plain paper, the labels of a sheet get thin lines to cut along, else label sheets."
+          },
+          "continue_at": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "readOnly": true,
+            "description": "Of an office printer, by sheet of labels, e.g. `{\"sheet-l7160\": 7}`: the label where the last print on a sheet partly used ended, which `sheet_start=next` goes on at. Kept once a print is printed, left out for a sheet used to its end. The printer status tells it after the jobs on sheets waiting in its queue."
+          },
           "label_size": {
             "type": "string",
             "description": "The label size set by hand, used where the printer does not report its media."
@@ -3480,6 +4461,21 @@
             "type": "string",
             "enum": ["top", "bottom"],
             "description": "The end of the labels that leaves the printer first, else as the driver prints them."
+          },
+          "sensing": {
+            "type": "string",
+            "enum": ["gap", "mark", "endless"],
+            "description": "How the printer finds the start of each label: by the gaps between them, by black marks on their back, or not at all on a continuous roll. Only of ZPL and TSPL printers, the others find their labels by themselves and refuse it. Not set, the printer finds them as last told or as set up on the printer."
+          },
+          "side": {
+            "type": "string",
+            "enum": ["left", "right"],
+            "description": "The roll a printer of two prints on, a DYMO LabelWriter 450 Twin Turbo; printers of one roll refuse it. Not set, the left one."
+          },
+          "save_energy": {
+            "type": "string",
+            "enum": ["0", "1"],
+            "description": "Of a printer on Bluetooth, whose connection is kept between uses (`can_save_energy` in its status): `1` connects to it only to print and to look for printers (`look=1` of `/labeldesigner/api/printer_status`) and closes the connection right after; the status queries between tell its last state, and the label designer no longer asks it every 2 s. Default: `0`."
           },
           "quality": {
             "type": "string",
@@ -3515,6 +4511,11 @@
             "enum": ["", "%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%m/%d/%Y"],
             "description": "How dates are written: of date blanks without a format of their own, and of dates the label designer puts on labels. Empty: as the browser writes dates, `%Y-%m-%d` for date blanks of API requests."
           },
+          "date_language": {
+            "type": "string",
+            "enum": ["", "cs", "da", "de", "es", "fi", "fr", "it", "nb", "nl", "pl", "pt", "sv"],
+            "description": "The language of the names of months and weekdays (`%a`, `%A`, `%b` or `%h`, `%B`, in capitals with `^` or `#`) in dates on labels, as CLDR writes them: a month as in a date where the format has the day of the month (Polish `22 listopada 2026`), else on its own (`listopad 2026`). A name with a width (`%10B`) or the `E` or `O` modifier, and `%c`, `%x` and `%p`, stay as `strftime()` writes them, in English. Empty: English."
+          },
           "collate": {
             "type": "string",
             "enum": ["", "0", "1"],
@@ -3523,20 +4524,17 @@
           "font_family": {
             "type": "string",
             "description": "A font family of the server or of the label designer's font menu, e.g. `DejaVu Sans` or `DejaVu Sans Mono`: new labels of the label designer start with it, lines of a request without a font are printed in its regular style. Empty: the configured default font."
-          }
-        }
-      },
-      "Message": {
-        "type": "object",
-        "properties": {
-          "message": {
-            "type": "string"
+          },
+          "history": {
+            "type": "string",
+            "enum": ["", "0", "1"],
+            "description": "Whether labels printed are kept, see `/labeldesigner/api/history`. 0 removes those kept and keeps none from now on. Empty: kept."
           }
         }
       },
       "TextLine": {
         "type": "object",
-        "description": "One line of text. Templates like `{{datetime:%d.%m.%Y}}` (or a date moved from today, e.g., `{{datetime+5d:%d.%m.%Y}}` 5 days later: `d` days, `w` weeks, `m` months, `y` years, `h` hours, `min` minutes, at most a hundred years), `{{counter}}` (or `{{counter:<start>:<step>}}`: the first label gets `<start>`, written as the values should look, e.g., `001` for 001, 002, ... or `A` for A, B, ..., Z, AA, and each next one `<step>` more), `{{asn}}` (or `{{asn:<digits>}}`: the next archive serial number for Paperless-ngx, counted on for each label, see `PAPERLESS_URL`), `{{uuid}}`, `{{short-uuid}}`, `{{env:<var>}}`, `{{random}}`, `{{mdi:<name>}}` (a Material Design Icon, e.g., `{{mdi:printer}}`), `{{fastener:<name>}}` and `{{electronic:<name>}}` (a fastener or an electronic component, e.g., `{{fastener:head-torx}}`, the names in `/static/symbols/symbols.json`) are filled in when the label is generated.",
+        "description": "One line of text. Templates like `{{datetime:%d.%m.%Y}}` (or a date moved from today, e.g., `{{datetime+5d:%d.%m.%Y}}` 5 days later: `d` days, `w` weeks, `m` months, `y` years, `h` hours, `min` minutes, at most a hundred years; names of months and weekdays in the `date_language` of the label settings), `{{counter}}` (or `{{counter:<start>:<step>}}`: the first label gets `<start>`, written as the values should look, e.g., `001` for 001, 002, ... or `A` for A, B, ..., Z, AA, and each next one `<step>` more), `{{total}}` (the number of labels of the print job, which the counter counts, e.g., `Box {{counter}} of {{total}}` for Box 1 of 6 to Box 6 of 6), `{{asn}}` (or `{{asn:<digits>}}`: the next archive serial number for Paperless-ngx, counted on for each label, see `PAPERLESS_URL`), `{{uuid}}`, `{{short-uuid}}`, `{{env:<var>}}`, `{{random}}`, `{{mdi:<name>}}` (a Material Design Icon, e.g., `{{mdi:printer}}`), `{{fastener:<name>}}` and `{{electronic:<name>}}` (a fastener or an electronic component, e.g., `{{fastener:head-torx}}`, the names in `/static/symbols/symbols.json`) are filled in when the label is generated.",
         "required": [
           "text",
           "size"
@@ -3592,6 +4590,18 @@
             "default": false,
             "description": "The text of the line underlined, in the color of the line."
           },
+          "caps": {
+            "type": "boolean",
+            "default": false,
+            "description": "The line drawn in capitals, once its templates and blanks are filled in, e.g., `ß` as `SS`. A style only: the text, and a code that takes it, keep it as written. Icons and symbols stay as they are."
+          },
+          "letter_spacing": {
+            "type": "number",
+            "minimum": -0.2,
+            "maximum": 1,
+            "default": 0,
+            "description": "Room added between the characters of the line, in parts of its size, e.g., `0.1`: a tenth of the size. Negative values move them closer. The label designer offers -0.05 (narrow), 0 (normal), 0.1 (wide) and 0.2 (wider). Spaced, letters are not kerned."
+          },
           "color": {
             "type": "string",
             "default": "black",
@@ -3607,7 +4617,7 @@
           "label_size": {
             "type": "string",
             "default": "62",
-            "description": "Label size identifier, e.g. `62`, `62x29`, `103x164`, `d24`, or a tape of the VC-500W (`vc9`, `vc12`, `vc19`, `vc25`, `vc50`). The label designer lists them."
+            "description": "Label size identifier, e.g. `62`, `62x29`, `103x164`, `d24`, a tape of the VC-500W (`vc9`, `vc12`, `vc19`, `vc25`, `vc50`), or a sheet of labels of an office printer (`Other/Office`) by its product, e.g. `sheet-l7160` (Avery L7160 / J8160), `sheet-5160` (Avery 5160) or `sheet-a4`, a whole A4 page. The label designer lists them, a sheet prints one label of it at a time."
           },
           "orientation": {
             "type": "string",
@@ -3829,20 +4839,16 @@
           },
           "margin_top": {
             "type": "integer",
-            "default": 24,
-            "description": "Margins in dots, at 300 dpi about 12 dots are 1 mm."
+            "description": "Margins in dots, at 300 dpi about 12 dots are 1 mm. Left out, 24 dots at the top and bottom and 35 at the sides of 62 mm wide labels, other labels get them in proportion to their width, e.g., 4 and 6 dots on the 9 mm tape of the VC-500W."
           },
           "margin_bottom": {
-            "type": "integer",
-            "default": 24
+            "type": "integer"
           },
           "margin_left": {
-            "type": "integer",
-            "default": 35
+            "type": "integer"
           },
           "margin_right": {
-            "type": "integer",
-            "default": 35
+            "type": "integer"
           },
           "border_thickness": {
             "type": "integer",
@@ -3991,7 +4997,7 @@
       },
       "Tape": {
         "type": "object",
-        "description": "The tape in the printer: the one it reports, else the label size set by hand in its settings, else an assumed one. A tape the model cannot print counts as none, e.g., one set by hand for another printer at the same address. One set by hand for the same paper of another model is the model's size of it, e.g. `escpos80-180` for `escpos80` on a 180 dpi receipt printer. Of a printer that measures only the length of its labels, e.g. a ZPL printer, one set by hand counts only if it has that length; with none set by hand, the only label size of that length is the one it reports.",
+        "description": "The tape in the printer: the one it reports, else the label size set by hand in its settings, else an assumed one. A tape the model cannot print counts as none, e.g., one set by hand for another printer at the same address. One set by hand for the same paper of another model is the model's size of it, e.g. `escpos80-180` for `escpos80` on a 180 dpi receipt printer, or `dymo102x152` for `zpl102x152` on a DYMO LabelWriter 4XL. Of a printer that measures only the length of its labels, e.g. a ZPL printer, one set by hand counts only if it has that length; with none set by hand, the only label size of that length is the one it reports.",
         "properties": {
           "id": {
             "type": "string",
@@ -4016,6 +5022,10 @@
           "red_unknown": {
             "type": "boolean",
             "description": "The printer cannot tell whether the roll is a black and red one."
+          },
+          "roll": {
+            "type": "string",
+            "description": "Of a printer told how it finds its labels (`sensing` in its settings), e.g. a ZPL printer: `Labels with gaps`, `Black marks on the back` or `Continuous roll`, as set. Empty for other printers and while `sensing` is not set."
           },
           "candidates": {
             "type": "array",
@@ -4059,9 +5069,45 @@
           }
         }
       },
+      "TapeColors": {
+        "type": "object",
+        "description": "Colors of the loaded tape (`tape`) and of its print (`ink`) as the printer reports them, Brother P-touch printers for TZe tape, e.g. `yellow` and `black` for black on yellow tape. Both or neither: `{}` where the printer does not tell them, e.g. for the rolls of QL printers, and for tape it names no colors of, e.g. cleaning or stencil tape.",
+        "properties": {
+          "tape": {
+            "$ref": "#/components/schemas/TapeColor"
+          },
+          "ink": {
+            "$ref": "#/components/schemas/TapeColor"
+          }
+        }
+      },
+      "TapeColor": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "In plain words, e.g. `yellow`, `clear`, `satin gold`."
+          },
+          "hex": {
+            "type": "string",
+            "description": "As it is shown, `#rrggbb`, `#ffffff00` (transparent) for clear tape."
+          }
+        }
+      },
       "PrinterState": {
         "type": "object",
         "properties": {
+          "paper_margin": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Of an office printer, the paper it leaves blank at the edges, in mm, as it tells it over IPP; null where it tells none."
+          },
+          "blank_edge": {
+            "type": "integer",
+            "description": "Of an office printer, where labels of its sheet lie in the paper it leaves blank at the edges: that margin, in whole mm. Left out otherwise."
+          },
           "path": {
             "type": "string",
             "description": "Printer to pass as `printer`, e.g. `file:///dev/usb/lp0` or `simulation`."
@@ -4076,7 +5122,11 @@
         },
           "model": {
             "type": "string",
-            "description": "Model reported by the printer, `Unknown` if it has not answered yet. Other makers than Brother with the maker, e.g. `PUQU/Q00`."
+            "description": "Model reported by the printer, `Unknown` if it has not answered yet. Other makers than Brother with the maker, e.g. `PUQU/Q00`. The configured model where its driver also takes the printer, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`."
+          },
+          "device_name": {
+            "type": "string",
+            "description": "Maker and model a printer on USB names in its device ID, e.g. `Xprinter XP-58IIH` for an `Epson/ESC-POS`, `Zebra GX420t` for a `Zebra/ZPL` or `DYMO LabelWriter 450 Turbo` for a `DYMO/LabelWriter-450`, where its model is one for printers of many makers or for several printers; a `TSC/TSPL` printer that names none there, e.g. on the network, by the model it answers `~!T` with; a printer on IPP by its `printer-make-and-model`, e.g. for an `Other/IPP`. The label designer shows it instead of the model. Missing where the printer names none."
           },
           "errors": {
             "type": "array",
@@ -4089,7 +5139,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The kind of roll, e.g. `Continuous length tape`. Of a printer told how it finds its labels (`sensing` in its settings) `Die-cut labels`, else `Black marks on the back` or `Continuous roll` as set; on a continuous roll it then tells no `media_width` and `media_length`."
           },
           "media_width": {
             "type": [
@@ -4116,6 +5167,9 @@
           "red_roll": {
             "type": ["boolean", "null"],
             "description": "Whether the loaded roll is a black and red one, as the QL-800 series reports it. `null` where the printer does not tell."
+          },
+          "colors": {
+            "$ref": "#/components/schemas/TapeColors"
           },
           "color_support": {
             "type": "boolean",
@@ -4173,6 +5227,23 @@
           "calibration": {
             "$ref": "#/components/schemas/Calibration",
             "description": "Of a printer that offers calibration (the Niimbot B1): how its labels are moved, see /api/calibration."
+          },
+          "calibration_kind": {
+            "type": "string",
+            "description": "Of a printer that offers calibration: its calibration label for the tape it prints on, see /api/calibration, empty where that cannot be calibrated, e.g. a sheet of one label."
+          },
+          "feed": {
+            "type": "string",
+            "enum": ["cut", "cut_paper", "cut_label", "label", "paper"],
+            "description": "What `/labeldesigner/api/feed` does on the printer with the tape it prints on: `cut` feeds a little paper and cuts it, `cut_paper` feeds the paper to the cutter and cuts it, `cut_label` feeds one empty label and cuts it, `label` feeds one empty label, `paper` feeds the paper to the tear bar of a printer without a cutter. Missing where the printer offers none."
+          },
+          "caps": {
+            "type": "object",
+            "description": "What the printer told of itself that differs from its model, e.g. an Epson receipt printer by the model name it tells: `cutter` false where it has no cutter, `lead_mm` the blank paper before each label that is cut. Missing where it told nothing.",
+            "properties": {
+              "cutter": {"type": "boolean"},
+              "lead_mm": {"type": "number"}
+            }
           },
           "queue": {
             "type": "object",
@@ -4232,7 +5303,7 @@
         "properties": {
           "address": {
             "type": "string",
-            "description": "The address of the printer, as for `PRINTERS`: `usbip://<host>[:<port>][/<bus ID>]`, `tcp://<host>`, `vc500w://<host>`, `usb://<vendor>:<product>[/<serial number>]` or `file:///dev/usb/lp<N>`. A host alone is taken as `tcp://<host>`."
+            "description": "The address of the printer, as for `PRINTERS`: `usbip://<host>[:<port>][/<bus ID>]`, `tcp://<host>`, `vc500w://<host>`, `ipp://<host>[:<port>][/<path>]`, `ipps://` alike, `cups://<queue>`, `usb://<vendor>:<product>[/<serial number>]` or `file:///dev/usb/lp<N>`. A host alone, e.g. `192.168.1.50`, is asked over USB/IP first, then on the network."
           }
         },
         "required": ["address"]
@@ -4242,7 +5313,7 @@
         "properties": {
           "address": {
             "type": "string",
-            "description": "The address of the printer, as for `PRINTERS`: `usbip://<host>[:<port>][/<bus ID>]`, `tcp://<host>`, `vc500w://<host>`, `usb://<vendor>:<product>[/<serial number>]` or `file:///dev/usb/lp<N>`. A host alone is taken as `tcp://<host>`."
+            "description": "The address of the printer, as for `PRINTERS`: `usbip://<host>[:<port>][/<bus ID>]`, `tcp://<host>`, `vc500w://<host>`, `ipp://<host>[:<port>][/<path>]`, `ipps://` alike, `cups://<queue>`, `usb://<vendor>:<product>[/<serial number>]` or `file:///dev/usb/lp<N>`. A host alone, e.g. `192.168.1.50`, is asked over USB/IP first, then on the network."
           },
           "name": {
             "type": "string",
@@ -4316,9 +5387,16 @@
           "tape": {
             "$ref": "#/components/schemas/Tape"
           },
+          "colors": {
+            "$ref": "#/components/schemas/TapeColors"
+          },
           "listed": {
             "type": ["string", "null"],
             "description": "The name, else the address, it is listed with already, `null` if it is not."
+          },
+          "device_name": {
+            "type": "string",
+            "description": "Maker and model it names where its model is one for printers of many makers, e.g. `Zebra ZD421` for an `Other/IPP-203`, else empty."
           }
         }
       },
@@ -4362,7 +5440,7 @@
                     },
                     "name": {
                       "type": "string",
-                      "description": "Maker and model as far as the printer tells them, e.g. `DYMO LabelWriter 450` or `Niimbot B21`."
+                      "description": "Maker and model as far as the printer tells them, e.g. `DYMO LabelWriter 550` or `Niimbot B31`."
                     },
                     "report": {
                       "type": "string",
@@ -4444,11 +5522,11 @@
           },
           "printer": {
             "type": "string",
-            "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>` or `tcp://<host>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
+            "description": "Printer to use: the configured one, the name of one listed in `PRINTERS`, `simulation`, `file:///dev/usb/lp<N>`, `usb://<vendor>:<product>`, `tcp://<host>` or another printer on IPP as `ipp://<host>[:<port>][/<path>]`, `ipps://` alike or `cups://<queue>`. Default: `PRINTER_PRINTER`. A network printer that is neither configured, added in the Settings nor found by the search only at an address `ADD_PRINTERS` allows, see `printers/identify`."
           },
           "model": {
             "type": "string",
-            "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. Default: `PRINTER_MODEL`."
+            "description": "Printer model, e.g. `QL-800`, other makers than Brother with the maker, e.g. `PUQU/Q00`. A printer whose device ID names its model is that model, the one named here only where its driver also takes the printer, e.g. `Zebra/ZPL` for one that also names TSPL, or where it is the same printer of the other resolution and the device ID names none, e.g. `Zebra/ZPL-300` for one it names `Zebra/ZPL`. Default: the model the search found of a printer it found, else `PRINTER_MODEL`."
           }
         }
       },
@@ -4492,6 +5570,24 @@
             "Room": "Garage"
           }
         ]
+      },
+      "SheetOptions": {
+        "type": "object",
+        "description": "On a sheet of labels of an office printer, e.g. `sheet-l7160`; other label sizes leave them out.",
+        "properties": {
+          "sheet_start": {
+            "type": "string",
+            "description": "The label of the sheet the first copy goes on, from 1, counted row by row from the top left, or `next`: where the last print on this printer and sheet ended, see `continue_at` of the printer settings, worked out when the job prints, after the jobs queued before it. The copies fill the sheets one after the other. Default 1, a new sheet."
+          },
+          "cut_lines": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "1 prints thin lines around each label, to cut plain paper along. Default: as set for the printer (`cut_lines` of `/labeldesigner/api/settings`), else 0."
+          }
+        }
       },
       "Cutting": {
         "type": "object",

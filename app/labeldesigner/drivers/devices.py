@@ -7,15 +7,18 @@ import errno
 import hashlib
 import logging
 import os
+import re
 import stat
 import tempfile
 import threading
 import time
+from typing import NamedTuple
 
 from werkzeug.security import safe_join
 
+from .. import ipp
 from . import reach, usbip
-from .backends import NoLibusb
+from .backends import NoLibusb, NotPaired
 
 try:
     import fcntl
@@ -46,26 +49,130 @@ _fallback_locks = {}
 _fallback_locks_guard = threading.Lock()
 # The last status of each printer, by lock key
 status_cache = {}
+
+
+class GaveWay(OSError):
+    """A printer the label designer follows gave way to another use of
+    Bluetooth, see giving_way()."""
+
+
+# Who waits for a turn and for each printer, by lock key, see wanted()
+_waiting: dict[str, int] = {}
+_waits = threading.Lock()
+TURN = 'bluetooth'
+
+
+@contextlib.contextmanager
+def _waiting_for(key: str):
+    with _waits:
+        _waiting[key] = _waiting.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with _waits:
+            _waiting[key] -= 1
+
+
+class _Turn:
+    """A lock that tells whether anyone waits for it, see wanted()."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    def __enter__(self):
+        with _waiting_for(TURN):
+            self._lock.acquire()
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+    @contextlib.contextmanager
+    def if_free(self):
+        """The turn where no other connection is set up, else GaveWay."""
+        if not self._lock.acquire(blocking=False):
+            raise GaveWay(errno.EBUSY, 'another connection is set up')
+        try:
+            yield
+        finally:
+            self._lock.release()
+
+
 # Bluetooth connections are set up one at a time. The radio pages one device
 # after another, a PUQU Q00 and a P1L that were off took 5 s each before a
 # Niimbot D110_M was paged, which then gave up after its 10 s. Each now waits
 # for its turn, its time to connect counts from it.
-bluetooth_turn = threading.Lock()
+bluetooth_turn = _Turn()
+# Set while the label designer searches classic Bluetooth: Linux cancels the
+# inquiry before it connects to a device, see Driver.bluetooth_status()
+classic_search = threading.Event()
 
 # A printer on Bluetooth that did not answer is not looked for again by the
-# status queries, only when printing on it or when asked to look for printers
-# (look_again). Looking for two PUQU Q00 that had switched themselves off kept
-# the radio of a Raspberry Pi 3B busy at every status query, and its Wi-Fi,
-# which shares it, slowed down to seconds.
-_unanswered = {}
-# When the label designer last asked to look for printers. Printers that beep
-# at each connection are asked only then and when printing.
+# status queries, only when printing on it, when asked to look for printers
+# (look_again) and every ASK_AGAIN seconds by the label designer that follows
+# it, see giving_way(). Looking for two PUQU Q00 that had switched themselves
+# off kept the radio of a Raspberry Pi 3B busy at every status query, and its
+# Wi-Fi, which shares it, slowed down to seconds. Why, and when it was last
+# asked, by lock key.
+_unanswered: dict[str, tuple[Exception, float]] = {}
+# Those of _unanswered when the label designer looked for printers, until
+# they answer: a second look during the search of the first leaves them alone
+_looked_for: dict[str, tuple[Exception, float]] = {}
+ASK_AGAIN = 10
+# When the label designer last looked for printers, when someone asked it to,
+# when it loaded, and when any look asked those that did not answer again
 looked = 0.0
+asked_to_look = 0.0
+loaded = 0.0
+retried = 0.0
+# Seconds after a look in which loading the label designer or opening its list
+# of printers does not look again
+LOOK_AUTO = 60
+# Seconds after which a printer that saves energy, which beeps at each
+# connection, is asked again as the label designer loads
+LOADED_AGE = 3600
+
+
+class Look(NamedTuple):
+    """What a look for printers does: look on Bluetooth, ask printers that save
+    energy again ('all', 'old' over LOADED_AGE, ''), wait for printers to give
+    way, and not within LOOK_AUTO after a look ('searched', 'any', '')."""
+    searches: bool
+    saving: str
+    waits: bool
+    after: str
+
+
+# By look= of a status request: asked for, as the label designer loads, as its
+# list of printers opens
+LOOKS = {'1': Look(True, 'all', True, ''), 'load': Look(True, 'old', True, 'searched'), 'auto': Look(False, '', False, 'any')}
+# When printers were forgotten, by lock key, and who else keeps what they
+# told by lock key, see forget()
+_forgotten: dict[str, float] = {}
+forgetting: list = []
+# The printers, by lock key, whose drivers close the connection soon after each
+# print and status query instead of keeping it, as their settings say
+saving_energy: frozenset = frozenset()
+
+
+def saves_energy(device: str) -> bool:
+    return lock_key(device) in saving_energy
 
 
 def status_type(errors: list) -> str:
     """The status type of a printer that answered, with errors or without."""
     return 'Error occurred' if errors else 'Reply to status request'
+
+
+def set_state(status: dict, printing: bool, stopped: bool):
+    """The status and phase type of a network printer by its errors, whether
+    it prints and whether it is stopped otherwise."""
+    if status['errors']:
+        status['status_type'] = 'Error occurred'
+    elif printing:
+        status['status_type'] = BUSY_STATUS_TYPE
+    else:
+        status['status_type'] = STOPPED_STATUS_TYPE if stopped else 'Reply to status request'
+    status['phase_type'] = 'Printing state' if printing else 'Waiting to receive'
 
 
 def busy_state(device_specifier: str, base: dict) -> dict:
@@ -78,28 +185,139 @@ def busy_state(device_specifier: str, base: dict) -> dict:
 
 def unanswered_before(device_specifier: str) -> Exception | None:
     """Why the printer did not answer last time, if it did not."""
-    return _unanswered.get(lock_key(device_specifier))
+    return _unanswered.get(lock_key(device_specifier), (None, 0.0))[0]
+
+
+def unanswered_when_looked(device_specifier: str) -> Exception | None:
+    """Why the printer did not answer before the label designer last looked
+    for printers, told while classic Bluetooth is searched, which paging it
+    would end."""
+    return _looked_for.get(lock_key(device_specifier), (None, 0.0))[0]
+
+
+def ask_again_now(device_specifier: str) -> bool:
+    """Whether a printer that did not answer was last asked ASK_AGAIN
+    seconds ago or longer; then it is not again for that long."""
+    key = lock_key(device_specifier)
+    with _waits:
+        error, asked = _unanswered.get(key, (None, 0.0))
+        if error is None or time.monotonic() - asked < ASK_AGAIN:
+            return False
+        _unanswered[key] = (error, time.monotonic())
+        return True
+
+
+_asking = threading.local()
+# How many printers the label designer that follows them asks now, see
+# look_again()
+_asked_again = 0
+_asked_again_done = threading.Condition()
+# Seconds a look for printers waits for them to give way
+GIVING_WAY = 1
+
+
+@contextlib.contextmanager
+def giving_way(device_specifier: str):
+    """A printer asked by the label designer that follows it: a connection
+    to it set up meanwhile gives way, see wanted()."""
+    global _asked_again
+    _asking.key, _asking.since = lock_key(device_specifier), time.monotonic()
+    with _asked_again_done:
+        _asked_again += 1
+    try:
+        yield
+    finally:
+        _asking.key = None
+        with _asked_again_done:
+            _asked_again -= 1
+            _asked_again_done.notify_all()
+
+
+def gives_way() -> bool:
+    return getattr(_asking, 'key', None) is not None
+
+
+def wanted() -> bool:
+    """Whether the connection set up giving way stops: another connection
+    waits for its turn, a job or query for the printer, or the label
+    designer looks for printers."""
+    return bool(_waiting.get(TURN) or _waiting.get(_asking.key) or looked > _asking.since)
 
 
 # Errors of a printer that was not found, e.g. switched off. Only those are
-# noted: a status query that took too long once made a Q00 that was on look
-# off until "Look for printers".
+# noted, and DROPPED of a followed one: a status query that took too long
+# once made a Q00 that was on look off until "Look for printers".
 NOT_FOUND = (errno.EHOSTDOWN, errno.EHOSTUNREACH)
+# Errors of a connection that dropped, e.g. as the printer was switched off
+DROPPED = (errno.ENOTCONN, errno.ECONNRESET, errno.ECONNABORTED, errno.EPIPE)
 
 
-def note_answer(device_specifier: str, error: Exception | None = None):
-    """Note that the printer answered, or that it was not found."""
-    if error is not None and getattr(error, 'errno', None) in NOT_FOUND:
-        _unanswered[lock_key(device_specifier)] = error
-    else:
-        _unanswered.pop(lock_key(device_specifier), None)
+def note_answer(device_specifier: str, error: Exception | None = None, followed: bool = False,
+                started: float | None = None):
+    """Note that the printer answered, or that it was not found or is not
+    paired, which it is not until someone pairs it. A followed one whose
+    connection dropped is noted as well, to be asked again at once the first
+    time, see ask_again_now(). started: when the query that failed began."""
+    key = lock_key(device_specifier)
+    code = getattr(error, 'errno', None)
+    # Not while a look moves them, see look_again()
+    with _waits:
+        # Looked for or forgotten since it was asked, it is asked anew
+        if error is not None and started is not None and started < max(retried, _forgotten.get(key, 0.0)):
+            return
+        # One that saves energy is asked again on a look and a print anyway
+        if code in NOT_FOUND or isinstance(error, NotPaired) or (followed and code in DROPPED) \
+                or error is not None and key in saving_energy:
+            asked = time.monotonic()
+            if code in DROPPED and key not in _unanswered:
+                asked -= ASK_AGAIN
+            _unanswered[key] = (error, asked)
+        else:
+            _unanswered.pop(key, None)
+            if error is None:
+                _looked_for.pop(key, None)
+            elif key in _looked_for:
+                # Told while classic Bluetooth is searched
+                _looked_for[key] = (error, time.monotonic())
 
 
-def look_again():
-    """Look for the printers that did not answer at the next status query."""
-    global looked
-    looked = time.monotonic()
-    _unanswered.clear()
+def forget(device_specifier: str):
+    """Forget what a printer told, e.g. one removed from the settings."""
+    key = lock_key(device_specifier)
+    with _waits:
+        _forgotten[key] = time.monotonic()
+        for told in (_unanswered, _looked_for, _unreached, status_cache):
+            told.pop(key, None)
+    for forget_in in forgetting:
+        forget_in(key)
+
+
+def look_again(mode: str = '1') -> bool:
+    """Ask the printers that did not answer again at the next status query,
+    and the others as LOOKS[mode] says; False where it was not made."""
+    global looked, asked_to_look, loaded, retried
+    if mode not in LOOKS:
+        raise ValueError(f'No such look for printers: {mode!r}')
+    look = LOOKS[mode]
+    with _waits:
+        now = time.monotonic()
+        last = {'searched': looked, 'any': retried}.get(look.after, 0.0)
+        if last and now - last < LOOK_AUTO:
+            return False
+        retried = now
+        if look.searches:
+            looked = now
+        if look.saving == 'all':
+            asked_to_look = now
+        elif look.saving == 'old':
+            loaded = now
+        _looked_for.update(_unanswered)
+        _unanswered.clear()
+    # A search does not start while a printer is paged
+    if look.waits:
+        with _asked_again_done:
+            _asked_again_done.wait_for(lambda: not _asked_again, timeout=GIVING_WAY)
+    return True
 
 
 def lock_key(device_specifier: str) -> str:
@@ -110,7 +328,8 @@ def lock_key(device_specifier: str) -> str:
     one on port 9100, also an IPv6 address in brackets. A Bluetooth printer
     is one device whatever RFCOMM channel names it, and drivers differ in the
     channel they take when none is named, so its key is its MAC address only.
-    A printer shared over USB/IP is one on port 3240."""
+    A printer shared over USB/IP is one on port 3240, one on IPP is one
+    at its printer URI over IPP."""
     key = device_specifier.strip()
     if key.startswith('file://'):
         key = key[len('file://'):]
@@ -118,6 +337,12 @@ def lock_key(device_specifier: str) -> str:
         key = usbip.key(key)
     elif key.lower().startswith('bt://'):
         key = 'bt://' + key.lower().split('/')[2]
+    elif ipp.is_address(key):
+        # ipp://, ipps:// and cups:// may name the same printer
+        try:
+            key = ipp.printer_at(key)._replace(tls=False).uri.lower()
+        except ValueError:
+            key = key.lower()
     elif '://' in key:
         key = key.lower()
         address = key.split('://', 1)[1]
@@ -227,6 +452,17 @@ def usb_ids(device_specifier: str) -> tuple[int, int] | None:
         return None
 
 
+def known_device_id(device_specifier: str) -> str:
+    """The device ID usb_device_id() tells without asking the printer: the
+    one usblp read, else the one a printer on usb:// or usbip:// told
+    before, empty if none."""
+    if usbip.is_address(device_specifier):
+        return usbip.known_device_id(device_specifier)
+    if device_specifier.startswith('usb://'):
+        return _usb_device_ids.get(_usb_key(device_specifier), '')
+    return usb_device_id(device_specifier)
+
+
 def device_id_fields(device_id: str) -> dict:
     """The fields of an IEEE 1284 device ID by their short names, MFG, CMD,
     MDL, also when it spells them out (MANUFACTURER, COMMAND SET, MODEL)."""
@@ -238,6 +474,47 @@ def device_id_fields(device_id: str) -> dict:
             name = name.strip().upper()
             fields[long_names.get(name, name)] = value.strip()
     return fields
+
+
+# Makers some printers name that name none
+NO_MAKER = ('printer', 'generic', 'unknown')
+# A resolution in the model, e.g. ZD611-300dpi or ZD611_300dpi, not digits
+# of the model before it
+_RESOLUTION = re.compile(r'[-_\s]*(?<![A-Za-z0-9])\d+\s*dpi(?![A-Za-z0-9])', re.IGNORECASE)
+# Words of a model that tell one printer from another: a serial number after
+# SN or S/N, a MAC address, also without separators, or an IPv4 address
+_ONE_PRINTER = re.compile(r'S/?N[-:#]?(?=\w*\d)\w+|([0-9A-F]{2}[:-]){5}[0-9A-F]{2}|[0-9A-F]{12}|\d{1,3}(\.\d{1,3}){3}',
+                          re.IGNORECASE)
+# As many digits in a word make a serial number rather than a model
+SERIAL_DIGITS = 6
+DEVICE_NAME_LENGTH = 40
+
+
+def device_name(device_id: str, vendor: str = '', serial: str = '') -> str:
+    """Maker and model as a device ID names them, e.g. Xprinter XP-58IIH, the
+    maker as vendor spells it where it starts so (Epson for EPSON), without
+    a resolution or the command set in the model, nor what tells one printer
+    from another, e.g. its serial number, that of the device ID or serial.
+    Empty where it names no model or the name is longer than
+    DEVICE_NAME_LENGTH."""
+    fields = device_id_fields(device_id)
+    plain = {name: ' '.join(''.join(c for c in fields.get(name, '') if c.isprintable()).split())
+             for name in ('MFG', 'MDL', 'CMD')}
+    commands = {command.strip().upper() for command in plain['CMD'].split(',')}
+    serials = {told.casefold().lstrip('0') for told in (fields.get('SN'), fields.get('SERN'), serial) if told} - {''}
+
+    def of_the_model(word: str) -> bool:
+        bare = word.strip('()[],')
+        return not (word.upper() in commands or bare.casefold().lstrip('0') in serials or _ONE_PRINTER.fullmatch(bare)
+                    or sum(c.isdigit() for c in bare) >= SERIAL_DIGITS)
+    model = ' '.join(word for word in _RESOLUTION.sub('', plain['MDL']).split() if of_the_model(word))
+    maker = plain['MFG']
+    if vendor and maker.casefold().startswith(vendor.casefold()):
+        maker = vendor
+    if maker.casefold() in NO_MAKER or model.casefold().startswith(maker.casefold()):
+        maker = ''
+    name = f'{maker} {model}'.strip() if model else ''
+    return name if len(name) <= DEVICE_NAME_LENGTH else ''
 
 
 def found_usb_printers() -> tuple[list[str], list[str]]:
@@ -319,11 +596,13 @@ def device_lock(device_specifier: str, timeout: float | None = None):
     0 = do not wait) and yields whether the lock was acquired."""
     if timeout is None:
         timeout = DEVICE_LOCK_TIMEOUT
-    slot = _lock_slot(lock_key(device_specifier))
+    key = lock_key(device_specifier)
+    slot = _lock_slot(key)
     fd = _open_lock_file(slot)
     if fd is not None:
         try:
-            acquired = flock_within(fd, timeout)
+            with _waiting_for(key):
+                acquired = flock_within(fd, timeout)
         except OSError as e:
             # e.g. ENOLCK on file systems without flock() support
             logger.warning('Cannot lock lock file, locking within this process only: %s', e)
@@ -333,7 +612,8 @@ def device_lock(device_specifier: str, timeout: float | None = None):
     if fd is None:
         with _fallback_locks_guard:
             lock = _fallback_locks.setdefault(slot, threading.Lock())
-        acquired = lock.acquire(timeout=timeout) if timeout > 0 else lock.acquire(blocking=False)
+        with _waiting_for(key):
+            acquired = lock.acquire(timeout=timeout) if timeout > 0 else lock.acquire(blocking=False)
         try:
             yield acquired
         finally:
@@ -360,10 +640,26 @@ _UNANSWERED = (
     ((errno.ETIMEDOUT,), 'The printer does not answer'),
     ((errno.ECONNREFUSED,), 'The printer refuses the connection'),
     ((errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN), 'The printer cannot be reached'),
+    (DROPPED, 'The printer cannot be reached'),
 )
 NO_LIBUSB = 'Printers on usb:// need libusb, please install it'
+NOT_PAIRED = 'Pair the printer with this computer first'
+NO_LE = 'Printers on Bluetooth LE need Python 3.14 or newer'
+
+
+class NoBluetoothLe(OSError):
+    """Python before 3.14 has no L2CAP addresses of Bluetooth LE."""
 NOT_SENT = 'Could not send the label to the printer'
 NOT_SENT_LOGGED = f'{NOT_SENT}, the log of the server names the reason'
+OTHER_PRINTER_ONLY = 'Give this printer the model Other/IPP'
+
+
+class OtherPrinterOnly(ValueError):
+    """A printer on IPP configured or requested as a model of another
+    driver, which would send it what it does not take."""
+
+    def __init__(self):
+        super().__init__(OTHER_PRINTER_ONLY)
 
 
 def unanswered_reason(error: Exception) -> str:
@@ -374,8 +670,18 @@ def unanswered_reason(error: Exception) -> str:
         return 'The printer does not answer'
     if isinstance(error, NoLibusb):
         return NO_LIBUSB
+    if isinstance(error, NotPaired):
+        return NOT_PAIRED
+    if isinstance(error, NoBluetoothLe):
+        return NO_LE
     if isinstance(error, reach.NotAllowed):
         return reach.NOT_ALLOWED
+    if isinstance(error, OtherPrinterOnly):
+        return OTHER_PRINTER_ONLY
+    if isinstance(error, ipp.RawPort):
+        return ipp.RAW_PORT
+    if isinstance(error, ipp.NotOnIpp):
+        return ipp.NOT_ON_IPP
     for numbers, text in _UNANSWERED:
         if getattr(error, 'errno', None) in numbers:
             return text
@@ -392,7 +698,7 @@ def not_sent(error: Exception) -> str:
 
 def not_sent_messages() -> tuple[str, ...]:
     """Every text not_sent() gives, for the fixed messages of refusals.py."""
-    reasons = dict.fromkeys([text for _, text in _UNANSWERED] + [NO_LIBUSB, reach.NOT_ALLOWED])
+    reasons = dict.fromkeys([text for _, text in _UNANSWERED] + [NO_LIBUSB, NO_LE, NOT_PAIRED, reach.NOT_ALLOWED, OTHER_PRINTER_ONLY, ipp.RAW_PORT, ipp.NOT_ON_IPP])
     return (*(f'{NOT_SENT}: {reason}' for reason in reasons), NOT_SENT_LOGGED)
 
 
@@ -407,18 +713,36 @@ def unanswered(error: Exception) -> str:
     return unanswered_reason(error) or 'The printer does not answer the status query, the log of the server names the reason'
 
 
+def log_unanswered(device_specifier: str, error: Exception):
+    """Log why the printer did not answer, as a warning where unanswered()
+    and not_sent() have no plain words for it and name the log."""
+    log = logger.info if unanswered_reason(error) else logger.warning
+    log('Status query of %s failed: %s', device_specifier, error)
+
+
 def failed_printer_state(device_specifier: str, error: Exception, model: str = 'Unknown') -> dict:
-    """Status of a printer that did not answer the status query: model and
-    media from its last answer, if there was one, and the error."""
+    """Status of a printer that did not answer the status query: model,
+    media and name from its last answer, if there was one, else the name of
+    its device ID, and the error."""
     known = status_cache.get(lock_key(device_specifier), {})
-    return {
+    state = {
         'path': device_specifier,
-        'model': known.get('model', model),
+        # An answer that named no model tells less than the model given
+        'model': model if known.get('model', 'Unknown') == 'Unknown' else known['model'],
         'media_width': known.get('media_width'),
         'media_length': known.get('media_length', 0),
         'media_type': known.get('media_type'),
         'red_roll': known.get('red_roll'),
+        'colors': known.get('colors') or {},
         'errors': [unanswered(error)],
         'status_type': FAILED_STATUS_TYPE,
         'phase_type': 'Unknown',
     }
+    name = known.get('device_name')
+    if not name:
+        # Of one that never answered, by the driver its device ID tells
+        from . import for_model, told_model
+        name = for_model(told_model(known_device_id(device_specifier)) or state['model']).device_name(device_specifier)
+    if name:
+        state['device_name'] = name
+    return state

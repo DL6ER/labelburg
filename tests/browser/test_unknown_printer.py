@@ -10,8 +10,8 @@ from app.labeldesigner import unknown
 from tests.browser.test_editor import wait_for_preview
 from tests.browser.test_settings import open_settings
 
-DYMO = unknown.on_usb('MFG:DYMO;CMD: ;MDL:LabelWriter 450;CLS:PRINTER;DES:DYMO LabelWriter 450;SN:12345678901;', (0x0922, 0x0020))
-B21 = unknown.on_bluetooth({'address': '00:00:5E:00:53:01', 'name': 'B21-H425040311', 'le': True, 'services': []})
+DYMO = unknown.on_usb('MFG:DYMO;CMD: ;MDL:LabelWriter 550;CLS:PRINTER;DES:DYMO LabelWriter 550;SN:12345678901;', (0x0922, 0x0028))
+B31 = unknown.on_bluetooth({'address': '00:00:5E:00:53:01', 'name': 'B31-H425040311', 'le': True, 'services': []})
 CARD = '.set-unknown'
 
 
@@ -38,22 +38,22 @@ def found_by_the_server(server):
 
 
 def test_a_printer_found_is_reported_on_github_only_by_the_user(page, server):
-    page.found += [DYMO, B21]
+    page.found += [DYMO, B31]
     requests = []
     page.on('request', lambda r: requests.append(r.url))
     open_settings(page)
     page.click('#setLook')
     page.wait_for_selector(f'{CARD} >> nth=1')
-    dymo, b21 = found_by_the_server(server)
+    dymo, b31 = found_by_the_server(server)
     cards = page.locator(CARD)
     # Its name, one hint and one button; the IDs are in the report only
-    assert [cards.nth(i).locator('b').inner_text() for i in range(2)] == ['DYMO LabelWriter 450', 'Niimbot B21']
+    assert [cards.nth(i).locator('b').inner_text() for i in range(2)] == ['DYMO LabelWriter 550', 'Niimbot B31']
     assert cards.nth(0).locator('small').inner_text() == 'Not supported yet, a report helps to add it.'
     assert cards.nth(0).locator('a, button').all_inner_texts() == ['Report it']
     text = cards.nth(0).inner_text()
     assert '0922' not in text and 'MFG' not in text
     # The report stays in the API, e.g. to copy it into an issue
-    assert dymo['report'].startswith('Version: ') and 'USB ID: 0922:0020' in dymo['report'] and 'Bluetooth name: B21' in b21['report']
+    assert dymo['report'].startswith('Version: ') and 'USB ID: 0922:0028' in dymo['report'] and 'Bluetooth name: B31' in b31['report']
     link = cards.nth(0).locator('a:text-is("Report it")')
     assert (link.get_attribute('href'), link.get_attribute('target'), link.get_attribute('rel')) == (dymo['report_url'], '_blank', 'noopener')
     # Asked first like every link to the internet, the form opens in a tab of its own

@@ -1,10 +1,13 @@
 """Printers the search does not find, added in the Settings, e.g. one another
 device shares over USB/IP or a network printer elsewhere. Before a printer is
 added, it is asked what it is: over USB/IP for its device ID, on the network
-over SNMP and IPP. Nothing goes to the port it prints on before it is known
-as a printer of a model this server prints on, as a laser printer prints
-whatever arrives there. Where its address may be is up to ADD_PRINTERS, see
-drivers/reach.py."""
+over SNMP and IPP, a host typed alone over USB/IP first. Nothing goes to the
+port it prints on before it is known as a printer of a model this server
+prints on, as a laser printer prints whatever arrives there. A printer on IPP
+no other driver prints on is added as "Other printer", which prints over
+IPP, never on the raw port, one that tells A4 or US Letter paper and no
+labels as "Office printer". Where its
+address may be is up to ADD_PRINTERS, see drivers/reach.py."""
 
 import errno
 import http.client
@@ -12,8 +15,9 @@ from urllib.parse import urlsplit
 
 from app import PRINTER_NAME
 
-from . import ipp
-from .drivers import DEVICE_PATTERNS, MODELS, devices, for_model, reach, told_model, usbip
+from . import ipp, snmp
+from .drivers import DEVICE_PATTERNS, MODELS, described_model, devices, for_model, reach, told_model, usbip
+from .drivers import ipp as other
 from .drivers.brother import network
 from .drivers.vc500w import tapes
 
@@ -22,14 +26,17 @@ from .drivers.vc500w import tapes
 # printers. A USB/IP host is never asked on them.
 PRINT_PORTS = frozenset((515, 631, 6101, *range(9100, 9200)))
 MAX_LENGTH = 200
-# What a network printer is asked over IPP
+# What a network printer is asked over IPP, also whether it is one for
+# "Other printer"
 IDENTITY = ('printer-make-and-model', 'printer-device-id')
+ASKED_OVER_IPP = tuple(dict.fromkeys((*IDENTITY, *other.OFFERED, *other.LABEL_SIGNS, *other.QUEUE_SIGNS, 'media-supported')))
 # The fields of a device ID that are told, not its serial number
 FIELDS = ('MFG', 'MDL', 'CMD', 'CLS', 'DES')
 
-NOT_AN_ADDRESS = 'Give the address of the printer, e.g., usbip://192.168.1.50, tcp://192.168.1.60 or vc500w://192.168.1.70'
+NOT_AN_ADDRESS = 'Give the address of the printer, e.g., 192.168.1.50'
 BLUETOOTH = 'Printers on Bluetooth cannot be added here, name them in PRINTERS'
 PRINT_PORT = 'Printers take jobs on this port, give the port of USB/IP, 3240 unless it was changed'
+RAW_PORT = ipp.RAW_PORT
 OFF = 'Adding printers is switched off on this server (ADD_PRINTERS)'
 ONLY_LOCAL = 'Only printers in your local network can be added (ADD_PRINTERS)'
 NEVER = 'No printer can be added at this address'
@@ -38,6 +45,8 @@ NO_ANSWER = 'Nothing answers at this address'
 NOT_SHARED = 'The device at this address shares no printer'
 SHARED_BUSY = 'The printer is used by another computer'
 NO_PRINTER = 'No label printer this server knows answers at this address, name others in PRINTERS'
+NO_IPP = 'No printer answers at this address, check the path, e.g., /ipp/print'
+QUEUES = 'Give the address of one printer, e.g., ipp://<host>:631/printers/<name>'
 NAME_REFUSED = 'A name has up to 40 letters and digits, also spaces, dots, hyphens and underscores between them'
 NAME_TAKEN = 'Another printer has this name'
 ALREADY = 'This printer is in the list already'
@@ -48,9 +57,9 @@ NAMED_OFF = ('Only printers of the configuration, found by the search or added i
              'ADD_PRINTERS=local or any allows others')
 NAMED_OUTSIDE = 'Printers outside the local network print here only when they are configured, ADD_PRINTERS=any allows them'
 NAMED_NEVER = 'No printer prints at this address unless it is named in PRINTERS'
-MESSAGES = (NOT_AN_ADDRESS, BLUETOOTH, PRINT_PORT, OFF, ONLY_LOCAL, NEVER, UNKNOWN_NAME, NO_ANSWER, NOT_SHARED,
-            SHARED_BUSY, NO_PRINTER, NAME_REFUSED, NAME_TAKEN, ALREADY, NOT_ADDED, NOT_ASKED, NAMED_OFF, NAMED_OUTSIDE,
-            NAMED_NEVER)
+MESSAGES = (NOT_AN_ADDRESS, BLUETOOTH, PRINT_PORT, RAW_PORT, OFF, ONLY_LOCAL, NEVER, UNKNOWN_NAME, NO_ANSWER, NOT_SHARED,
+            SHARED_BUSY, NO_PRINTER, NO_IPP, QUEUES, other.NO_FORMAT, other.LOGIN, other.TLS, NAME_REFUSED, NAME_TAKEN, ALREADY,
+            NOT_ADDED, NOT_ASKED, NAMED_OFF, NAMED_OUTSIDE, NAMED_NEVER)
 
 # By the reasons of reach.refusal()
 _REFUSALS = {'off': OFF, 'outside': ONLY_LOCAL, 'never': NEVER, 'unknown': UNKNOWN_NAME}
@@ -86,7 +95,30 @@ def address_of(text: str) -> str:
         return address
     if not any(pattern.fullmatch(address) for pattern in DEVICE_PATTERNS):
         raise ValueError(NOT_AN_ADDRESS)
+    if ipp.is_address(address):
+        _on_ipp_at(address)
     return address
+
+
+def _on_ipp_at(address: str):
+    """ValueError for an address on IPP that is asked nowhere, see
+    ipp.printer_at()."""
+    try:
+        ipp.printer_at(address)
+    except ipp.RawPort:
+        raise ValueError(RAW_PORT) from None
+    except ValueError:
+        raise ValueError(NOT_AN_ADDRESS) from None
+
+
+def shared_at(text: str) -> str | None:
+    """usbip://<host> for a host typed alone without a port, e.g.
+    192.168.1.50, which may share a printer over USB/IP. None for others."""
+    host = str(text or '').strip()
+    if '://' in host or host.startswith('/'):
+        return None
+    match = usbip.ADDRESS.fullmatch(f'usbip://{host}')
+    return f'usbip://{host}' if match and not match['port'] and not match['busid'] else None
 
 
 def name_of(text: str, taken) -> str:
@@ -106,7 +138,9 @@ def check_named(device: str, mode: str):
     """A printer on the network a request names that is neither configured,
     added nor found by the search: ValueError unless the mode allows every
     address of its host, as for adding it. USB and Bluetooth printers have
-    no host."""
+    no host, one on IPP is asked at its paths and ports only."""
+    if ipp.is_address(device):
+        _on_ipp_at(device)
     host = host_of(device)
     if host is None:
         return
@@ -125,6 +159,11 @@ def host_of(device: str) -> str | None:
             return None
     if device.startswith(('tcp://', 'vc500w://')):
         return urlsplit(device).hostname
+    if ipp.is_address(device):
+        try:
+            return ipp.printer_at(device).host
+        except ValueError:
+            return None
     return None
 
 
@@ -132,13 +171,15 @@ def identify(text: str, mode: str, keep: bool = False) -> dict:
     """What answers at the address: its kind (usbip, network or usb), model,
     the fields of its device ID, its state as its status tells it once it is
     known, and its address as kept, which on the network follows the model,
-    vc500w:// for a VC-500W. ValueError with a plain refusal where the mode
-    does not allow the address or no printer this server prints on answers.
-    A printer shared over USB/IP is let go again unless keep, or it was
-    imported before."""
+    vc500w:// for a VC-500W, ipp:// for an "Other printer". A host alone is
+    asked over USB/IP first, then on the network. ValueError with a plain
+    refusal where the mode does not allow the address or no printer this
+    server prints on answers. A printer shared over USB/IP is let go again
+    unless keep, or it was imported before."""
     if mode not in ('local', 'any'):
         raise ValueError(OFF)
     address = address_of(text)
+    shared = shared_at(text)
     host = host_of(address)
     if host is not None and (reason := reach.refusal(host, mode)):
         raise ValueError(_REFUSALS[reason])
@@ -148,9 +189,23 @@ def identify(text: str, mode: str, keep: bool = False) -> dict:
         with reach.checking(mode):
             if usbip.is_address(address):
                 return _shared(address, keep)
-            if host is not None:
+            if ipp.is_address(address):
+                return _on_ipp(address)
+            if host is None:
+                return _on_usb(address)
+            if shared is None:
                 return _on_network(address, host)
-            return _on_usb(address)
+            try:
+                return _shared(shared, keep)
+            except ValueError as e:
+                told = e
+            try:
+                return _on_network(address, host)
+            except ValueError:
+                # What a host that answers over USB/IP tells is closer to what was meant
+                if str(told) == NO_ANSWER:
+                    raise
+                raise told from None
     except reach.NotAllowed as e:
         raise ValueError(_REFUSALS[e.reason]) from e
 
@@ -167,6 +222,7 @@ def _state(address: str, model: str) -> dict:
     try:
         return driver.status(address, model) or {}
     except driver.errors as e:
+        devices.log_unanswered(address, e)
         return devices.failed_printer_state(address, e, model)
 
 
@@ -195,13 +251,29 @@ def _shared(address: str, keep: bool) -> dict:
     return found
 
 
-def _ipp_identity(host: str) -> dict:
+def _ipp_identity(host: str) -> tuple[dict, bool]:
+    """What a network printer tells over IPP, empty where it does not answer,
+    and whether IPP answers without a printer at /ipp/print, as CUPS."""
     try:
-        return ipp.get_printer_attributes(host, network.IPP_PORT, attributes=IDENTITY)
+        return ipp.get_printer_attributes(host, network.IPP_PORT, attributes=ASKED_OVER_IPP), False
     except reach.NotAllowed:
         raise
-    except (OSError, ipp.IPPError, http.client.HTTPException):
-        return {}
+    except ipp.IPPError as e:
+        return {}, e.status == ipp.NOT_FOUND
+    except (OSError, http.client.HTTPException):
+        return {}, False
+
+
+def _described(host: str) -> str | None:
+    """The model the SNMP system description of a device names, e.g. of a
+    TSC printer."""
+    try:
+        description = snmp.get(host, snmp.SYSTEM_DESCRIPTION, port=network.SNMP_PORT, timeout=network.SNMP_TIMEOUT)
+    except reach.NotAllowed:
+        raise
+    except (OSError, snmp.SNMPError):
+        return None
+    return described_model(description.decode('utf-8', 'replace')) if isinstance(description, bytes) else None
 
 
 def _on_network(address: str, host: str) -> dict:
@@ -216,18 +288,48 @@ def _on_network(address: str, host: str) -> dict:
     device_id = ''
     if not state or state['model'] == 'Unknown':
         state = None
-        told = _ipp_identity(host)
+        told, elsewhere = _ipp_identity(host)
         device_id = str(told.get('printer-device-id') or '')
         named = str(told.get('printer-make-and-model') or '').removeprefix('Brother ').strip()
-        model = told_model(device_id) or (named if named in MODELS else None)
+        model = told_model(device_id) or (named if named in MODELS else None) or _described(host)
         if model is None:
-            raise ValueError(NO_PRINTER)
+            return _other_printer(host, told, device_id, elsewhere)
     else:
         model = state['model']
     found = f"{'vc500w' if model == tapes.MODEL else 'tcp'}://{where}"
     if not any(pattern.fullmatch(found) for pattern in for_model(model).device_patterns):
         raise ValueError(NO_PRINTER)
     return _found(found, 'network', model, device_id, state or _state(found, model))
+
+
+def _other_printer(host: str, told: dict, device_id: str, elsewhere: bool) -> dict:
+    """A network printer no driver claims that told over IPP that it prints
+    labels and takes a format of "Other printer", or that it is an office
+    printer, at the address it answered at. elsewhere: IPP answers there
+    for printers at other paths only, as CUPS."""
+    model = (other.office(told) or (other.offered(told) if other.tells_labels(told) else None)) if told else None
+    if model is None:
+        raise ValueError(QUEUES if elsewhere else NO_PRINTER)
+    port = '' if network.IPP_PORT == ipp.PORT else f':{network.IPP_PORT}'
+    address = f"ipp://{f'[{host}]' if ':' in host else host}{port}{ipp.DEFAULT_PATH}"
+    return _found(address, 'network', model, device_id, other.told_status(address, model, told))
+
+
+def _on_ipp(address: str) -> dict:
+    """The printer at an address on IPP, see ipp.printer_at(), added as an
+    "Office printer" where it is one, else as an "Other printer"."""
+    try:
+        told = other.ask(address, ASKED_OVER_IPP)
+    except reach.NotAllowed:
+        raise
+    except ipp.IPPError as e:
+        raise ValueError(other.asked_for(e) or NO_IPP) from e
+    except (OSError, http.client.HTTPException) as e:
+        raise ValueError(NO_ANSWER) from e
+    model = other.office(told) or other.offered(told)
+    if model is None:
+        raise ValueError(other.NO_FORMAT)
+    return _found(address, 'network', model, str(told.get('printer-device-id') or ''), other.told_status(address, model, told))
 
 
 def _on_usb(address: str) -> dict:

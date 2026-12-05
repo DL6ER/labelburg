@@ -1,11 +1,13 @@
 """Helpers shared by the tests of the API: a client of the app, an example
 label and the comparison with reference images."""
 
+import contextlib
 import io
 import json
 import os
 import socket
 import threading
+import time
 from typing import Union
 
 from PIL import Image
@@ -13,7 +15,10 @@ from flask.testing import FlaskClient
 from werkzeug.datastructures import FileStorage
 
 from app import create_app
-from app.labeldesigner import print_queue
+from config import Config
+from app.labeldesigner import print_queue, printer
+from app.labeldesigner.drivers import devices, transports
+from app.labeldesigner.routes import restore_print_queue
 
 
 UPDATE_IMAGES = False
@@ -60,7 +65,16 @@ def verify_image(response_data: bytes, expected_image_path: str):
 
 def make_client(tmp_path, empty_repo: bool = False, model: Union[str, None] = None,
                 printer: Union[str, None] = None) -> FlaskClient:
-    app = create_app()
+    config = Config
+    if empty_repo:
+        # point repository to temporary folder, already as the app starts:
+        # it opens the print queue kept there
+        repo_dir = tmp_path / 'label_repo'
+        os.makedirs(repo_dir, exist_ok=True)
+        config = type('EmptyRepo', (Config,), {'LABEL_REPOSITORY_DIR': str(repo_dir)})
+    app = create_app(config)
+    # As the server starts, the jobs left in its queue print
+    restore_print_queue(app)
     # Bind app context
     app.app_context().push()
     app.config['TESTING'] = True
@@ -69,11 +83,6 @@ def make_client(tmp_path, empty_repo: bool = False, model: Union[str, None] = No
         app.config['PRINTER_MODEL'] = model
     if printer:
         app.config['PRINTER_PRINTER'] = printer
-    if empty_repo:
-        # point repository to temporary folder
-        repo_dir = tmp_path / 'label_repo'
-        app.config['LABEL_REPOSITORY_DIR'] = str(repo_dir)
-        os.makedirs(app.config['LABEL_REPOSITORY_DIR'], exist_ok=True)
     return app.test_client()
 
 
@@ -150,6 +159,21 @@ def without_status(monkeypatch):
     monkeypatch.setattr('app.labeldesigner.routes.device_state', lambda device, model: {})
 
 
+def closing_soon(monkeypatch):
+    """Kept connections to printers that save energy close soon after their
+    use, and the next one is opened at once, see transports.KEEP_SAVING."""
+    monkeypatch.setattr(transports, 'KEEP_SAVING', 0.05)
+    monkeypatch.setattr(transports, 'REOPEN_WAIT', 0)
+
+
+def closed(peer, count: int) -> bool:
+    """Whether count connections of peer were closed within 2 s."""
+    deadline = time.monotonic() + 2
+    while peer.closed < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return peer.closed == count
+
+
 def within(seconds: float, action):
     """What action() returns or raises, failing the test where it takes
     longer than seconds instead of waiting for it."""
@@ -199,3 +223,64 @@ class Answering:
     def close(self):
         self.closed.set()
         self.server.close()
+
+
+def printed_days_ago(job_id: str, days: float):
+    """The label printed of a job kept as printed days ago, e.g. to tell
+    whether it shows another date today."""
+    from app.labeldesigner import print_store
+    path = os.path.join(print_store.history_folder(), print_store.HISTORY_FILE)
+    with print_store._history_locked():
+        with open(path, encoding='utf-8') as fh:
+            entries = [json.loads(line) for line in fh]
+        for entry in entries:
+            if entry['id'] == job_id:
+                entry['started_at'] = entry.get('started_at', entry['ended_at']) - days * 86400
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(''.join(json.dumps(entry) + '\n' for entry in entries))
+
+
+@contextlib.contextmanager
+def connecting_meanwhile(seconds=2):
+    """Another connection set up meanwhile, e.g. of a print, for at most
+    seconds."""
+    taken, done = threading.Event(), threading.Event()
+
+    def connecting():
+        with devices.bluetooth_turn:
+            taken.set()
+            done.wait(seconds)
+    thread = threading.Thread(target=connecting, daemon=True)
+    thread.start()
+    taken.wait(2)
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(2)
+
+
+class Arriving:
+    """A lock, e.g. printer._detecting, that tells each thread coming to it
+    by came before it takes it."""
+
+    def __init__(self):
+        self.lock, self.came = threading.Lock(), threading.Semaphore(0)
+
+    def __enter__(self):
+        self.came.release()
+        return self.lock.__enter__()
+
+    def __exit__(self, *exc):
+        return self.lock.__exit__(*exc)
+
+
+def search_ended(timeout: float = 5, started: bool = False):
+    """Waits for a search on Bluetooth a test left running, see
+    printer._bluetooth_thread; with started, one that must have started and
+    ended."""
+    search = printer._bluetooth_thread
+    assert search is not None or not started, 'No search on Bluetooth started'
+    if search is not None:
+        search.join(timeout)
+        assert not (started and search.is_alive()), 'The search on Bluetooth did not end'

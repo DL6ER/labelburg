@@ -1,6 +1,6 @@
 # Reverse proxy
 
-Behind a reverse proxy, set `PROXY_COUNT=1` and its public name in `HOSTS`, as Labelburg answers only the names of the home network otherwise (see [Host names](../README.md#host-names)):
+Behind a reverse proxy, set `PROXY_COUNT=1` and its public name in `HOSTS`, as Labelburg answers only the names of the home network otherwise (see [Host names](setup.md#host-names)):
 
 ```yaml
     environment:

@@ -1,6 +1,8 @@
 """The PUQU Q00, a thermal printer for die-cut labels on Bluetooth
 (protocol.py), also sold as the Reekon P1 Tagger (P1L), configured as a
-Q00 as well. It has no cutter, the labels are torn off."""
+Q00 as well. It has no cutter, the labels are torn off. The Q1 and AQ20
+have its printhead after their manuals (48 mm, 384 dots, 203 dpi), and
+puquprintJS names their series as using its protocol."""
 
 import logging
 import re
@@ -14,7 +16,7 @@ from . import protocol
 
 logger = logging.getLogger(__name__)
 
-MODELS = ('PUQU/Q00',)
+MODELS = ('PUQU/Q00', 'PUQU/Q1', 'PUQU/AQ20')
 
 # Width x length in mm, and how far from the left of the printhead the
 # label lies, in mm. Labels narrower than the printhead are held by a slider
@@ -60,10 +62,15 @@ class Puqu(Driver):
     models = MODELS
     labels = LABELS
     label_names = NAMES
-    # bt://<MAC>[/<RFCOMM channel>]
+    # bt://<MAC> on Bluetooth LE, bt://<MAC>/<channel> on classic Bluetooth
     device_patterns = (re.compile(r'bt://([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(/\d+)?'),)
+    # Found by the name it advertises, e.g. P1L-243561(BLE)
+    bluetooth_names = {re.compile(r'(Q00|P1L)-.*', re.DOTALL): 'PUQU/Q00'}
     errors = (OSError, protocol.PuquError)
     reports_tape = False
+
+    def keeps_connection(self, device, model):
+        return device.startswith('bt://')
 
     def fits(self, label, model):
         return label in LABELS
@@ -78,8 +85,11 @@ class Puqu(Driver):
         # The labels are torn off. Their top leaves it first.
         return dict(super().capabilities(model), qualities=['quality'], cutter=False, leaves_turned=True)
 
-    def status(self, device, model, unconfirmed=False):
-        return self.noted_status(device, lambda: self._status(device, model))
+    def followed_status(self, device, model):
+        return self.status(device, model, fresh=True)
+
+    def status(self, device, model, unconfirmed=False, fresh=False):
+        return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh, protocol.over_le(device)), fresh)
 
     def _status(self, device, model):
         state = network_status(device, model)
@@ -110,6 +120,8 @@ class Puqu(Driver):
 
     def send(self, queue, job) -> str:
         device = queue.device_specifier
+        # Asked at the next status query
+        self.ask_again(device)
         try:
             error = protocol.print_labels(device, job, self.label_lengths(job))
             devices.note_answer(device)

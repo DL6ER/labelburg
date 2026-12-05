@@ -1,17 +1,19 @@
 // The Settings tab: the printers with what the server keeps for each of
-// them, what it keeps for labels, the labels printed here, the
-// addresses for other programs and about this page. Shown at #settings/<part>.
+// them, what it keeps for labels, the labels printed, the addresses for
+// other programs and about this page. Shown at #settings/<part>.
 
 import {
-    $, $$, esc, icon, S, C, API, familyOf, chosenFamily, saveLabelSettings, toast, hideToast, own, load, storeQuiet, post, capsOf,
-    printerLabel, printerName, isDemo, printerState, tapeLeft, sizeName, isPtouch, isColorTape, detectTape, tapeState, CUTS, noCutter,
-    neverWhy, halfOf, chainOf, baseDesign, L, runsAlong, printerCaps, printJob, entryName, preview, fmtTime, browserDateFormat, settingsSaves,
-    itemDesign, demoItem, originOf, kept, printerCut, cutText, leavesFirst, NO_IMAGE, printAgain, announcePrint
+    $, $$, esc, icon, S, C, API, familyOf, chosenFamily, saveLabelSettings, toast, hideToast, own, load, storeQuiet, post, capsOf, modelOnly,
+    printerLabel, printerName, isDemo, printerState, tapeLeft, sizeName, asksLength, isPtouch, isColorTape, detectTape, tapeState, CUTS, noCutter, cutShort,
+    neverWhy, halfOf, chainOf, baseDesign, L, runsAlong, printerCaps, printJob, browserDateFormat, dateCodeExamples, settingsSaves,
+    itemDesign, demoItem, originOf, kept, printerCut, cutText, leavesFirst, announcePrint, lineBusy, followJob, QUEUE, UNREACHABLE, SOURCE,
+    openLayer, closeLayer, loadPrinted, keptSub, printKeptAgain, IMAGE_GONE, keptLabel, withColors, SIZES, isPaper, changedHere, byPath
 } from './core.js';
 import { openEditor, printerChanged } from './editor.js';
 import { fontButton, openFontMenu } from './fontmenu.js';
 import { queuePage } from './queue.js';
 import { calibrationHTML, openCalibration, dismissCalibration } from './calibration.js';
+import { sheetHooks } from './sheet.js';
 
 const PARTS = [['printers', 'Printers', 'printer'], ['queue', 'Print queue', 'queue'], ['labels', 'Labels', 'tag'], ['printed', 'Printed labels', 'clock'],
     ['connections', 'Connections', 'link'], ['about', 'About', 'info']];
@@ -29,7 +31,6 @@ const PATHS = {
     robot: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V5M2 13v3M22 13v3M9 13v1M15 13v1M9.5 17h5"/><circle cx="12" cy="4" r="1"/>',
 };
 const ic = name => Object.hasOwn(PATHS, name) ? `<svg class="ic s" viewBox="0 0 24 24" aria-hidden="true">${PATHS[name]}</svg>` : icon(name);
-const SOURCE = 'https://github.com/DL6ER/labelburg';
 
 // main.js hands over the printer chip, the status refresh and the theme
 const host = { chip: () => { }, refresh: async () => { }, theme: () => { } };
@@ -54,6 +55,9 @@ export function renderSettings(el, hooks) {
         <nav class="set-nav" aria-label="Settings">${PARTS.map(([id, name, i]) =>
             `<a href="#settings/${esc(id)}" data-part="${esc(id)}"${id === part ? ' class="on" aria-current="page"' : ''}>${ic(i)}<span>${esc(name)}</span></a>`).join('')}</nav>
         <div class="set-main"><div class="set-inner" id="setPart" data-part="${esc(part)}"></div></div></div>`;
+    // On a phone the parts are a row of tabs wider than the screen: the one shown in sight
+    const nav = $('.set-nav', el), on = $('.set-nav .on', el);
+    if (on) nav.scrollLeft += on.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - on.offsetWidth) / 2;
     (Object.hasOwn(DRAW, part) ? DRAW[part] : DRAW.printers)($('#setPart'));
 }
 
@@ -107,26 +111,47 @@ function sizeOptions(p, chosen) {
 
 function tapeHTML(p) {
     const t = tapeOf(p);
-    if (t.known && !t.manual) return `<div class="row"><span class="set-val">${esc(sizeName(t.id))}</span><small class="set-ok">${icon('check')}read from the printer</small></div>`;
+    if (t.known && !t.manual) return `<div class="row"><span class="set-val">${esc(withColors(sizeName(t.id), p))}</span><small class="set-ok">${icon('check')}read from the printer</small></div>`;
     const chosen = tapesSaving[p.path] > 0 ? kept(p).label_size || '' : t.manual ? t.id : '';
+    const asks = !isDemo(p) && asksLength(p);
     const note = isDemo(p) ? 'Any roll this model takes.' : t.manual ? 'Set by hand, the printer does not report its tape.'
+        : asks ? 'On a continuous roll, choose how long the labels are.'
         : !t.known && (t.candidates || []).length ? `The printer measures labels ${t.unknown}, choose which ones.`
         : t.unknown ? `The printer reports ${t.unknown} tape, which is not offered here.`
         : `This printer does not report its tape, new labels are ${sizeName(t.id)}.`;
     return `<div class="set-stack"><select class="in set-sel" data-k="label_size" aria-label="Tape in ${esc(printerLabel(p))}">
             <option value="">Automatic${t.manual ? '' : `: ${esc(sizeName(t.id))}`}</option>${sizeOptions(p, chosen)}</select>
-        <small class="${t.manual || isDemo(p) ? 'muted' : 'set-warn'}">${esc(note)}</small></div>`;
+        <small class="${t.manual || isDemo(p) || asks ? 'muted' : 'set-warn'}">${esc(note)}</small></div>`;
+}
+
+// The sheets of labels of an office printer, A4 before US Letter, none
+// shown as chosen until one is
+function sheetsHTML(p) {
+    const t = tapeOf(p), chosen = tapesSaving[p.path] > 0 ? kept(p).label_size || '' : t.manual || isDemo(p) ? t.id : '';
+    const takes = (p.takes || []).filter(isPaper), pages = [...new Set(takes.map(id => SIZES[id].sheet.page))];
+    return `<div class="set-stack"><select class="in set-sel" data-k="label_size" aria-label="Sheets in ${esc(printerLabel(p))}">
+            <option value=""${chosen ? '' : ' selected'} disabled>Choose the number on the pack</option>${pages.map(page => `<optgroup label="${esc(page)}">${takes
+                .filter(id => SIZES[id].sheet.page === page).map(id => `<option value="${esc(id)}"${id === chosen ? ' selected' : ''}>${esc(sizeName(id))}</option>`).join('')}</optgroup>`).join('')}</select>
+        <small class="muted">The number is on the pack.</small></div>`;
+}
+function paperHTML(p) {
+    return `<div class="set-stack">${seg('cut_lines', [['0', 'Label sheets'], ['1', 'Plain paper']], kept(p).cut_lines === '1' ? '1' : '0', 'Paper')}
+        <small class="muted">Plain paper gets thin lines to cut along.</small></div>`;
 }
 
 // The demo printer prints as any model, grouped by maker, e.g. QL-500 before QL-1100
 function modelHTML(p) {
     const groups = new Map();
-    Object.keys(C.models).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
-        .forEach(m => groups.set(C.models[m].vendor, [...(groups.get(C.models[m].vendor) || []), m]));
     const chosen = kept(p).demo_model || p.model;
+    // A model shown as another one, e.g. ZPL-300 as ZPL, only while chosen,
+    // by its id where it has the name of that one
+    const listed = m => m === chosen || !C.models[m].shown_as;
+    const named = m => C.models[m].shown_as && modelOnly(m) === modelOnly(C.models[m].shown_as) ? m.split('/').pop() : modelOnly(m);
+    Object.keys(C.models).filter(listed).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+        .forEach(m => groups.set(C.models[m].vendor, [...(groups.get(C.models[m].vendor) || []), m]));
     return `<div class="set-stack"><select class="in set-sel" data-k="demo_model" aria-label="Model of ${esc(printerLabel(p))}">${[...groups]
         .sort(([a], [b]) => a.localeCompare(b, 'en')).map(([vendor, models]) => `<optgroup label="${esc(vendor)}">${models.map(m =>
-            `<option value="${esc(m)}"${m === chosen ? ' selected' : ''}>${esc(m.split('/').pop())}</option>`).join('')}</optgroup>`).join('')}</select>
+            `<option value="${esc(m)}"${m === chosen ? ' selected' : ''}>${esc(named(m))}</option>`).join('')}</optgroup>`).join('')}</select>
         <small class="muted">Try the label designer as with this printer: labels are made for it, nothing is printed.</small></div>`;
 }
 
@@ -145,19 +170,83 @@ function qualityHTML(p) {
     return `<div class="set-stack">${seg('quality', opts, on, 'Quality')}<small class="muted">${esc(about)} The same for all printers.</small></div>`;
 }
 
+// How the printer finds the start of each label, for printers whose driver
+// tells them; none is shown as chosen while none is set, so that any is sent
+function sensingHTML(p) {
+    const on = kept(p).sensing || '';
+    const about = !on ? 'Choose what is on the roll.'
+        : on === 'endless' ? 'Each label is as long as the tape chosen above.' : 'How the printer finds where each label starts.';
+    return `<div class="set-stack">${seg('sensing', C.rolls, on, 'Roll')}<small class="muted">${esc(about)}</small></div>`;
+}
+
+// The roll of a printer of two, the left one until another is chosen
+function sideHTML(p) {
+    return `<div class="set-stack">${seg('side', [['left', 'Left roll'], ['right', 'Right roll']], kept(p).side || 'left', 'Roll')}</div>`;
+}
+
+// What feeding the paper does with the tape in the printer, as the server
+// tells it: the button, its hint and what is said meanwhile
+const FEEDS = {
+    cut: ['Feed and cut', 'Cuts off the last label.', 'Feeding and cutting...'],
+    cut_paper: ['Feed and cut', '', 'Feeding and cutting...'],
+    cut_label: ['Feed one label', 'Cuts off the last label, uses one empty label.', 'Feeding one label...'],
+    label: ['Feed one label', 'Feeds one empty label.', 'Feeding one label...'],
+    paper: ['Feed paper', 'Feeds the last label to the tear bar.', 'Feeding the paper...'],
+};
+// Printers feeding their paper, by path: one at a time, a second click would feed again
+const feeding = new Set();
+function feedHTML(p) {
+    if (!Object.hasOwn(FEEDS, p.feed || '')) return '';
+    const [name, hint] = FEEDS[p.feed];
+    const off = unreachable(p) ? ' disabled title="The printer cannot be reached"' : feeding.has(p.path) ? ' disabled' : '';
+    return `<button class="btn soft sm" type="button" data-feed${off}>${icon(['label', 'paper'].includes(p.feed) ? 'down' : 'scissors')}${esc(name)}</button>
+        ${hint ? `<small class="muted">${esc(hint)}</small>` : ''}`;
+}
+
+// Through the queue of printer p; the toast tells while it waits there and why it failed
+async function feed(p) {
+    const [name, , doing] = FEEDS[p.feed], path = p.path, behind = lineBusy(p);
+    feeding.add(path);
+    drawCards(true);
+    let shown = toast(doing, null, 120000), message = '';
+    try {
+        const fd = new FormData();
+        fd.set('printer', path);
+        if (C.models[p.model]) fd.set('model', p.model);
+        const r = await post('/feed', fd);
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.success === false) message = j.message || `The printer answered ${r.status}`;
+        else if (j.job && j.state !== 'printed') {
+            const entry = { job: j.job, start: j.start, seen: j.state, seenAt: Date.now(), path };
+            if (behind && j.state === 'waiting') shown = toast(`${name} waits in the queue.`, null, 120000);
+            QUEUE.follow();
+            await followJob(entry);
+            if (entry.state !== 'printed') message = entry.message || 'It was not done';
+        }
+    } catch (e) {
+        message = UNREACHABLE;
+    }
+    feeding.delete(path);
+    drawCards(true);
+    hideToast(shown);
+    if (message) toast(message, { label: 'Try again', run: () => feed(p) }, 10000);
+}
+
 function cuttingHTML(p) {
-    const caps = capsOf(p.model), c = printerCut(p);
-    if (noCutter(caps)) return `<div class="set-stack"><span class="set-val">${caps.manual_cutter ? 'Cut by hand' : 'Torn off'}</span><small class="muted">${esc(cutText(c, caps))}</small></div>`;
+    const caps = printerCaps(p), c = printerCut(p);
+    // One that cuts as it is set up says so in its value alone
+    if (noCutter(caps)) return `<div class="set-stack"><span class="set-val">${esc(cutShort(c, caps))}</span>${caps.cut_on_printer ? '' : `<small class="muted">${esc(cutText(c, caps))}</small>`}${feedHTML(p)}</div>`;
+    if (caps.cuts_each) return `<div class="set-stack"><span class="set-val">After each label</span>${feedHTML(p)}</div>`;
     const cuts = CUTS.map(([v, n]) => [v, v === 'last' ? 'After the last' : n, v === 'none' ? neverWhy(caps) : '']);
     const chainWhy = c.cut === 'none' ? 'Always on when not cutting, else the printer cuts after the last label' : '';
     const checks = (caps.half_cut ? `<label class="set-check"><input type="checkbox" data-k="half_cut"${halfOf(c, caps) ? ' checked' : ''}>Half cut between labels</label>` : '')
         + (caps.chain ? `<label class="set-check"${chainWhy ? ` title="${esc(chainWhy)}"` : ''}><input type="checkbox" data-k="chain"${chainOf(c, caps) ? ' checked' : ''}${chainWhy ? ' disabled' : ''}>Chain printing</label>` : '');
     return `<div class="set-stack"><div class="row">${seg('cut', cuts, c.cut, 'Cutting')}${checks}</div>
-        <small class="muted">${esc(cutText(c, caps))} Labels saved with their own cutting keep it.</small></div>`;
+        <small class="muted">${esc(cutText(c, caps))} Labels saved with their own cutting keep it.</small>${feedHTML(p)}</div>`;
 }
 
 function cardHTML(p, i) {
-    const st = printerState(p), name = printerLabel(p);
+    const st = printerState(p), name = printerLabel(p), office = capsOf(p.model).sheets;
     if (unreachable(p) && !shownAnyway.has(cardKey(p))) {
         return `<section class="set-card off" data-card="${esc(i)}"><div class="set-collapsed">
             <span class="d bad"></span><b>${esc(name)}</b><span class="muted grow" title="${esc(st.text)}">cannot be reached</span>
@@ -168,21 +257,25 @@ function cardHTML(p, i) {
     const warns = (p.weak_connection ? '<small class="set-warn">The Wi-Fi connection seems weak, try moving the printer closer to the Wi-Fi router.</small>' : '')
         + (p.battery_low ? '<small class="set-warn">The battery is low, charge the printer.</small>' : '');
     // Simulators and printers named twice in PRINTERS are one device
-    const same = S.printers.filter(o => o !== p && o.path === p.path).map(printerLabel);
+    const same = S.printers.filter(o => o !== p && o.path === p.path).map(printerLabel), calibration = calibrationHTML(p);
     return `<section class="set-card" data-card="${esc(i)}">
         <div class="set-card-h"><span class="d ${esc(st.cls)}"></span>
             <div class="grow"><b>${esc(name)}</b><small class="muted">${esc(sub)}</small>${warns}</div>
             ${unreachable(p) ? '<button class="btn ghost sm" type="button" data-hide>Hide settings</button>' : ''}
-            ${removeHTML(p)}<button class="btn soft sm" type="button" data-test${unreachable(p) ? ' disabled title="The printer cannot be reached"' : ' title="A label that shows which end leaves the printer first"'}>${icon('printer')}Print a test label</button></div>
+            ${removeHTML(p)}${office ? '' : `<button class="btn soft sm" type="button" data-test${unreachable(p) ? ' disabled title="The printer cannot be reached"' : ' title="A label that shows which end leaves the printer first"'}>${icon('printer')}Print a test label</button>`}</div>
         <div class="set-grid">
             ${isDemo(p) ? `<span class="k">Model</span>${modelHTML(p)}` : ''}
-            <span class="k">Tape</span>${tapeHTML(p)}
+            ${office ? `<span class="k">Sheets</span>${sheetsHTML(p)}<span class="k">Paper</span>${paperHTML(p)}` : `<span class="k">Tape</span>${tapeHTML(p)}
+            ${capsOf(p.model).sensing ? `<span class="k">Roll</span>${sensingHTML(p)}` : ''}
+            ${capsOf(p.model).two_rolls ? `<span class="k">Roll</span>${sideHTML(p)}` : ''}
             <span class="k">Quality</span>${qualityHTML(p)}
             <span class="k">Cutting</span>${cuttingHTML(p)}
             <span class="k">Leaves first</span><div class="set-stack">${seg('leaves_first', [['top', 'Top'], ['bottom', 'Bottom']], leavesFirst(printerCaps(p), p), 'Leaves the printer first')}
-                <small class="muted">The end that comes out first, e.g. to stick labels on as they come out. The test label shows it.</small></div>
-            ${capsOf(p.model).calibration ? `<span class="k">Position</span><div class="set-stack">${calibrationHTML(p)}
-                <small class="muted">Labels that come out off to one side are lined up with a calibration label.</small></div>` : ''}
+                <small class="muted">The end that comes out first, e.g. to stick labels on as they come out. The test label shows it.</small></div>`}
+            ${calibration ? `<span class="k">Position</span><div class="set-stack">${calibration}
+                <small class="muted">${office ? 'If labels print off their place.' : 'Labels that come out off to one side are lined up with a calibration label.'}</small></div>` : ''}
+            ${p.can_save_energy ? `<span class="k">Bluetooth</span><div class="set-stack"><label class="set-check"><input type="checkbox" data-k="save_energy"${(p.settings || {}).save_energy === '1' ? ' checked' : ''}>Save energy</label>
+                <small class="muted">Connects only to print or to look for printers.</small></div>` : ''}
         </div>
         ${same.length ? `<p class="set-foot muted small">${esc(same.join(', '))} ${same.length > 1 ? 'are' : 'is'} the same device and ${same.length > 1 ? 'share' : 'shares'} these settings.</p>` : ''}
     </section>`;
@@ -231,6 +324,7 @@ function bindCards(box) {
         else if ('show' in b.dataset) { shownAnyway.add(cardKey(p)); drawCards(true); }
         else if ('hide' in b.dataset) { shownAnyway.delete(cardKey(p)); drawCards(true); }
         else if ('test' in b.dataset) testLabel(p);
+        else if ('feed' in b.dataset) feed(p);
         else if ('calOpen' in b.dataset) openCalibration(p, () => drawCards(true));
         else if ('calDismiss' in b.dataset) dismissCalibration(p, () => drawCards(true));
         else if ('remove' in b.dataset) removePrinter(p);
@@ -248,8 +342,6 @@ function bindCards(box) {
 // Printers the search does not find, added by their address. The server
 // asks what answers there before it adds anything, ADD_PRINTERS of its
 // configuration says where it may look.
-const EXAMPLES = [['usbip://192.168.1.50', 'USB printer on another device'], ['tcp://192.168.1.60', 'Network printer'],
-    ['vc500w://192.168.1.70', 'VC-500W']];
 const adding = { mode: '', allows: '', unused: [], address: '', name: '', asking: false, found: null, error: '' };
 const removeHTML = p => p.added ? `<button class="btn ghost sm" type="button" data-remove title="Remove the printer added here">${icon('trash')}Remove</button>` : '';
 
@@ -273,8 +365,13 @@ async function loadAdded() {
     drawAdd();
 }
 
+// The model it is added as, with the name it tells
+const foundName = f => {
+    const model = printerName({ model: f.model }) || f.model;
+    return f.device_name && f.device_name !== model ? `${model} (${f.device_name})` : model;
+};
 const foundText = f => f.errors.length ? f.errors[0]
-    : f.tape && f.tape.known ? `${sizeName(f.tape.id)} in the printer` : 'It does not say which tape it has';
+    : f.tape && f.tape.known ? withColors(`${sizeName(f.tape.id)} in the printer`, f) : 'It does not say which tape it has';
 
 function addHTML() {
     const head = `<div class="set-card-h"><span class="set-add-ic">${icon('plus')}</span><div class="grow"><b>Add a printer</b>
@@ -287,7 +384,7 @@ function addHTML() {
     }
     const f = adding.found;
     const found = !f ? '' : `<div class="set-found"><span class="d ${f.errors.length ? 'bad' : ''}"></span>
-            <div class="grow"><b>${esc(printerName(f) || f.model)}</b><small class="muted">${esc(foundText(f))}, ${esc(f.address)}</small></div></div>`
+            <div class="grow"><b>${esc(foundName(f))}</b><small class="muted">${esc(foundText(f))}, ${esc(f.address)}</small></div></div>`
         + (f.listed ? `<small class="muted">It is in the list already as ${esc(f.listed)}.</small>`
             : `<label class="k" for="addName">Name, if you like</label>
             <div class="row"><input class="in set-name" id="addName" maxlength="40" autocomplete="off" placeholder="${esc(printerName(f) || 'e.g. Garage')}" value="${esc(adding.name)}">
@@ -295,9 +392,8 @@ function addHTML() {
     return head + `<div class="set-add">
         <label class="k" for="addAddress">Address</label>
         <div class="row"><input class="in set-address" id="addAddress" autocomplete="off" autocapitalize="off" spellcheck="false"
-            placeholder="usbip://192.168.1.50" value="${esc(adding.address)}"${adding.asking ? ' disabled' : ''}>
+            placeholder="e.g. 192.168.1.50" value="${esc(adding.address)}"${adding.asking ? ' disabled' : ''}>
             <button class="btn soft" type="button" id="addAsk"${adding.asking ? ' disabled' : ''}>${icon('search')}${adding.asking ? 'Asking the printer...' : 'Identify'}</button></div>
-        <div class="set-examples">${EXAMPLES.map(([v, n]) => `<button type="button" class="set-ex" data-example="${esc(v)}">${esc(n)} <code>${esc(v)}</code></button>`).join('')}</div>
         ${found}
         ${adding.error ? `<small class="set-bad" role="alert">${esc(adding.error)}</small>` : allows}
     </div>`;
@@ -341,9 +437,6 @@ function bindAdd(box) {
         else if (b.id === 'addSave') save();
         else if (b.id === 'addCancel') {
             Object.assign(adding, { address: '', name: '', found: null, error: '' });
-            drawAdd('#addAddress');
-        } else if (b.dataset.example) {
-            Object.assign(adding, { address: b.dataset.example.replace(/\/\/.*/, '//'), found: null, error: '' });
             drawAdd('#addAddress');
         } else if (b.dataset.remove) removePrinter(adding.unused.find(p => p.address === b.dataset.remove));
     });
@@ -403,6 +496,7 @@ async function removePrinter(p) {
 // Shown at once, then kept on the server:
 // only the settings changed go there, another browser may change others
 const COMMON = ['quality'];
+sheetHooks.save = (p, changes) => saveSettings(p, changes);
 function saveSettings(p, changes) {
     const printers = [...new Set([S.printer, ...S.printers].filter(Boolean))];
     const before = new Map(printers.map(o => [o.path, o.settings]));
@@ -426,13 +520,20 @@ function saveSettings(p, changes) {
         answered();
         if (!r.ok) throw new Error(answer.message || 'The settings could not be saved');
         const model = 'demo_model' in changes;
-        if (!tape && !model) return;
-        // The tape the server finds now, the status of all printers follows.
-        // Another model comes with a roll and cutting it takes.
+        // Plain paper names the sheet otherwise in the line under the label
+        if ('cut_lines' in changes) printerChanged();
+        if (!tape && !model && !('sensing' in changes)) return;
+        // The tape the server finds now and whether it can be calibrated, the
+        // status of all printers follows. Another model comes with the labels,
+        // a roll and cutting it takes, and offers calibration where it tells it.
         settingsSaves.tapes++;
-        [S.printer, ...S.printers].forEach(o => {
-            if (o && o.path === path) Object.assign(o, { tape: answer.tape }, model ? { settings: answer.settings } : {});
+        const told = Object.assign({ tape: answer.tape }, model ? { model: answer.model, takes: answer.takes, settings: answer.settings } : {},
+            'calibration_kind' in answer ? { calibration_kind: answer.calibration_kind } : {});
+        byPath(path).forEach(o => {
+            if (model) delete o.calibration_kind;
+            Object.assign(o, told);
         });
+        changedHere(path, ['settings', 'tape', 'calibration_kind', ...(model ? ['model', 'takes'] : [])]);
         shown();
         host.refresh();
     }).catch(e => {
@@ -465,11 +566,10 @@ function testLabel(p) {
 }
 
 // The list of printed labels shows the new one too
-function announce(entry, again = () => reprint(entry)) {
+function announce(entry, again) {
     announcePrint(entry, again);
     if ($('#setHist')) drawHistory();
 }
-const reprint = h => printAgain(h, announce);
 
 // --- Labels -----------------------------------------------------------------------
 
@@ -477,9 +577,9 @@ const formatDate = (iso, fmt) => { const [y, m, d] = iso.split('-'); return fmt.
 const DATES = () => [['', 'Like the browser: ' + formatDate('2026-11-01', browserDateFormat())], ...C.date_formats.map(f => [f, formatDate('2026-11-01', f)])];
 
 // Shown at once, then kept on the server, as the printer settings
-async function keepLabels(box, changes, told) {
+async function keepLabels(box, changes, told, draw = DRAW.labels) {
     const saving = saveLabelSettings(changes);
-    DRAW.labels(box);
+    draw(box);
     let text;
     try {
         await saving;
@@ -487,17 +587,20 @@ async function keepLabels(box, changes, told) {
     } catch (e) {
         text = e.message;
     }
-    if (box.isConnected) DRAW.labels(box);
+    if (box.isConnected) draw(box);
     toast(text);
 }
 
 DRAW.labels = box => {
-    const server = familyOf(C.default_font), chosen = chosenFamily();
+    const server = familyOf(C.default_font), chosen = chosenFamily(), names = dateCodeExamples();
     box.innerHTML = `<header class="set-h"><div class="grow"><h2>Labels</h2><p class="muted">Kept on the server, the same in every browser.</p></div></header>
         <section class="set-card"><div class="set-grid">
             <label class="k" for="setDate">Dates on labels</label>
             <div class="set-stack"><select class="in set-sel" id="setDate">${DATES().map(([v, n]) => `<option value="${esc(v)}"${(S.settings.date_format || '') === v ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>
                 <small class="muted">For dates put on labels from now on and for date blanks. A date already on a label keeps its format.</small></div>
+            <label class="k" for="setDateLang">Language of dates</label>
+            <div class="set-stack"><select class="in set-sel" id="setDateLang">${C.date_languages.map(([v, n]) => `<option value="${esc(v)}"${(S.settings.date_language || '') === v ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>
+                <small class="muted">For dates with the name of the month or weekday, e.g. ${esc(names['%B'])} or ${esc(names['%A'])}.</small></div>
             <span class="k">Copies of several files</span>
             <div class="set-stack">${seg('collate', [['1', 'As sets: ABC ABC'], ['0', 'Grouped: AA BB CC']], S.settings.collate === '0' ? '0' : '1', 'Copies of several files')}
                 <small class="muted">For several images or PDF pages printed more than once.</small></div>
@@ -509,6 +612,10 @@ DRAW.labels = box => {
         const f = e.target.value;
         keepLabels(box, { date_format: f }, () => 'Dates on new labels are written as ' + formatDate('2026-11-01', f || browserDateFormat()));
     };
+    $('#setDateLang').onchange = e => keepLabels(box, { date_language: e.target.value }, () => {
+        const named = dateCodeExamples();
+        return `Months and weekdays are written like ${named['%B']} and ${named['%A']}`;
+    });
     $$('[data-k="collate"]', box).forEach(b => b.onclick = () => keepLabels(box, { collate: b.dataset.v },
         () => b.dataset.v === '0' ? 'Copies of several files are grouped' : 'Copies of several files are printed as sets'));
     // A family only, new labels start with its regular style
@@ -522,64 +629,81 @@ DRAW.labels = box => {
 // --- Printed labels -----------------------------------------------------------------
 
 DRAW.queue = queuePage;
+// The labels listed, as the server told them
+let printed = [];
 DRAW.printed = box => {
-    box.innerHTML = `<header class="set-h"><div class="grow"><h2>Printed labels</h2><p class="muted">The labels printed in this browser, newest first.</p></div></header>
-        <section class="set-card set-hist" id="setHist"></section>`;
+    const on = S.settings.history !== '0';
+    box.innerHTML = `<header class="set-h"><div class="grow"><h2>Printed labels</h2><p class="muted">From every device and program.</p></div></header>
+        <section class="set-card set-hist" id="setHist"></section>
+        <section class="set-card"><div class="set-grid">
+            <span class="k">Remember printed labels</span>
+            <div class="set-stack">${seg('history', [['1', 'On'], ['0', 'Off']], on ? '1' : '0', 'Remember printed labels')}
+                <small class="muted">Everyone on your network can see them.</small></div>
+            <span class="k"></span>
+            <div><button class="btn ghost danger sm" type="button" id="setClear">${icon('trash')}Clear the list</button></div>
+        </div></section>`;
     drawHistory();
     $('#setHist').addEventListener('click', e => {
+        if (e.target.closest('#setMore')) { drawHistory(printed[printed.length - 1].id); return; }
         const b = e.target.closest('button[data-h]');
-        const h = b && S.history.find(x => x.id === b.dataset.h);
+        const h = b && printed.find(x => x.id === b.dataset.h);
         if (!h || b.disabled) return;
-        if ('open' in b.dataset) openEditor({ title: h.title, design: h.design, values: h.values, origin: h.source && h.source.kind === 'saved' ? h.source : null });
-        else reprint(h);
+        if ('open' in b.dataset) keptLabel(h).then(openEditor, e => toast(e.message));
+        else printKeptAgain(h, againDone);
+    });
+    // Off, the server removes those kept: asked first where there are any
+    const remember = on => keepLabels(box, { history: on ? '' : '0' }, () => on ? 'Printed labels are remembered' : 'Printed labels are not remembered', DRAW.printed);
+    $$('[data-k="history"]', box).forEach(b => b.onclick = () => {
+        if (b.dataset.v === '1') remember(true);
+        else if (b.getAttribute('aria-pressed') !== 'true') printed.length ? askFirst('Stop remembering printed labels?', 'The list will be cleared.', 'Turn off', () => remember(false)) : remember(false);
+    });
+    $('#setClear').onclick = () => askFirst('Clear all printed labels?', '', icon('trash') + 'Clear the list', async () => {
+        try {
+            const r = await post('/history/clear', new URLSearchParams());
+            if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || 'The printed labels could not be cleared');
+        } catch (e) { toast(e.message); }
+        drawHistory();
     });
 };
+// button is HTML, e.g. with an icon
+function askFirst(question, hint, button, then) {
+    openLayer(`<div class="dialog narrow" role="alertdialog" aria-label="${esc(question)}">
+        <h2>${esc(question)}</h2>${hint ? `<p class="muted">${esc(hint)}</p>` : ''}
+        <div class="acts"><button class="btn" type="button" data-close>Cancel</button><button class="btn primary" type="button" id="clearGo">${button}</button></div></div>`, 'center');
+    $('#clearGo').onclick = () => { closeLayer(true); then(); };
+    $('#clearGo').focus();
+}
+const againDone = (entry, h) => announce(entry, () => printKeptAgain(h, againDone));
 
-function drawHistory() {
+// From the server, newest first, the next ones after before
+async function drawHistory(before = '') {
     const box = $('#setHist');
     if (!box) return;
-    const list = S.history.slice(0, 60);
-    box.innerHTML = list.length ? list.map(h => {
-        const failed = h.state === 'failed' || h.state === 'unknown', who = h.printerName || (h.printer ? printerName({ model: h.printer }) : '');
-        const sub = h.state === 'printing' ? 'Printing...' : failed ? `${h.state === 'unknown' ? 'Maybe not printed' : 'Not printed'}: ${h.message}` : [`${h.copies} x`, fmtTime(h.time), who].filter(Boolean).join(', ');
-        return `<div class="set-hrow${failed ? ' failed' : ''}"><span class="set-thumb"><img alt="" data-thumb="${esc(h.id)}"></span>
-            <div class="grow"><b>${esc(entryName(h))}</b><small class="${failed ? 'set-bad' : 'muted'}">${esc(sub)}</small></div>
-            <button class="btn ghost sm" type="button" data-h="${esc(h.id)}" data-open>Open</button>
-            <button class="btn soft sm" type="button" data-h="${esc(h.id)}" data-again${h.noImage ? ` disabled title="${esc(NO_IMAGE)}"` : ''}>${icon('refresh')}Print again</button></div>`;
-    }).join('') : '<p class="set-empty muted">Nothing printed yet. Labels you print show up here.</p>';
-    watchThumbs(box);
-}
-
-// Pictures of past labels as the server draws them now, a few at a time
-// and only those scrolled into view
-let thumbs = null;
-const thumbQueue = [];
-let thumbsRunning = 0;
-function watchThumbs(box) {
-    if (thumbs) thumbs.disconnect();
-    thumbs = 'IntersectionObserver' in window ? new IntersectionObserver(seen => seen.forEach(e => {
-        if (!e.isIntersecting) return;
-        thumbs.unobserve(e.target);
-        thumbQueue.push(e.target);
-        nextThumb();
-    }), { root: box.closest('.set-main'), rootMargin: '200px' }) : null;
-    $$('img[data-thumb]', box).forEach(img => thumbs ? thumbs.observe(img) : (thumbQueue.push(img), nextThumb()));
-}
-async function nextThumb() {
-    if (thumbsRunning >= 2 || !thumbQueue.length) return;
-    const img = thumbQueue.shift();
-    const h = S.history.find(x => x.id === img.dataset.thumb);
-    if (!img.isConnected || !h) return nextThumb();
-    thumbsRunning++;
+    let told;
     try {
-        const p = await preview(h.design, h.values || {});
-        if (img.isConnected) { img.src = p.url; img.parentElement.classList.add('shown'); }
+        told = await loadPrinted(before);
     } catch (e) {
-        if (img.isConnected) img.parentElement.classList.add('none');
-    } finally {
-        thumbsRunning--;
-        nextThumb();
+        if (!before && box.isConnected) box.innerHTML = `<p class="set-empty muted">${esc(e.message)}</p>`;
+        return;
     }
+    if (!box.isConnected) return;
+    printed = before ? printed.concat(told.entries) : told.entries;
+    const more = told.entries.length >= 60 ? '<button class="btn ghost sm" type="button" id="setMore">Show more</button>' : '';
+    box.innerHTML = !told.enabled ? '<p class="set-empty muted">Printed labels are not remembered.</p>' : printed.length ? printed.map(h => {
+        const failed = h.state !== 'printed';
+        return `<div class="set-hrow${failed ? ' failed' : ''}"><span class="set-thumb">${h.preview ? `<img alt="" loading="lazy" src="${esc(h.preview)}">` : ''}</span>
+            <div class="grow"><b>${esc(h.title)}</b><small class="${failed ? 'set-bad' : 'muted'}"${h.from_detail ? ` title="${esc(h.from_detail)}"` : ''}>${esc(keptSub(h))}</small></div>
+            ${h.open ? `<button class="btn ghost sm" type="button" data-h="${esc(h.id)}" data-open>Open</button>` : ''}
+            <button class="btn soft sm" type="button" data-h="${esc(h.id)}" data-again${h.again ? '' : ` disabled title="${esc(IMAGE_GONE)}"`}>${icon('refresh')}Print again</button></div>`;
+    }).join('') + more : '<p class="set-empty muted">Nothing printed yet. Labels you print show up here.</p>';
+    $$('.set-thumb img', box).forEach(img => {
+        const shown = () => img.parentElement.classList.add('shown');
+        if (img.complete && img.naturalWidth) shown();
+        else {
+            img.onload = shown;
+            img.onerror = () => img.parentElement.classList.add('none');
+        }
+    });
 }
 
 // --- Connections --------------------------------------------------------------------
@@ -592,9 +716,9 @@ function connections() {
     return [
         {
             name: 'MCP for direct AI connections', icon: 'robot', doc: 'docs/mcp.md',
-            what: 'AI assistants see the printers and the saved labels and print. It has no login, keep it in your home network.',
+            what: `AI assistants see the printers and the saved labels and print. ${C.mcp_token ? 'They need the token set as MCP_TOKEN.' : 'It has no login, keep it in your home network.'}`,
             lead: 'Assistants in the cloud, e.g. claude.ai or ChatGPT, cannot reach a server in your home network.',
-            rows: [['Address', mcp]],
+            rows: [['Address', mcp], ...(C.mcp_token ? [['Header', 'Authorization: Bearer <token>']] : [])],
             // The setup of each client, as its documentation gives it for a
             // server reached over HTTP (see docs/mcp.md)
             clients: [
@@ -629,7 +753,7 @@ function connections() {
             note: 'With PAPERLESS_URL and PAPERLESS_TOKEN set for this server the numbers continue where those in Paperless end.',
         },
         {
-            name: 'Webhook', doc: 'README.md#api',
+            name: 'Webhook', doc: 'docs/api.md',
             what: 'Other programs send images to print. It is off unless WEBHOOK_PASSWORD is set for this server.',
             rows: [['Address', `${root}/api/webhook/print`],
                 ['Example', `curl -X POST ${root}/api/webhook/print -H "Authorization: Bearer $WEBHOOK_PASSWORD" -F images=@label.png`]],
@@ -681,7 +805,7 @@ async function copy(code) {
 
 // --- About -----------------------------------------------------------------------------
 
-DRAW.about = box => {
+DRAW.about = (box, report) => {
     const b = window.DESIGNER_BUILD || {};
     const theme = document.documentElement.getAttribute('data-theme') || '';
     const version = b.release ? `<a href="${esc(SOURCE)}/releases/tag/${esc(b.release)}" target="_blank" rel="noopener">${esc(b.release)}</a>${b.commit ? `, commit ${esc(b.commit.slice(0, 7))}` : ''}`
@@ -696,6 +820,23 @@ DRAW.about = box => {
             <div class="set-stack"><span class="set-val" id="setVersion">${version}</span>${b.date ? `<small class="muted">Built ${esc(b.date)}</small>` : ''}</div>
             <span class="k">Source code</span>
             <div class="set-stack"><a href="${esc(SOURCE)}" target="_blank" rel="noopener">github.com/DL6ER/labelburg</a><small class="muted">Free software under the GNU GPL v3. Questions, ideas and printers that do not work yet are welcome there.</small></div>
+            <span class="k">Problems</span>
+            <div class="set-stack"><div class="set-report"><a class="btn soft sm" id="setReport" href="${esc(SOURCE)}/issues/new?template=bug_report.yml" target="_blank" rel="noopener">Report a problem${ic('out')}</a>
+                <button class="btn ghost sm" type="button" id="setReportCopy" hidden>${ic('copy')}Copy details</button></div>
+                <div class="set-details" id="setDetails" hidden></div>
+                <small class="muted">Opens a GitHub form with these details filled in.</small></div>
         </div></section>`;
-    $$('[data-theme]', box).forEach(btn => btn.onclick = () => { host.theme(btn.dataset.theme || null); DRAW.about(box); });
+    let shown = report;
+    // From the server, which knows the printers, see /api/problem_report
+    const show = answer => {
+        shown = answer;
+        $('#setReport', box).href = answer.url;
+        $('#setDetails', box).textContent = answer.text;
+        $('#setDetails', box).hidden = $('#setReportCopy', box).hidden = false;
+        $('#setReportCopy', box).onclick = () => copy($('#setDetails', box));
+    };
+    if (report) show(report);
+    else fetch(API + '/problem_report').then(r => r.ok ? r.json() : null)
+        .then(answer => answer && $('#setReport', box) && show(answer)).catch(() => { });
+    $$('[data-theme]', box).forEach(btn => btn.onclick = () => { host.theme(btn.dataset.theme || null); DRAW.about(box, shown); });
 };

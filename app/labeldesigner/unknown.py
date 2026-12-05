@@ -1,5 +1,5 @@
 """Label printers the search finds that no driver prints on, e.g. a DYMO
-LabelWriter on USB or a Niimbot B21 on Bluetooth, and their report for the
+LabelWriter 550 on USB or a Niimbot B31 on Bluetooth, and their report for the
 form on GitHub. A report tells the kind of printer only: the version, the
 connection, the USB IDs, the fields of the device ID that name the model,
 the Bluetooth name without its serial number and the services it
@@ -51,7 +51,7 @@ NIIMBOT_MODELS = frozenset((
 NIIMBOT_NAMES = frozenset(model for model in NIIMBOT_MODELS if len(model) > 2)
 NIIMBOT_NAME = re.compile(r'(?P<model>[A-Z0-9_]+)-(?=[A-Z]*[0-9])[A-Z0-9]{4,}', re.IGNORECASE)
 # Brother's printers tell their model and serial number, e.g.
-# PT-P710BT<serial>: P-touch printers of other models by this
+# PT-P300BT<serial>: P-touch printers of other models by this
 PTOUCH_NAME = re.compile(r'(?P<model>PT-[A-Z][0-9]{3}BT)[A-Z0-9]*', re.IGNORECASE)
 # What a field must not tell: everything after a word that names a serial
 # number, an address or an owner, MAC addresses as 12 hex digits with or

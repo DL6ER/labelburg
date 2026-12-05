@@ -2,8 +2,9 @@
 -r requirements-mcp.txt
 execnet==2.1.2
 iniconfig==2.3.1
-packaging==26.3
+packaging==26.4
 pluggy==1.7.0
 Pygments==2.21.0
 pytest==9.2.0
 pytest-xdist==3.8.0
+PyYAML==6.0.4

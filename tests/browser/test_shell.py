@@ -4,11 +4,12 @@ the internet, content shared with the installed app and the phone layout."""
 import contextlib
 import json
 import os
+import time
 
 import pytest
 
 from app.labeldesigner import printer_settings
-from tests.browser.helpers import png, with_tape
+from tests.browser.helpers import opened, png, polled, with_tape
 from tests.browser.test_editor import sent, type_label, wait_for_preview
 
 
@@ -40,7 +41,7 @@ def test_commands_in_the_search(designer):
     designer.keyboard.press('Control+k')
     designer.keyboard.type('>')
     assert designer.locator('.res.cmd b').all_inner_texts() == [
-        'New label', 'Templates', 'Go to the editor', 'Printer and settings', 'Printed labels',
+        'New label', 'Templates', 'Go to the editor', 'Printer and settings', 'Printed labels', 'Scan to print',
         'Dark mode', 'Light mode', 'Follow the system for dark mode']
     designer.keyboard.type('mode')
     assert designer.locator('.res.cmd').count() == 3
@@ -156,6 +157,203 @@ def test_printers_are_asked_again_while_bluetooth_is_searched(designer):
     assert len(asked) == 2
 
 
+def test_opening_the_printers_looks_for_them(designer):
+    # One that did not answer and was switched on meanwhile shows without
+    # "Look for printers"; the server asks unless anyone looked within a minute
+    looks = []
+    designer.on('request', lambda request: 'look=' in request.url and looks.append(request.url.split('look=')[1]))
+    for _ in range(2):
+        opened(designer)
+        # The button stays as it is meanwhile
+        assert designer.is_enabled('.pp #look') and designer.inner_text('.pp #look') == 'Look for printers'
+        designer.keyboard.press('Escape')
+    assert looks == ['auto', 'auto']
+
+
+def test_looking_for_printers_says_so_until_it_is_done(designer):
+    held, release, asked = [], [], []
+    designer.on('request', lambda request: '/api/printer_status' in request.url and asked.append(request.url))
+    designer.route('**/api/printer_status?look=1', lambda route: held.append(route))
+    opened(designer)
+    designer.click('.pp #look')
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Looking..."')
+    assert not designer.is_enabled('.pp #look')
+    # Also opened again, and the poll waits for it
+    designer.keyboard.press('Escape')
+    designer.click('#printerChip')
+    assert designer.inner_text('.pp #look') == 'Looking...' and not designer.is_enabled('.pp #look')
+    before = len(asked)
+    designer.evaluate('() => { labelEditor.poll(); }')
+    designer.wait_for_timeout(300)
+    assert len(asked) == before
+    for _ in range(100):
+        if held:
+            break
+        designer.wait_for_timeout(50)
+    held[0].continue_()
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
+    assert designer.is_enabled('.pp #look')
+    # Then the poll asks
+    for _ in range(50):
+        if len(asked) > before:
+            break
+        designer.wait_for_timeout(100)
+    assert len(asked) > before
+
+
+@pytest.mark.parametrize('row', [0, 1])
+def test_the_printers_drawn_again_keep_the_focus(designer, row):
+    # Also on one of two printers of the same path, e.g. two demo printers
+    def twice(route):
+        response = route.fetch()
+        told = response.json()
+        told['printers'] = [told['printers'][0], {**told['printers'][0], 'name': 'Second'}, *told['printers'][1:]]
+        route.fulfill(response=response, json=told)
+    designer.route('**/api/printer_status', twice)
+    designer.route('**/api/printer_status?look=*', twice)
+    opened(designer)
+    designer.focus(f'.pp [data-p="{row}"]')
+    polled(designer)
+    assert designer.evaluate('() => document.activeElement.dataset.p') == str(row)
+
+
+@pytest.mark.parametrize('moved', [False, True])
+def test_looking_for_printers_leaves_the_focus_where_it_went_meanwhile(designer, moved):
+    held = []
+    designer.route('**/api/printer_status?look=1', lambda route: held.append(route))
+    opened(designer)
+    designer.focus('.pp #look')
+    designer.keyboard.press('Enter')
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Looking..."')
+    if moved:
+        designer.focus('.pp [data-p="0"]')
+    for _ in range(100):
+        if held:
+            break
+        designer.wait_for_timeout(50)
+    held[0].continue_()
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
+    assert designer.evaluate('() => document.activeElement.id || document.activeElement.dataset.p') == ('0' if moved else 'look')
+
+
+def test_refreshes_asked_for_while_one_runs_are_one(designer):
+    # Each asks every printer, a slow server would get them all at once later
+    opened(designer)
+    designer.keyboard.press('Escape')
+    held, asked = [], []
+    designer.route('**/api/printer_status', lambda route: held.append(route))
+    designer.route('**/api/printer_status?look=*', lambda route: held.append(route))
+    designer.on('request', lambda request: '/api/printer_status' in request.url and 'printer=' not in request.url and asked.append(request.url))
+    designer.evaluate('() => { Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
+    for _ in range(100):
+        if held:
+            break
+        designer.wait_for_timeout(50)
+    designer.evaluate('() => { labelEditor.poll(); labelEditor.poll(); }')
+    designer.click('#printerChip')
+    designer.wait_for_timeout(300)
+    assert len(asked) == 1
+    held.pop(0).continue_()
+    for _ in range(100):
+        if held:
+            break
+        designer.wait_for_timeout(50)
+    held.pop(0).continue_()
+    designer.wait_for_timeout(500)
+    # The one waiting looks as the list opened
+    assert len(asked) == 2 and asked[1].endswith('?look=auto')
+
+
+def answered_at_last(routes):
+    """Routes held until the end, answered so that none is left at the end."""
+    for route in routes:
+        with contextlib.suppress(Exception):
+            route.abort()
+
+
+def test_a_status_answer_that_never_comes_holds_no_later_look(designer):
+    # e.g. on a phone that lost its Wi-Fi
+    opened(designer)
+    designer.evaluate('() => { labelEditor.waits.list = 500; }')
+    hung = []
+    designer.route('**/api/printer_status', lambda route: hung.append(route))
+    designer.evaluate('() => { Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.poll(); }')
+    for _ in range(100):
+        if hung:
+            break
+        designer.wait_for_timeout(50)
+    designer.click('.pp #look')
+    designer.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"', timeout=5000)
+    answered_at_last(hung)
+
+
+def test_a_look_that_takes_long_is_waited_for(designer):
+    # e.g. the server asks printers that are off one after another
+    opened(designer)
+
+    def slow(route):
+        response = route.fetch()
+        told = response.json()
+        told['printers'][0]['name'] = 'Answered late'
+        time.sleep(1)
+        route.fulfill(response=response, json=told)
+    designer.route('**/api/printer_status?look=1', slow)
+    designer.click('.pp #look')
+    designer.wait_for_function('() => labelEditor.S.printers.some(p => p.name === "Answered late")', timeout=10000)
+
+
+def test_an_answer_of_the_printer_followed_that_never_comes_holds_no_later_one(designer):
+    # e.g. on a phone that lost its Wi-Fi: it is followed again
+    opened(designer)
+    designer.evaluate('() => { labelEditor.waits.follow = 500; }')
+    asked = []
+
+    def first_held(route):
+        asked.append(route)
+        if len(asked) > 1:
+            route.continue_()
+    designer.route('**/api/printer_status?printer=*', first_held)
+    designer.evaluate('() => { labelEditor.S.printer.follow = true; document.hasFocus = () => true; Object.defineProperty(document, "hidden", { value: false, configurable: true }); labelEditor.follow(); }')
+    for _ in range(100):
+        if len(asked) > 1:
+            break
+        designer.wait_for_timeout(50)
+    answered_at_last(asked[:1])
+    assert len(asked) > 1
+
+
+def test_printers_that_cannot_be_shown_are_told_as_an_error_not_to_who_asked(browser, server):
+    # The tests that watch for errors see it, the look goes on
+    context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
+    page = context.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(server + '/labeldesigner/')
+    page.wait_for_function('() => window.labelEditor && labelEditor.S.printers.length > 0')
+    page.evaluate('() => { window.rejected = 0; addEventListener("unhandledrejection", () => window.rejected++); }')
+    opened(page)
+    page.evaluate('() => document.getElementById("printerChip").remove()')
+    page.click('.pp #look')
+    page.wait_for_function('() => document.querySelector(".pp #look").innerText === "Look for printers"')
+    page.wait_for_timeout(300)
+    rejected = page.evaluate('() => window.rejected')
+    context.close()
+    assert rejected == 0 and any('innerHTML' in error for error in errors)
+
+
+def test_the_label_designer_loaded_looks_for_printers(browser, server):
+    # Loaded again within a minute it does not look again, the server decides
+    context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
+    page = context.new_page()
+    looks = []
+    page.on('request', lambda request: 'look=' in request.url and looks.append(request.url.split('look=')[1]))
+    page.goto(server + '/labeldesigner/')
+    page.wait_for_selector('#field .ln')
+    page.wait_for_function('() => window.labelEditor && labelEditor.S.printers.length > 0')
+    context.close()
+    assert looks == ['load']
+
+
 @pytest.mark.parametrize('ask', ['poll', 'follow'])
 @pytest.mark.parametrize('hidden', [True, False])
 def test_printers_are_asked_only_from_a_tab_that_is_shown(designer, hidden, ask):
@@ -169,12 +367,38 @@ def test_printers_are_asked_only_from_a_tab_that_is_shown(designer, hidden, ask)
     assert bool(asked) is not hidden
 
 
+@pytest.mark.parametrize('ask, asks', [('poll', True), ('follow', False)])
+def test_only_the_printer_followed_waits_for_the_tab_to_be_in_focus(designer, ask, asks):
+    # A window behind another one still shows all printers every 20 s, but
+    # keeps no connection to a printer on Bluetooth open
+    asked = []
+    designer.on('request', lambda request: '/api/printer_status' in request.url and asked.append(request.url))
+    designer.evaluate(f"""() => {{ labelEditor.S.printer.follow = true;
+        document.hasFocus = () => false; return labelEditor.{ask}(); }}""")
+    designer.wait_for_timeout(300)
+    assert bool(asked) is asks
+
+
+@pytest.mark.parametrize('back', ["window.dispatchEvent(new Event('focus'))",
+                                  "document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))"])
+def test_the_printer_followed_is_asked_at_once_in_focus_again(designer, back):
+    asked = []
+    designer.on('request', lambda request: '/api/printer_status?printer=' in request.url and asked.append(request.url))
+    designer.evaluate('() => { labelEditor.S.printer.follow = true; document.hasFocus = () => false; }')
+    # Not every 2 s meanwhile
+    designer.wait_for_timeout(2500)
+    assert asked == []
+    designer.evaluate(f'() => {{ delete document.hasFocus; {back}; }}')
+    designer.wait_for_timeout(150)
+    assert asked
+
+
 def test_an_unchanged_status_of_the_printer_followed_leaves_the_printers_as_they_are(designer):
     # Drawn anew every 2 s, the list would lose what is focused or hovered
+    opened(designer)
     told = designer.evaluate('() => { labelEditor.S.printer.follow = true; return JSON.parse(JSON.stringify(labelEditor.S.printer)); }')
     asked = []
     designer.route('**/api/printer_status?printer=*', lambda route: (asked.append(route.request.url), route.fulfill(json={'printers': [told]})))
-    designer.click('#printerChip')
     designer.eval_on_selector('.pp .plist', 'list => { list.dataset.kept = "1"; }')
     for _ in range(3):
         designer.evaluate('() => labelEditor.follow()')
@@ -384,3 +608,111 @@ def test_what_the_designers_before_kept_in_the_browser_goes(designer):
     assert designer.evaluate('() => Object.keys(localStorage).sort()') == kept
     designer.wait_for_function("async () => !(await indexedDB.databases()).some(d => d.name === 'brother_ql_images')")
 
+
+@pytest.fixture
+def loading(browser, server, app):
+    """A page of its own, the label designer not opened yet, e.g. to fail a
+    part of it while it loads. The documents it loaded are in page.loads,
+    the errors on them in page.errors."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(app.config['LABEL_REPOSITORY_DIR'], printer_settings.FILE))
+    context = browser.new_context(viewport={'width': 1326, 'height': 924}, locale='en-US')
+    page = context.new_page()
+    page.errors, page.loads = [], []
+    page.on('pageerror', lambda error: page.errors.append(str(error)))
+    page.on('load', lambda loaded_page: page.loads.append(loaded_page.url))
+    try:
+        yield page
+    finally:
+        context.close()
+    assert page.errors == []
+
+
+def failing(page, pattern, times=None, body=None):
+    """The requests for pattern fail, the first times of them where given,
+    e.g. as the network changed meanwhile, which Chrome tells as
+    net::ERR_NETWORK_CHANGED, or are answered with body. The requests made
+    are returned."""
+    asked = []
+
+    def fail(route):
+        asked.append(route.request.url)
+        if times is not None and len(asked) > times:
+            route.continue_()
+        elif body is None:
+            route.abort('internetdisconnected')
+        else:
+            route.fulfill(body=body, content_type='text/javascript')
+    page.route(pattern, fail)
+    return asked
+
+
+def loads(page, times):
+    """Waits until the page loaded times."""
+    deadline = time.monotonic() + 10
+    while len(page.loads) < times and time.monotonic() < deadline:
+        page.wait_for_timeout(50)
+    assert len(page.loads) == times
+
+
+@pytest.mark.parametrize('part', ['designer/queue.js', 'designer/main.css', 'designer/settings.css'])
+def test_the_designer_loads_once_more_where_a_part_of_it_did_not_load(loading, server, part):
+    asked = failing(loading, f'**/static/{part}*', times=1)
+    loading.goto(server + '/labeldesigner/')
+    loads(loading, 2)
+    loading.wait_for_selector('#field .ln')
+    assert len(asked) == 2
+    # Once each time it did not load: it loaded whole meanwhile
+    loading.unroute(f'**/static/{part}*')
+    asked = failing(loading, f'**/static/{part}*', times=1)
+    loading.goto(server + '/labeldesigner/')
+    loads(loading, 4)
+    loading.wait_for_selector('#field .ln')
+    assert len(asked) == 2
+
+
+def test_the_designer_loads_once_more_where_its_script_does_not_fit(loading, server):
+    # e.g. an older part the browser kept, which lacks what main.js takes
+    failing(loading, '**/static/designer/queue.js', times=1, body='export const nothing = 0;')
+    loading.goto(server + '/labeldesigner/')
+    loads(loading, 2)
+    loading.wait_for_selector('#field .ln')
+    assert len(loading.errors) == 1 and 'queue.js' in loading.errors[0]
+    loading.errors.clear()
+
+
+def test_the_designer_without_its_styles_is_loaded_once_more_only(loading, server):
+    # It works without them, so says nothing; it is not loaded again and again
+    failing(loading, '**/static/designer/main.css*')
+    loading.goto(server + '/labeldesigner/')
+    loads(loading, 2)
+    loading.wait_for_selector('#field .ln')
+    loading.wait_for_timeout(1500)
+    assert len(loading.loads) == 2 and 'did not load' not in loading.inner_text('body')
+
+
+def test_the_designer_loads_once_more_once_the_network_is_back(loading, server):
+    loading.add_init_script("Object.defineProperty(navigator, 'onLine', { get: () => !!window.online })")
+    failing(loading, '**/static/designer/queue.js', times=1)
+    loading.goto(server + '/labeldesigner/')
+    loads(loading, 1)
+    # Said so meanwhile, not loaded a second later as where it is online
+    loading.wait_for_selector('text=The label designer did not load.')
+    loading.wait_for_timeout(1500)
+    assert len(loading.loads) == 1
+    loading.evaluate("() => { window.online = true; dispatchEvent(new Event('online')); }")
+    loads(loading, 2)
+    loading.wait_for_selector('#field .ln')
+
+
+def test_the_designer_says_it_did_not_load_after_it_was_loaded_once_more(loading, server):
+    failing(loading, '**/static/designer/queue.js')
+    loading.goto(server + '/labeldesigner/')
+    loads(loading, 2)
+    loading.wait_for_selector('text=The label designer did not load.')
+    # Nothing else, whose buttons would do nothing
+    assert loading.query_selector('header') is None and loading.query_selector('#field .ln') is None
+    # Reload tries as the first time: once more on its own
+    loading.click('button:has-text("Reload")')
+    loads(loading, 4)
+    loading.wait_for_selector('text=The label designer did not load.')

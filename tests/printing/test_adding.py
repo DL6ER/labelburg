@@ -8,11 +8,12 @@ import time
 import pytest
 
 from app.labeldesigner import adding, ipp
-from app.labeldesigner.drivers import reach, told_model, usbip
+from app.labeldesigner.drivers import ipp as other, reach, told_model, usbip
 from app.labeldesigner.drivers.brother import network
 from app.labeldesigner.drivers.vc500w import protocol as vc500w
 from tests.helpers import within
 from tests.printing.test_ipp import attribute, fake_printer, fixture, response  # noqa: F401
+from tests.printing.test_other_printer import FakePrinter, printer_attributes
 from tests.printing.test_reach import names  # noqa: F401
 from tests.printing.test_usbip import FakeQL
 from tests.printing.test_vc500w import FakeVC500W
@@ -25,6 +26,15 @@ TEXT = 0x41
 @pytest.fixture(autouse=True)
 def nothing_watched(monkeypatch):
     monkeypatch.setattr(reach, '_watched', {})
+
+
+@pytest.fixture(autouse=True)
+def no_usbip_here(monkeypatch):
+    """A host alone is asked over USB/IP first, never at a usbipd of the
+    computer running the tests."""
+    with socket.socket() as unused:
+        unused.bind(('127.0.0.1', 0))
+        monkeypatch.setattr(usbip, 'PORT', unused.getsockname()[1])
 
 
 @pytest.fixture
@@ -40,9 +50,9 @@ def connections(monkeypatch):
     ports = []
     real = reach.create_connection
 
-    def recorded(address, timeout, source_address=None):
+    def recorded(address, timeout, *args, **kwargs):
         ports.append(address[1])
-        return real(address, timeout, source_address)
+        return real(address, timeout, *args, **kwargs)
     monkeypatch.setattr(reach, 'create_connection', recorded)
     return ports
 
@@ -97,6 +107,10 @@ def test_models_device_ids_name(device_id, model):
     ('/dev/usb/lp1', '/dev/usb/lp1'),
     ('file:///dev/usb/lp1', 'file:///dev/usb/lp1'),
     ('usb://0x04f9:0x2042/A1Z1', 'usb://0x04f9:0x2042/A1Z1'),
+    ('IPP://Printer.local/ipp/print', 'ipp://Printer.local/ipp/print'),
+    ('ipps://192.168.1.80:8631/ipp/print/zebra', 'ipps://192.168.1.80:8631/ipp/print/zebra'),
+    ('ipp://[fd00::8]', 'ipp://[fd00::8]'),
+    ('cups://DYMO_LabelWriter_450', 'cups://DYMO_LabelWriter_450'),
 ])
 def test_addresses_as_kept(typed, kept):
     assert adding.address_of(typed) == kept
@@ -116,11 +130,35 @@ def test_addresses_as_kept(typed, kept):
     ('usbip://192.168.1.50:631/1-1', adding.PRINT_PORT),
     ('usbip://192.168.1.50:515', adding.PRINT_PORT),
     ('usbip://192.168.1.50:6101', adding.PRINT_PORT),
+    # IPP over HTTP to a raw port would be printed as text
+    ('ipp://192.168.1.80:9100/ipp/print', adding.RAW_PORT),
+    ('ipps://192.168.1.80:515', adding.RAW_PORT),
+    ('ipp://192.168.1.80/ipp print', adding.NOT_AN_ADDRESS),
+    ('ipp://192.168.1.80/ipp/print?x=1', adding.NOT_AN_ADDRESS),
+    ('ipp://192.168.1.80:99999/ipp/print', adding.NOT_AN_ADDRESS),
+    ('cups://queue/other', adding.NOT_AN_ADDRESS),
+    # Only the paths of printers on IPP, not another server at the host
+    ('ipp://127.0.0.1:2375/containers/labelburg/kill', adding.NOT_AN_ADDRESS),
+    ('ipp://192.168.1.80/ipp/../admin', adding.NOT_AN_ADDRESS),
 ])
 def test_addresses_refused(typed, refusal):
     with pytest.raises(ValueError) as refused:
         adding.address_of(typed)
     assert str(refused.value) == refusal
+
+
+@pytest.mark.parametrize('typed, shared', [
+    ('192.168.1.50', 'usbip://192.168.1.50'),
+    (' Printer-Pi ', 'usbip://Printer-Pi'),
+    ('[fd00::5]', 'usbip://[fd00::5]'),
+    ('192.168.1.60:9100', None),
+    ('tcp://192.168.1.60', None),
+    ('usbip://192.168.1.50/1-1', None),
+    ('vc500w://192.168.1.70', None),
+    ('/dev/usb/lp1', None),
+])
+def test_hosts_alone_may_share_a_printer(typed, shared):
+    assert adding.shared_at(typed) == shared
 
 
 def test_hosts_of_addresses():
@@ -143,6 +181,23 @@ def test_shared_printer_is_known_by_its_device_id(host):
     # Let go again, the server keeps only the printers it uses
     assert let_go(host.devices[0])
     assert usbip.key(host.address()) not in usbip._printers
+
+
+def test_shared_zpl_printer_is_known_by_its_device_id():
+    from app.labeldesigner.drivers.zpl import protocol as zpl
+    from tests.printing.test_zpl import DATAMAX_HS
+    device = SharedDevice(product=0x106E, device_id='MFG:Zebra Technologies;CMD:ZPL;MDL:GK420t;CLS:PRINTER;')
+    shared = FakeHost(device)
+    try:
+        def answer():
+            while data := device.printer.recv(65536):
+                if data == zpl.HOST_STATUS:
+                    device.printer.sendall(DATAMAX_HS)
+        threading.Thread(target=answer, daemon=True).start()
+        found = adding.identify(shared.address(), 'local')
+        assert (found['kind'], found['model'], found['state']['errors']) == ('usbip', 'Zebra/ZPL', [])
+    finally:
+        shared.close()
 
 
 def test_shared_printer_to_be_added_is_kept(host):
@@ -188,12 +243,69 @@ def test_shared_printer_another_computer_uses(host):
     assert str(refused.value) == adding.SHARED_BUSY
 
 
-def test_nothing_answers():
+def test_nothing_answers(connections):
     with socket.create_server(('127.0.0.1', 0)) as closed:
         address = f'usbip://127.0.0.1:{closed.getsockname()[1]}'
     with pytest.raises(ValueError) as refused:
         adding.identify(address, 'local')
     assert str(refused.value) == adding.NO_ANSWER
+    # A printer given on USB/IP is not looked for on the network
+    assert network.IPP_PORT not in connections
+
+
+def test_host_alone_that_shares_a_printer(host, monkeypatch):
+    FakeQL(host.devices[0])
+    monkeypatch.setattr(usbip, 'PORT', host.port)
+    found = adding.identify('127.0.0.1', 'local')
+    assert (found['address'], found['kind'], found['model']) == ('usbip://127.0.0.1', 'usbip', 'QL-1100')
+    assert let_go(host.devices[0])
+
+
+@pytest.fixture
+def no_network_printer(monkeypatch):
+    with socket.socket() as unused:
+        unused.bind(('127.0.0.1', 0))
+        port = unused.getsockname()[1]
+    monkeypatch.setattr(network, 'IPP_PORT', port)
+    monkeypatch.setattr(network, 'SNMP_PORT', port)
+    monkeypatch.setattr(network, '_snmp_unavailable', {})
+
+
+def test_host_alone_that_shares_no_printer_is_told_so(monkeypatch, no_network_printer):
+    shared = FakeHost(SharedDevice(interfaces=((8, 80),)))
+    monkeypatch.setattr(usbip, 'PORT', shared.port)
+    try:
+        with pytest.raises(ValueError) as refused:
+            adding.identify('127.0.0.1', 'local')
+        assert str(refused.value) == adding.NOT_SHARED
+    finally:
+        shared.close()
+
+
+def test_host_alone_that_does_not_speak_usbip_is_asked_on_the_network(fake_printer, monkeypatch):  # noqa: F811
+    fake_printer['body'] = fixture('ql810w-ready-62x29.bin')
+    with socket.create_server(('127.0.0.1', 0)) as other:
+        monkeypatch.setattr(usbip, 'PORT', other.getsockname()[1])
+
+        def answer():
+            while True:
+                try:
+                    connection = other.accept()[0]
+                except OSError:
+                    return
+                with connection:
+                    connection.recv(1024)
+                    connection.sendall(b'HTTP/1.1 400 Bad Request\r\n\r\n')
+        threading.Thread(target=answer, daemon=True).start()
+        found = adding.identify('127.0.0.1', 'local')
+    assert (found['address'], found['model']) == ('tcp://127.0.0.1', 'QL-810W')
+
+
+def test_host_alone_without_usbip_is_asked_on_the_network(fake_printer, connections):  # noqa: F811
+    fake_printer['body'] = fixture('ql810w-ready-62x29.bin')
+    found = adding.identify('127.0.0.1', 'local')
+    assert (found['address'], found['kind'], found['model']) == ('tcp://127.0.0.1', 'network', 'QL-810W')
+    assert connections[0] == usbip.PORT and 9100 not in connections
 
 
 @pytest.mark.parametrize('resolved, mode, refusal', [
@@ -232,7 +344,18 @@ def test_network_printer_known_over_ipp(fake_printer, connections):  # noqa: F81
     found = adding.identify('tcp://127.0.0.1', 'local')
     assert (found['address'], found['kind'], found['model']) == ('tcp://127.0.0.1', 'network', 'QL-810W')
     assert (found['state']['media_width'], found['state']['media_length']) == (62, 29)
-    assert 9100 not in connections
+    # Given as a network printer, not asked over USB/IP
+    assert 9100 not in connections and usbip.PORT not in connections
+
+
+# As an office laser printer tells itself over IPP: formats "Other printer"
+# takes, but no labels
+LASER_OVER_IPP = printer_attributes(
+    formats=('application/octet-stream', 'application/pdf', 'application/postscript', 'application/vnd.hp-PCL',
+             'image/jpeg', 'image/pwg-raster', 'image/urf'),
+    types=('sgray_8',), resolutions=(600,), default=600, loaded=(21590, 27940), media_type='stationery',
+    name=b'HP LaserJet Pro M404dn', kinds=('document', 'envelope'), ready=('na_letter_8.5x11in', 'iso_a4_210x297mm')
+)[:-1] + attribute(TEXT, 'printer-device-id', b'MFG:HP;MDL:HP LaserJet Pro M404dn;CMD:PJL,PCL,URF;') + b'\x03'
 
 
 def test_network_printer_of_another_kind_gets_nothing(fake_printer, connections):  # noqa: F811
@@ -241,6 +364,35 @@ def test_network_printer_of_another_kind_gets_nothing(fake_printer, connections)
         adding.identify('tcp://127.0.0.1', 'local')
     assert str(refused.value) == adding.NO_PRINTER
     assert connections and set(connections) == {network.IPP_PORT}
+
+
+def test_computer_with_queues_of_cups_is_told_how_to_give_one(fake_printer, connections):  # noqa: F811
+    # CUPS answers that it has no printer at /ipp/print
+    fake_printer['body'] = response(status=ipp.NOT_FOUND)
+    with pytest.raises(ValueError) as refused:
+        adding.identify('127.0.0.1', 'local')
+    assert str(refused.value) == adding.QUEUES
+    assert 9100 not in connections
+
+
+@pytest.mark.parametrize('on_ipp', [False, True])
+def test_office_printer_is_an_office_printer(fake_printer, connections, on_ipp):  # noqa: F811
+    # Paper and no labels, by its host or on IPP
+    fake_printer['body'] = LASER_OVER_IPP
+    found = adding.identify(f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print' if on_ipp else 'tcp://127.0.0.1', 'local')
+    assert (found['model'], found['state']['device_name']) == ('Other/Office', 'HP LaserJet Pro M404dn')
+    assert set(connections) == {network.IPP_PORT}
+
+
+@pytest.mark.parametrize('answer', [
+    # By its kind, by the names of its media, by its roll
+    printer_attributes(loaded=None, kinds=('label',)),
+    printer_attributes(loaded=None, ready=('oe_2.25x1.25-label_2.25x1.25in',)),
+    printer_attributes(media_type='continuous'),
+])
+def test_label_printer_known_by_what_it_tells(fake_printer, answer):  # noqa: F811
+    fake_printer['body'] = answer
+    assert adding.identify('tcp://127.0.0.1', 'local')['model'] == 'Other/IPP-203'
 
 
 def test_network_printer_that_tells_nothing_gets_nothing(monkeypatch, connections):
@@ -303,11 +455,78 @@ def test_usb_printer_known_by_its_device_id(tmp_path, monkeypatch):
 
 
 def test_identity_is_asked_for_over_ipp():
-    request = ipp.decode_response(ipp.encode_request('ipp://192.0.2.1:631/ipp/print', adding.IDENTITY))
-    assert request['requested-attributes'] == ['printer-make-and-model', 'printer-device-id']
+    request = ipp.decode_response(ipp.encode_request('ipp://192.0.2.1:631/ipp/print', adding.ASKED_OVER_IPP))
+    # Also what tells whether it is one for "Other printer"
+    assert request['requested-attributes'] == [
+        'printer-make-and-model', 'printer-device-id', 'printer-state', 'printer-state-reasons', 'media-col-ready',
+        'document-format-supported', 'pwg-raster-document-type-supported', 'pwg-raster-document-resolution-supported',
+        'printer-resolution-default', 'printer-kind', 'media-ready', 'printer-uri-supported', 'printer-type', 'media-supported']
 
 
-@pytest.mark.parametrize('device_id', [LASER, 'MFG:Zebra Technologies;CMD:ZPL;MDL:GK420t;CLS:PRINTER;'])
+def test_network_printer_no_driver_claims_is_an_other_printer(fake_printer, connections):  # noqa: F811
+    fake_printer['body'] = printer_attributes()
+    found = adding.identify('tcp://127.0.0.1:9100', 'local')
+    # Printed on over IPP, where it answered, never on its raw port
+    assert (found['address'], found['kind'], found['model']) == (f'ipp://127.0.0.1:{network.IPP_PORT}/ipp/print', 'network', 'Other/IPP-203')
+    assert (found['state']['media_width'], found['state']['media_length'], found['state']['device_name']) == (102, 152, 'Zebra ZD421')
+    assert 9100 not in connections
+
+
+def test_printer_at_an_ipp_address_is_an_other_printer(connections):
+    printer = FakePrinter(printer_attributes(name=b'Brother QL-810W', resolutions=(300,), default=300))
+    try:
+        # Asked there, even where another driver would take its raw port
+        found = adding.identify(printer.address, 'local')
+        assert (found['address'], found['model'], found['state']['device_name']) == (printer.address, 'Other/IPP', 'Brother QL-810W')
+        assert printer.operations() == [ipp.GET_PRINTER_ATTRIBUTES] and set(connections) == {printer.port}
+    finally:
+        printer.close()
+
+
+def test_queue_of_cups_is_asked_on_this_computer(monkeypatch, connections):
+    printer = FakePrinter(printer_attributes(formats=('application/pdf', 'image/png'), default=300))
+    monkeypatch.setattr(ipp, 'PORT', printer.port)
+    try:
+        found = adding.identify('cups://DYMO_450', 'local')
+        assert (found['address'], found['model']) == ('cups://DYMO_450', 'Other/IPP')
+        assert printer.paths == ['/printers/DYMO_450']
+    finally:
+        printer.close()
+
+
+@pytest.mark.parametrize('answer, refusal', [
+    (printer_attributes(formats=('image/urf', 'application/octet-stream')), other.NO_FORMAT),
+    # Not found at this path
+    (response(status=0x0406), adding.NO_IPP),
+])
+def test_printer_on_ipp_that_cannot_be_added(answer, refusal):
+    printer = FakePrinter(answer)
+    try:
+        with pytest.raises(ValueError) as refused:
+            adding.identify(printer.address, 'local')
+        assert str(refused.value) == refusal
+    finally:
+        printer.close()
+
+
+def test_nothing_answers_at_an_ipp_address():
+    with socket.socket() as unused:
+        unused.bind(('127.0.0.1', 0))
+        address = f'ipp://127.0.0.1:{unused.getsockname()[1]}/ipp/print'
+    with pytest.raises(ValueError) as refused:
+        adding.identify(address, 'local')
+    assert str(refused.value) == adding.NO_ANSWER
+
+
+def test_ipp_addresses_the_mode_refuses_are_not_asked(names, connections):  # noqa: F811
+    names['printer.test'] = ['8.8.8.8']
+    with pytest.raises(ValueError) as refused:
+        adding.identify('ipp://printer.test/ipp/print', 'local')
+    assert str(refused.value) == adding.ONLY_LOCAL
+    assert connections == []
+
+
+@pytest.mark.parametrize('device_id', [LASER])
 def test_shared_device_refused_for_adding_is_let_go(device_id):
     device = SharedDevice(device_id=device_id)
     shared = FakeHost(device)

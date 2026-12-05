@@ -5,6 +5,7 @@ driver (drivers/)."""
 import concurrent.futures
 import contextlib
 import datetime
+import functools
 import ipaddress
 import logging
 import os
@@ -16,8 +17,10 @@ from urllib.parse import urlsplit
 from flask import Config
 from PIL import Image
 
-from . import bluetooth, drivers, mdns, sheets, unknown
-from .drivers import devices, progress, reach, usbip
+from config import Default
+
+from . import bluetooth, drivers, ipp, mdns, sheets, unknown
+from .drivers import devices, progress, reach, transports, usbip
 from .drivers.backends import NoLibusb
 from .drivers.base import network_status
 from .label_names import check_label_size, label_of
@@ -26,6 +29,7 @@ SIMULATED_LABELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirn
 
 BUSY = 'Printer is busy with another print job, please try again'
 WRONG_MODEL = 'The printer is another model than the label was made for, print it again'
+NO_FEED = 'This printer offers no feed and cut'
 
 # Number of simulated labels kept in SIMULATED_LABELS_DIR, older ones are
 # deleted so that printing to the simulator cannot fill up the disk
@@ -50,14 +54,17 @@ DISCOVERY_INTERVAL = 60
 # first. The monotonic clock starts at boot, so a time of 0 would count as
 # recent in a container started less than a minute ago.
 _discovered = None
+# A printer found before stays for FOUND_KEPT seconds after the last round
+# that found it, e.g. a VC-500W busy with a label misses a round: its address
+# -> (time.monotonic() it was last found, (address, model))
+FOUND_KEPT = 3 * DISCOVERY_INTERVAL
+_found = {}
 # Printers on Bluetooth LE, e.g. a Niimbot B1. Searched for in the background
 # for BLUETOOTH_SEARCH seconds, first at the first detection, then when the
 # label designer looks for printers, at most every BLUETOOTH_INTERVAL
-# seconds: the search takes the radio. Classic Bluetooth is searched too, for
-# bluetooth.CLASSIC_SEARCH seconds, only when it looks for printers and a
-# driver names printers there, see drivers.classic_bluetooth(). Kept while
-# the server runs, by address with their model, since a printer connected
-# stops advertising.
+# seconds: the search takes the radio. Classic Bluetooth only when looking,
+# see drivers.classic_bluetooth(). Kept while the server runs, by address
+# with their model, since a printer connected stops advertising.
 BLUETOOTH_DISCOVERY = True
 BLUETOOTH_SEARCH = 5.0
 BLUETOOTH_INTERVAL = 60
@@ -136,6 +143,20 @@ class PrinterQueue:
         self.leaves_first = None
         # mm its labels are moved right and down, as calibrated for the printer
         self.offset = (0.0, 0.0)
+        # How the printer finds the start of each label, one of
+        # diecut.SENSINGS, None as it is set up
+        self.sensing = None
+        # The roll of a printer of two, left or right, None for its first
+        self.side = None
+        # On a sheet of labels, the label the first copy goes on, from 1,
+        # whether it is where the last print ended once it prints, and
+        # whether plain paper gets lines to cut along
+        self.start = 1
+        self.goes_on = False
+        self.cut_lines = False
+        # Called with how many pages of the job the printer took so far, where
+        # it takes them one at a time, e.g. sheets of labels as PDF
+        self.sent_pages = None
         self._print_queue = []
 
     def add_label_to_queue(self, label, high_res: bool = False, fast: bool = False):
@@ -145,7 +166,8 @@ class PrinterQueue:
         # Turned once for all drivers where the other end than the driver's
         # leaves first, the preview stays upright
         driver_end = 'top' if self.driver.capabilities(self.model)['leaves_turned'] else 'bottom'
-        label.turned = self.leaves_first not in (None, driver_end)
+        # A sheet of labels comes out as it lies, whichever end first
+        label.turned = self.leaves_first not in (None, driver_end) and not sheets.is_paper(label_of(self.label_size))
         self._print_queue.append({
             'label': label,
             'high_res': high_res,
@@ -174,15 +196,25 @@ class PrinterQueue:
             return WRONG_MODEL
         return ''
 
-    def _grouped(self, entries: list[dict]) -> list[dict]:
-        """The entries of the queue as printed: on a roll with several labels
-        to a page, the labels of each page as one, see sheets.Sheet."""
+    def _pages(self, count: int) -> list[tuple[int, int]]:
+        """Where the pages of count labels start in the queue and the labels
+        each leaves out at its start: the first page from self.start on."""
         label = label_of(self.label_size)
         per = sheets.per_sheet(label) if label else 1
-        if per == 1:
+        skip = min(max(self.start, 1), per) - 1
+        starts = [0] + list(range(per - skip, count, per))
+        return [(i, skip if i == 0 else 0) for i in starts]
+
+    def _grouped(self, entries: list[dict]) -> list[dict]:
+        """The entries of the queue as printed: on a roll with several labels
+        to a page or a sheet of labels, the labels of each page as one, see
+        sheets.Sheet."""
+        label = label_of(self.label_size)
+        if not label or (sheets.per_sheet(label) == 1 and not sheets.is_paper(label)):
             return entries
-        return [dict(entries[i], label=sheets.Sheet(label, [entry['label'] for entry in entries[i:i + per]]))
-                for i in range(0, len(entries), per)]
+        pages = self._pages(len(entries)) + [(len(entries), 0)]
+        return [dict(entries[i], label=sheets.Sheet(label, [entry['label'] for entry in entries[i:end]], skip))
+                for (i, skip), (end, _) in zip(pages, pages[1:])]
 
     def label_cuts(self) -> list[bool]:
         """Whether the printer cuts after each label of the queue, as
@@ -196,8 +228,8 @@ class PrinterQueue:
         drawn again when it prints."""
         if not self._print_queue:
             return None
-        size = label_of(self.label_size)
-        page = self._print_queue[:sheets.per_sheet(size) if size else 1]
+        pages = self._pages(len(self._print_queue))
+        page = self._print_queue[:pages[1][0] if len(pages) > 1 else len(self._print_queue)]
         made = [entry['label'] for entry in page]
         # A page (sheets.Sheet) takes over the turn of its labels, which keep
         # it for printing
@@ -222,7 +254,7 @@ class PrinterQueue:
         labels = len(self._print_queue)
         self._print_queue = self._grouped(self._print_queue)
         size = label_of(self.label_size)
-        unit = 'page' if size and sheets.per_sheet(size) > 1 else 'label'
+        unit = 'page' if size and (sheets.per_sheet(size) > 1 or sheets.is_paper(size)) else 'label'
         entries = [dict(entry, cut=cut) for entry, cut in zip(self._print_queue, self.label_cuts())]
         self._print_queue.clear()
 
@@ -256,7 +288,12 @@ class PrinterQueue:
         progress.start(self.device_specifier, lengths, self.driver.print_speed(self.model, fast, red), mode, unit)
         printed = False
         try:
-            message = self.driver.send(self, job)
+            with transports.sending() as sent:
+                message = self.driver.send(self, job)
+            if message and self.driver.answers_first and sent.dropped():
+                logger.info('Sending the job to %s again, its connection dropped before the printer answered', self.device_specifier)
+                with transports.sending():
+                    message = self.driver.send(self, job)
             printed = not message
             return message
         finally:
@@ -267,11 +304,24 @@ class PrinterQueue:
         Driver.calibration_job()."""
         if is_simulation(self.device_specifier):
             return ''
+        return self._send_alone(self.driver.calibration_job(self))
+
+    def feed(self) -> str:
+        """Feed the paper of the printer, cut where it cuts, see
+        Driver.feed_kind()."""
+        job = self.driver.feed_job(self)
+        if job is None:
+            raise ValueError(NO_FEED)
+        return '' if is_simulation(self.device_specifier) else self._send_alone(job)
+
+    def _send_alone(self, job) -> str:
+        """Send a job of its own, e.g. the calibration label, held and checked
+        as process_queue() sends the labels of the queue."""
         with devices.device_lock(self.device_specifier) as acquired:
             if not acquired:
                 logger.warning('Printer %s is busy with another job', self.device_specifier)
                 return BUSY
-            return self._send(self.driver.calibration_job(self), 1, (False, False, False))
+            return self._model_problem() or self._send(job, 1, (False, False, False))
 
 
 def _local_address(addresses: list[str]) -> str | None:
@@ -293,10 +343,18 @@ def found_devices() -> set[str]:
     return {state.get('path') for state in _cached_printers}
 
 
+def found_model(device: str) -> str | None:
+    """The model of the printer the search found last at device, None for
+    one it did not find or whose model it does not know."""
+    model = next((state.get('model') for state in _cached_printers if state.get('path') == device), None)
+    return model if model in drivers.MODELS else None
+
+
 def _discovered_label_printers() -> list[tuple[str, str]]:
     """Label printers that announce themselves on the network, as (address,
     model), e.g. tcp://<address>[:<port>] or vc500w://<address>. Kept for
-    DISCOVERY_INTERVAL."""
+    DISCOVERY_INTERVAL, each one found also up to FOUND_KEPT after it was
+    last found."""
     global _discovered
     if not NETWORK_DISCOVERY:
         return []
@@ -312,14 +370,25 @@ def _discovered_label_printers() -> list[tuple[str, str]]:
         found = next((found for driver in drivers.DRIVERS if (found := driver.announced(service))), None)
         if found and all(urlsplit(known).hostname != service['address'] for known, _ in printers):
             printers.append(found)
-    _discovered = (time.monotonic(), printers)
+    now = time.monotonic()
+    _found.update((found[0], (now, found)) for found in printers)
+    for address, (seen, found) in list(_found.items()):
+        if now - seen > FOUND_KEPT:
+            # Another status request searching meanwhile may have dropped it
+            _found.pop(address, None)
+        elif all(urlsplit(known).hostname != urlsplit(address).hostname for known, _ in printers):
+            printers.append(found)
+    _discovered = (now, printers)
     return printers
 
 
 def _search_bluetooth(classic: bool = False):
-    global _last_scan_ts, _bluetooth_unknown
+    global _bluetooth_searches, _bluetooth_unknown
     found, other = {}, {}
-    nearby = bluetooth.discover(BLUETOOTH_SEARCH, classic=True) if classic else bluetooth.discover(BLUETOOTH_SEARCH)
+    try:
+        nearby = bluetooth.discover(BLUETOOTH_SEARCH, classic=True) if classic else bluetooth.discover(BLUETOOTH_SEARCH)
+    finally:
+        devices.classic_search.clear()
     for device in nearby:
         printer = next((printer for driver in drivers.DRIVERS if (printer := driver.found_on_bluetooth(device))), None)
         if printer:
@@ -329,20 +398,21 @@ def _search_bluetooth(classic: bool = False):
     with _bluetooth_lock:
         _bluetooth.update(found)
         _bluetooth_unknown = other
-        # Listed at the next status query
-        _last_scan_ts = 0
+        # Listed at the next status query, see get_ptr_status()
+        _bluetooth_searches += 1
 
 
 def bluetooth_searching() -> bool:
     return _bluetooth_thread is not None and _bluetooth_thread.is_alive()
 
 
-def _bluetooth_printers() -> list[tuple[str, str]]:
-    """The printers found on Bluetooth as (address, model), a search
-    started where one is due, see BLUETOOTH_INTERVAL."""
+def _bluetooth_printers() -> tuple[list[tuple[str, str]], int]:
+    """The printers found on Bluetooth as (address, model) and how many
+    searches had ended, a search started where one is due, see
+    BLUETOOTH_INTERVAL."""
     global _bluetooth_searched, _bluetooth_thread
     if not BLUETOOTH_DISCOVERY:
-        return []
+        return [], _bluetooth_searches
     with _bluetooth_lock:
         now = time.monotonic()
         looked = devices.looked > (_bluetooth_searched or 0.0)
@@ -350,9 +420,12 @@ def _bluetooth_printers() -> list[tuple[str, str]]:
         if due and not bluetooth_searching():
             _bluetooth_searched = now
             classic = looked and drivers.classic_bluetooth()
+            if classic:
+                # Before the status queries of this request
+                devices.classic_search.set()
             _bluetooth_thread = threading.Thread(target=_search_bluetooth, args=(classic,), daemon=True)
             _bluetooth_thread.start()
-        return list(_bluetooth.items())
+        return list(_bluetooth.items()), _bluetooth_searches
 
 
 def _red_support(model: str) -> bool:
@@ -360,6 +433,13 @@ def _red_support(model: str) -> bool:
 
 
 _last_scan_ts = 0
+# When the last detection began, on the clock of devices.retried: a look for
+# printers made since is told by the next status query
+_scan_began = 0.0
+# How many searches on Bluetooth ended, and how many the last detection listed
+_bluetooth_searches = 0
+_searches_listed = 0
+_detecting = threading.Lock()
 _cached_printers = []
 # What the search for printers could not do, e.g. look on USB without libusb
 _cached_hints = []
@@ -418,6 +498,10 @@ def unknown_printers(config: Config) -> list[dict]:
 # last, or as being asked. Its answer is told next time: a PUQU Q00 took 4 s
 # and more to connect over Bluetooth, it was never told as ready otherwise.
 STATUS_QUERY_WAIT = 4.0
+# Seconds the label designer that follows a printer waits for its answer, as
+# long as a status query may take: one paged meanwhile, e.g. switched off and
+# asked again, is told as it was last until it answered
+FOLLOW_WAIT = devices.STATUS_LOCK_TIMEOUT
 ASKING = 'Asking the printer'
 _status_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix='printer-status')
 _status_queries = {}
@@ -441,46 +525,56 @@ def _query_configured(model: str, device: str) -> dict:
     return driver.status(device, known)
 
 
-def _answer(future, model: str, device: str) -> dict:
-    """The state a finished status query got, also when the printer did not answer."""
+def _answered(query, model: str, device: str) -> dict:
+    """The state query() gets, also when the printer does not answer. Run
+    once per query, its future may be told several times."""
     try:
-        return future.result()
+        return query()
+    except devices.GaveWay:
+        # Asked again at the next status query
+        return _asking(device, model)
     except Exception as e:
-        logger.info('Status query of %s failed: %s', device, e)
+        devices.log_unanswered(device, e)
         return devices.failed_printer_state(device, e, model)
+
+
+def _asked(device: str, model: str, query) -> concurrent.futures.Future:
+    """The status query of a device still running, else query() started
+    anew. Called holding _status_queries_lock."""
+    future = _status_queries.get(device)
+    if future is not None and future.done():
+        # It answered after the last status was told
+        _last_states[device] = future.result()
+        future = None
+    if future is None:
+        future = _status_pool.submit(_answered, query, model, device)
+        _status_queries[device] = future
+    return future
+
+
+def _state_of(future, model: str, device: str) -> dict:
+    """The answer of a status query that ended, else the last state of its
+    printer or that it is being asked."""
+    if future.done():
+        _last_states[device] = future.result()
+        return _last_states[device]
+    if device in _last_states:
+        return dict(_last_states[device])
+    return _asking(device, model)
 
 
 def _configured_states(printers) -> list[dict]:
     """The status of each configured (model, device), in their order."""
     with _status_queries_lock:
-        futures = []
-        for model, device in printers:
-            if device == 'simulation':
-                futures.append(None)
-                continue
-            future = _status_queries.get(device)
-            if future is not None and future.done():
-                # It answered after the last status was told
-                _last_states[device] = _answer(future, model, device)
-                future = None
-            if future is None:
-                future = _status_pool.submit(_query_configured, model, device)
-                _status_queries[device] = future
-            futures.append(future)
+        futures = [None if device == 'simulation' else _asked(device, model, functools.partial(_query_configured, model, device))
+                   for model, device in printers]
     concurrent.futures.wait([f for f in futures if f], timeout=STATUS_QUERY_WAIT)
-    states = []
-    for (model, device), future in zip(printers, futures):
-        if future is None:
-            states.append(None)
-        elif future.done():
-            _last_states[device] = _answer(future, model, device)
-            states.append(_last_states[device])
-        elif device in _last_states:
-            states.append(dict(_last_states[device]))
-        else:
-            asking = devices.failed_printer_state(device, TimeoutError(), model)
-            states.append(dict(asking, errors=[], status_type=ASKING))
-    return states
+    return [None if future is None else _state_of(future, model, device) for (model, device), future in zip(printers, futures)]
+
+
+def _asking(device: str, model: str) -> dict:
+    """A printer told as being asked, from its last answer."""
+    return dict(devices.failed_printer_state(device, TimeoutError(), model), errors=[], status_type=ASKING)
 
 
 def _added_states(added) -> list[dict]:
@@ -508,11 +602,16 @@ def status_of_printer(config: Config, path: str, added=()) -> dict | None:
         return None
     model, name = listed[path]
     try:
-        driver, known = drivers.resolve(path, model)
-        state = driver.followed_status(path, known)
+        driver, known = drivers.resolve(path, model, assumed=isinstance(model, Default))
     except Exception as e:
-        logger.info('Status query of %s failed: %s', path, e)
+        devices.log_unanswered(path, e)
         state = devices.failed_printer_state(path, e, model)
+    else:
+        # Asked once at a time, as by the list of printers
+        with _status_queries_lock:
+            future = _asked(path, model, lambda: driver.followed_status(path, known))
+        concurrent.futures.wait([future], timeout=FOLLOW_WAIT)
+        state = dict(_state_of(future, model, path))
     state.setdefault('path', path)
     if name:
         state['name'] = name
@@ -532,7 +631,7 @@ def device_state(device: str, model: str) -> dict:
             driver, model = _told(device, model)
         state = driver.status(device, model)
     except driver.errors as e:
-        logger.info('Status query of %s failed: %s', device, e)
+        devices.log_unanswered(device, e)
         state = devices.failed_printer_state(device, e, model)
     state.setdefault('path', device)
     state.setdefault('red_support', _red_support(state.get('model', model)))
@@ -543,7 +642,7 @@ def get_ptr_status(config: Config, added=()):
     """The status of the printers: the configured or detected ones, then the
     ones added in the Settings, added as (model, device, name)."""
     # Simple in-memory cache for detected printers
-    global _last_scan_ts, _cached_printers, _cached_hints, _cached_unknown
+    global _last_scan_ts, _scan_began, _searches_listed, _cached_printers, _cached_hints, _cached_unknown
 
     device_specifier = config['PRINTER_PRINTER']
     default_model = drivers.canonical(config['PRINTER_MODEL'])
@@ -577,98 +676,106 @@ def get_ptr_status(config: Config, added=()):
             }
         # If device_specifier is the default '?', try to auto-detect multiple printers
         if device_specifier == '?':
-            on_bluetooth = _bluetooth_printers()
-            now = time.time()
-            # Refresh cache every 10 seconds
-            if now - _last_scan_ts > 10:
-                logger.debug('Auto-detecting printers: scanning local USB and network')
-                found_list = []
-                # usblp's devices on Linux, then the printers PyUSB finds
-                # that usblp does not hold, e.g. all on macOS, those of a
-                # maker without a driver here told as unknown, see unknown.py
-                specs, other = _usblp_printers()
-                hints = []
-                try:
-                    found_usb, shared = devices.found_usb_printers()
-                except NoLibusb as e:
-                    # Told once below the printers, which are still listed
-                    logger.debug('No printers through PyUSB', exc_info=True)
-                    found_usb, shared = [], []
-                    hints.append(devices.unanswered_reason(e))
-                hints += [devices.shared_over_usbip(bus_id) for bus_id in shared]
-                for spec in found_usb:
-                    device_id = devices.usb_device_id(spec)
-                    fields = devices.device_id_fields(device_id)
-                    driver, model = drivers.resolve(spec, fields.get('MDL', 'Unknown'))
-                    # Only where its driver reaches it, a VC-500W only through usblp
-                    if not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
-                        continue
-                    # A Brother printer telling no device ID or Brother's raster commands tells its model in the status
-                    raster = spec.startswith(BROTHER_USB) and (not fields or 'PT-CBP' in fields.get('CMD', '').split(','))
-                    if model in drivers.MODELS or raster:
-                        specs.append(spec)
-                    elif unknown.label_printer(fields, devices.usb_ids(spec)):
-                        other.append(unknown.on_usb(device_id, devices.usb_ids(spec)))
-                other += _other_usb_devices()
-                for spec in specs:
+            # One detection at a time: a status query that waited for one takes its
+            # printers, or detects again where a look for printers came after it began
+            seen = _scan_began
+            with _detecting:
+                on_bluetooth, searches = _bluetooth_printers()
+                now = time.time()
+                # Refresh cache every 10 seconds, after a look for printers and a search on Bluetooth
+                if (_scan_began == seen and now - _last_scan_ts > 10) or devices.retried > _scan_began or searches > _searches_listed:
+                    began = time.monotonic()
+                    logger.debug('Auto-detecting printers: scanning local USB and network')
+                    found_list = []
+                    # usblp's devices on Linux, then the printers PyUSB finds
+                    # that usblp does not hold, e.g. all on macOS, those of a
+                    # maker without a driver here told as unknown, see unknown.py
+                    specs, other = _usblp_printers()
+                    hints = []
                     try:
-                        # The configured model need not be the model of this
-                        # printer. If it is busy before it ever answered, its
-                        # model is unknown.
-                        driver, model = drivers.resolve(spec, 'Unknown')
-                        printer_state = driver.status(spec, model)
-                        printer_state.setdefault('path', spec)
-                        found_list.append(printer_state)
-                        logger.debug('Found compatible printer at %s -> %s', spec, printer_state.get('model'))
-                    except Exception as e:
-                        # A device file left without a printer, e.g. in a
-                        # container that copied /dev when it started
-                        if getattr(e, 'errno', None) in devices.NOT_THERE:
-                            logger.debug('No printer at %s: %s', spec, e)
+                        found_usb, shared = devices.found_usb_printers()
+                    except NoLibusb as e:
+                        # Told once below the printers, which are still listed
+                        logger.debug('No printers through PyUSB', exc_info=True)
+                        found_usb, shared = [], []
+                        hints.append(devices.unanswered_reason(e))
+                    hints += [devices.shared_over_usbip(bus_id) for bus_id in shared]
+                    for spec in found_usb:
+                        device_id = devices.usb_device_id(spec)
+                        fields = devices.device_id_fields(device_id)
+                        driver, model = drivers.resolve(spec, fields.get('MDL', 'Unknown'))
+                        # Only where its driver reaches it, a VC-500W only through usblp
+                        if not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
                             continue
-                        # Keep the printer in the list with the error, otherwise
-                        # the label designer switches to another printer (often
-                        # the simulator) without telling why
-                        logger.info('Status query of %s failed: %s', spec, e)
-                        logger.debug('Status query of %s failed', spec, exc_info=True)
-                        found_list.append(devices.failed_printer_state(spec, e))
-
-                # Network printers that announce themselves, and ones in the
-                # ARP table with a known MAC address prefix, e.g. where
-                # multicast does not reach. The latter are dropped if their
-                # IPP model is no label printer.
-                candidates = [(spec, model, False, drivers.resolve(spec, model)[0]) for spec, model in _discovered_label_printers() + on_bluetooth]
-                try:
-                    with open(ARP_TABLE, 'r') as arp_file:
-                        for line in arp_file.readlines()[1:]:  # skip header line
-                            parts = line.split()
-                            if len(parts) < 4:
+                        # A Brother printer telling no device ID or Brother's raster commands tells its model in the status
+                        raster = spec.startswith(BROTHER_USB) and (not fields or 'PT-CBP' in fields.get('CMD', '').split(','))
+                        if model in drivers.MODELS or raster:
+                            specs.append(spec)
+                        elif unknown.label_printer(fields, devices.usb_ids(spec)):
+                            other.append(unknown.on_usb(device_id, devices.usb_ids(spec)))
+                    other += _other_usb_devices()
+                    for spec in specs:
+                        try:
+                            # The configured model need not be the model of this
+                            # printer. If it is busy before it ever answered, its
+                            # model is unknown.
+                            driver, model = drivers.resolve(spec, 'Unknown')
+                            printer_state = driver.status(spec, model)
+                            printer_state.setdefault('path', spec)
+                            found_list.append(printer_state)
+                            logger.debug('Found compatible printer at %s -> %s', spec, printer_state.get('model'))
+                        except Exception as e:
+                            # A device file left without a printer, e.g. in a
+                            # container that copied /dev when it started
+                            if getattr(e, 'errno', None) in devices.NOT_THERE:
+                                logger.debug('No printer at %s: %s', spec, e)
                                 continue
-                            ip, _, _, mac, _, _ = parts
-                            known = any(urlsplit(spec).hostname == ip for spec, _, _, _ in candidates)
-                            driver = next((driver for driver in drivers.DRIVERS
-                                           if any(mac.startswith(prefix) for prefix in driver.mac_address_prefixes)), None)
-                            if not known and driver:
-                                candidates.append((driver.network_device(ip), default_model, True, driver))
-                except Exception:
-                    logger.debug('Failed to read ARP table for network printer detection', exc_info=True)
-                for spec, model, unconfirmed, driver in candidates:
-                    try:
-                        printer = driver.status(spec, model, unconfirmed)
-                    except driver.errors as e:
-                        logger.info('Status query of %s failed: %s', spec, e)
-                        printer = devices.failed_printer_state(spec, e, model)
-                    if printer is not None:
-                        found_list.append(printer)
-                        logger.debug('Found network printer at %s -> %s', spec, printer.get('model'))
+                            # Keep the printer in the list with the error, otherwise
+                            # the label designer switches to another printer (often
+                            # the simulator) without telling why
+                            devices.log_unanswered(spec, e)
+                            logger.debug('Status query of %s failed', spec, exc_info=True)
+                            found_list.append(devices.failed_printer_state(spec, e))
 
-                _cached_printers = found_list
-                _cached_hints = hints
-                _cached_unknown = other
-                # A printer busy with a job is scanned again with the next
-                # query instead of being shown as printing for 10 s
-                busy = any(p.get('status_type') == devices.BUSY_STATUS_TYPE for p in found_list)
-                _last_scan_ts = 0 if busy else now
+                    # Network printers that announce themselves, and ones in the
+                    # ARP table with a known MAC address prefix, e.g. where
+                    # multicast does not reach. The latter are dropped if their
+                    # IPP model is no label printer.
+                    candidates = [(spec, model, False, drivers.resolve(spec, model)[0]) for spec, model in _discovered_label_printers() + on_bluetooth]
+                    try:
+                        with open(ARP_TABLE, 'r') as arp_file:
+                            for line in arp_file.readlines()[1:]:  # skip header line
+                                parts = line.split()
+                                if len(parts) < 4:
+                                    continue
+                                ip, _, _, mac, _, _ = parts
+                                known = any(urlsplit(spec).hostname == ip for spec, _, _, _ in candidates)
+                                driver = next((driver for driver in drivers.DRIVERS
+                                               if any(mac.startswith(prefix) for prefix in driver.mac_address_prefixes)), None)
+                                if not known and driver:
+                                    candidates.append((driver.network_device(ip), default_model, True, driver))
+                    except Exception:
+                        logger.debug('Failed to read ARP table for network printer detection', exc_info=True)
+                    for spec, model, unconfirmed, driver in candidates:
+                        try:
+                            printer = driver.status(spec, model, unconfirmed)
+                        except driver.errors as e:
+                            devices.log_unanswered(spec, e)
+                            printer = devices.failed_printer_state(spec, e, model)
+                        if printer is not None:
+                            # A Brother printer on Bluetooth answers as on USB, without its address
+                            printer.setdefault('path', spec)
+                            found_list.append(printer)
+                            logger.debug('Found network printer at %s -> %s', spec, printer.get('model'))
+
+                    _cached_printers = found_list
+                    _cached_hints = hints
+                    _cached_unknown = other
+                    _scan_began, _searches_listed = began, searches
+                    # A printer busy with a job is scanned again with the next
+                    # query instead of being shown as printing for 10 s
+                    busy = any(p.get('status_type') == devices.BUSY_STATUS_TYPE for p in found_list)
+                    _last_scan_ts = 0 if busy else now
             # Prepare response: include list of printers and a top-level status for the first one (compatibility)
             # Ensure simulator printer is always present
             sim = SIMULATOR_PRINTER.copy()
@@ -709,7 +816,12 @@ def get_ptr_status(config: Config, added=()):
             status['selected'] = device_specifier
             return status
         # The label designer offers only the printers of the list
-        printer = device_state(device_specifier, drivers.resolve(device_specifier, default_model)[1])
+        try:
+            model = drivers.resolve(device_specifier, default_model, isinstance(default_model, Default))[1]
+        except (devices.OtherPrinterOnly, ipp.NotOnIpp) as e:
+            printer = devices.failed_printer_state(device_specifier, e, default_model)
+        else:
+            printer = device_state(device_specifier, model)
         status.update(printer)
         status['printers'] = [printer, *_added_states(added), SIMULATOR_PRINTER.copy()]
         status['selected'] = device_specifier

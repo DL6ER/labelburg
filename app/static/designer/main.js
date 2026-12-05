@@ -4,46 +4,58 @@
 
 import {
     $, $$, esc, icon, S, C, API, toast, own, load, storeQuiet, refreshPrinters, tapeState, printerState, printerLabel, printerName, isDemo, sizeShort,
-    sizeName, tapeKnown, tapeLeft, loadDemos, loadSaved, demoItem, savedItem, itemDesign, thumbUrl, drawThumb, detectTape, fitsTape, placed,
+    sizeName, rollOf, asksLength, unsizedRoll, ASK_LENGTH, tapeKnown, tapeLeft, loadDemos, loadSaved, demoItem, savedItem, itemDesign, thumbUrl, drawThumb, detectTape, fitsTape, placed,
     allTags, tagsOf, hasTag, openLayer, closeLayer, layerOpen, entryName, savedAs, thePrinter, L, isEmptyDesign, originOf, carryOverLabelSettings,
-    loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending
+    loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending, maxCopies, onTape, tapeColors, withColors, STATUS_WAITS
 } from './core.js';
 import { calibrationHTML, bindCalibration } from './calibration.js';
 import { renderEditor, openEditor, stepHistory, printNow, saveNow, printerChanged, drawPrinter, hooks, editorUI, newEdit, setEdit, loadEdit, copiesChanged } from './editor.js';
 import { closePop } from './field.js';
 import { mountGallery, openTemplates, openFill, savedSub } from './gallery.js';
 import { renderSettings, redrawSettings, redrawLabelSettings } from './settings.js';
+import { sheetHooks } from './sheet.js';
 import { mountPhone, phone } from './phone.js';
+import { renderScan } from './scan.js';
 import { mountQueue, followQueue } from './queue.js';
 
 // Views other parts of the page register, e.g. the settings
 export const views = {};
 views.settings = el => renderSettings(el, { chip: renderChip, refresh, theme: setTheme });
+sheetHooks.refresh = () => refresh();
+views.scan = (el, name) => renderScan(el, name);
 
 // --- Routing ---------------------------------------------------------------------
 
 const viewOf = () => (location.hash.replace(/^#/, '').split(/[/?]/)[0]) || 'edit';
+// The scan station listens to the keys only while it is shown
+let station = null;
 function route() {
     closeLayer(true);
     closePop();
+    if (station) { station.stop(); station = null; }
     const view = viewOf();
     $$('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === (view === 'settings' ? 'settings' : 'edit')));
     // On the phone the gear is the way to the settings and back
     $('#gear').classList.toggle('on', view === 'settings');
     $('#gear').href = view === 'settings' ? '#edit' : '#settings';
     $('#gear').title = view === 'settings' ? 'Back to the editor' : 'Settings';
-    document.body.dataset.view = view === 'settings' ? 'settings' : 'edit';
+    document.body.dataset.view = view === 'settings' || view === 'scan' ? view : 'edit';
     if (view === 'settings') {
         $('#view').innerHTML = '';
         views.settings($('#view'));
         return;
     }
-    renderEditor();
-    // #templates/<group> and #fill/<name>?Blank=value
+    // #templates/<group>, #fill/<name>?Blank=value and #scan/<name>
     const [path, query] = location.hash.replace(/^#/, '').split('?');
     const arg = path.split('/').slice(1).join('/');
     let decoded = arg;
     try { decoded = decodeURIComponent(arg); } catch (e) { }
+    if (view === 'scan') {
+        $('#view').innerHTML = '';
+        station = views.scan($('#view'), decoded || null);
+        return;
+    }
+    renderEditor();
     if (view === 'templates') openTemplates(decoded || undefined);
     else if (view === 'fill' && decoded) openFill(decoded, new URLSearchParams(query || ''));
 }
@@ -53,14 +65,34 @@ function route() {
 function renderChip() {
     const st = printerState(S.printer);
     const chip = $('#printerChip');
-    chip.innerHTML = `<span class="d ${esc(st.cls)}"></span><b>${esc(S.printer ? printerLabel(S.printer) : 'No printer')}</b>${S.printer ? `<small>${esc(sizeShort(S.tape))}</small>` : ''}`;
-    chip.title = `${S.printer ? printerLabel(S.printer) + ': ' : ''}${st.text}, ${sizeName(S.tape)}${tapeKnown() ? '' : ', the printer does not say'}`;
+    const short = asksLength() ? unsizedRoll(S.printer) : withColors(sizeShort(S.tape));
+    chip.innerHTML = `<span class="d ${esc(st.cls)}"></span><b>${esc(S.printer ? printerLabel(S.printer) : 'No printer')}</b>${S.printer ? `<small>${esc(short)}</small>` : ''}`;
+    const tape = asksLength() ? `${unsizedRoll(S.printer)}, ${ASK_LENGTH}`
+        : [withColors(sizeName(S.tape)), rollOf(S.printer)].filter(Boolean).join(', ') + (tapeKnown() ? '' : ', the printer does not say');
+    chip.title = `${S.printer ? printerLabel(S.printer) + ': ' : ''}${st.text}, ${tape}`;
 }
 
 // The printer chosen in this browser that is not there: said once, until it
 // is back
-let goneSaid = null, searchAgain = null;
-async function refresh(look = false) {
+let goneSaid = null, searchAgain = null, refreshing = Promise.resolve(), waiting = null;
+// One at a time, at most one waiting, which looks as far as any asked for.
+// look: true looks for printers, 'load' as the page loads, 'auto' as the list opens.
+const lookRank = look => look === true ? 3 : look === 'load' ? 2 : look ? 1 : 0;
+function refresh(look = false) {
+    if (waiting) {
+        if (lookRank(look) > lookRank(waiting.look)) waiting.look = look;
+        return waiting.run;
+    }
+    const next = waiting = { look };
+    // Callers go on with what is shown; an error is told as one not caught
+    next.run = refreshing.then(() => {
+        waiting = null;
+        return refreshNow(next.look);
+    }).catch(e => window.reportError ? reportError(e) : console.error(e));
+    refreshing = next.run;
+    return next.run;
+}
+async function refreshNow(look) {
     const before = tapeState();
     await refreshPrinters(look);
     // While the server looks for printers on Bluetooth, asked again soon: one
@@ -91,33 +123,50 @@ function shown(before) {
 function poll() {
     if (!document.hidden) refresh();
 }
-// The printer chosen every 2 s where that costs nothing, e.g. one on USB:
-// another roll or a lost connection shows at once
+// The printer chosen every 2 s where that costs nothing, e.g. one on USB, and
+// once the tab is in focus again: another roll or a lost connection shows at once
 async function follow() {
     const before = tapeState();
     if (await followPrinter()) shown(before);
 }
 
+// The focus in box, to keep it once box is drawn again: on a printer by its
+// path and its place among those of the same path, e.g. two demo printers,
+// on another button by its id or its data attributes
+function focusIn(box) {
+    const had = box.contains(document.activeElement) ? document.activeElement : null;
+    const key = !had ? '' : had.dataset.path !== undefined ? `[data-path="${CSS.escape(had.dataset.path)}"]`
+        : had.id ? '#' + CSS.escape(had.id) : had.getAttributeNames().filter(n => n.startsWith('data-')).map(n => `[${n}]`).join('');
+    const n = key ? $$(key, box).indexOf(had) : -1;
+    return () => {
+        const again = n >= 0 && $$(key, box)[n];
+        if (again) again.focus();
+    };
+}
+
 function drawPrinters() {
     const box = $('.pp');
     if (!box) return;
+    // Drawn again, e.g. as a look for printers answers, the focus stays
+    const refocus = focusIn(box);
     const list = S.printers.map((p, k) => {
         const st = printerState(p);
         const on = S.printer === p;
         // A printer that cannot be reached says only that, its tape is unknown
         const gone = p.status_type === 'Error';
         const t = p.tape || {};
+        const asks = !gone && asksLength(p);
         const tape = gone || !t.id ? '' : isDemo(p) ? sizeName(t.id) : t.known ? `${sizeName(t.id)} ${t.manual ? 'set by hand' : 'in the printer'}`
-            : (t.candidates || []).length ? `measures labels ${t.unknown}` : t.unknown ? `reports ${t.unknown} tape` : 'does not say which tape it has';
-        return `<button class="prow${on ? ' on' : ''}" type="button" data-p="${esc(k)}"${gone ? ` title="${esc(st.text)}"` : ''}><span class="d ${esc(st.cls)}"></span>
-            <span class="grow"><b>${esc(printerLabel(p))}</b><small>${esc([p.name ? printerName(p) : '', gone ? 'Cannot be reached' : st.text, tape, tapeLeft(p), p.battery != null ? `Battery ${p.battery}%` : ''].filter(Boolean).join(', '))}</small>
+            : asks ? `${unsizedRoll(p)}, ${ASK_LENGTH}` : (t.candidates || []).length ? `measures labels ${t.unknown}` : t.unknown ? `reports ${t.unknown} tape` : 'does not say which tape it has';
+        return `<button class="prow${on ? ' on' : ''}" type="button" data-p="${esc(k)}" data-path="${esc(p.path || '')}"${gone ? ` title="${esc(st.text)}"` : ''}><span class="d ${esc(st.cls)}"></span>
+            <span class="grow"><b>${esc(printerLabel(p))}</b><small>${esc([p.name ? printerName(p) : '', gone ? 'Cannot be reached' : st.text, tape, gone || asks ? '' : rollOf(p), tape && tapeColors(p), tapeLeft(p), p.battery != null ? `Battery ${p.battery}%` : ''].filter(Boolean).join(', '))}</small>
                 ${p.weak_connection ? '<small class="warn">The Wi-Fi connection seems weak, try moving the printer closer to the Wi-Fi router.</small>' : ''}
                 ${p.battery_low ? '<small class="warn">The battery is low, charge the printer.</small>' : ''}</span>
             ${on ? icon('check') : ''}</button>`;
     }).join('') || '<p class="muted">No printer answered.</p>';
     box.innerHTML = `<h4>Printers</h4><div class="plist">${list}</div>${S.printerHints.map(h => `<p class="muted small">${esc(h)}</p>`).join('')}
         ${calibrationHTML(S.printer)}
-        <div class="pp-acts"><button class="btn ghost" type="button" id="look">${icon('search')}Look for printers</button>
+        <div class="pp-acts"><button class="btn ghost" type="button" id="look"${looking ? ' disabled' : ''}>${icon('search')}${looking ? 'Looking...' : 'Look for printers'}</button>
         <a class="btn ghost" href="#settings/printers" id="toSettings">Printer settings ${icon('arrow')}</a></div>`;
     $$('[data-p]', box).forEach(b => b.onclick = () => {
         const before = tapeState();
@@ -129,9 +178,26 @@ function drawPrinters() {
         followQueue();
         if (tapeState() !== before) printerChanged();
     });
-    $('#look').onclick = async () => { $('#look').disabled = true; await refresh(true); };
+    $('#look').onclick = look;
     $('#toSettings').onclick = () => closeLayer(true);
     if (S.printer) bindCalibration(box, S.printer, () => shown(tapeState()));
+    refocus();
+}
+// Looks for printers asked for here, the button says so until they are done
+let looking = 0;
+async function look() {
+    const focused = document.activeElement && document.activeElement.id === 'look';
+    looking++;
+    drawPrinters();
+    try {
+        await refresh(true);
+    } finally {
+        looking--;
+        drawPrinters();
+        // Back on the button, where the focus fell off it as it was disabled
+        const lost = !document.activeElement || document.activeElement === document.body;
+        if (focused && lost && $('#look')) $('#look').focus();
+    }
 }
 function openPrinters() {
     if (phone()) openLayer('<div class="pp pop-card" role="dialog" aria-label="Printers"></div>', 'sheet');
@@ -140,6 +206,9 @@ function openPrinters() {
         openLayer(`<div class="pp pop-card" role="dialog" aria-label="Printers" style="top:${esc(r.bottom + 8)}px;right:${esc(Math.max(8, innerWidth - r.right))}px"></div>`, 'clear');
     }
     drawPrinters();
+    // Opened, it asks printers that did not answer again, e.g. one switched on
+    // meanwhile, unless anyone looked within a minute
+    refresh('auto');
 }
 
 // --- Search -----------------------------------------------------------------------------
@@ -161,6 +230,7 @@ const COMMANDS = [
     { name: 'Go to the editor', icon: 'type', run: () => { location.hash = 'edit'; } },
     { name: 'Printer and settings', icon: 'printer', run: () => { location.hash = 'settings/printers'; } },
     { name: 'Printed labels', icon: 'clock', run: () => { location.hash = 'settings/printed'; } },
+    { name: 'Scan to print', icon: 'barcode', run: () => { location.hash = 'scan'; } },
     { name: 'Dark mode', icon: 'moon', run: () => themeTo('dark') },
     { name: 'Light mode', icon: 'sun', run: () => themeTo('light') },
     { name: 'Follow the system for dark mode', icon: 'contrast', run: () => themeTo(null) },
@@ -351,7 +421,7 @@ function bindTop() {
     hooks.save = then => saveNow(saveDialog, then);
     $$('.printbtn [data-step]').forEach(b => b.onclick = () => {
         const inp = $('#copies');
-        inp.value = Math.min(100, Math.max(1, (parseInt(inp.value, 10) || 1) + +b.dataset.step));
+        inp.value = Math.min(S.edit ? maxCopies(onTape(S.edit.design).label_size) : 100, Math.max(1, (parseInt(inp.value, 10) || 1) + +b.dataset.step));
         if (S.edit) { S.edit.copies = +inp.value; delete S.edit.filledFrom; }
         copiesChanged();
     });
@@ -420,12 +490,14 @@ async function receiveShared() {
 }
 
 (async function start() {
+    // See designerNotLoaded() in designer.html
+    window.designerStarted = true;
     forgetGoneKeys();
     bindTop();
     mountPhone();
     mountQueue();
     renderChip();
-    await Promise.all([refresh(true), loadDemos(), loadSaved(), carryOverLabelSettings()]);
+    await Promise.all([refresh('load'), loadDemos(), loadSaved(), carryOverLabelSettings()]);
     await receiveShared();
     S.history.forEach(h => { if (h.state === 'printing' && !h.job) { h.state = 'failed'; h.message = 'The page was closed while printing'; } });
     resolvePending();
@@ -433,12 +505,14 @@ async function receiveShared() {
     if (S.edit && S.edit.copies) $('#copies').value = S.edit.copies;
     setInterval(poll, 20000);
     setInterval(follow, 2000);
+    addEventListener('focus', follow);
     // Settings changed in another browser show when coming back
     addEventListener('visibilitychange', async () => {
         if (document.hidden) return;
+        follow();
         refresh();
         loadSaved();
         if (await loadLabelSettings()) { redrawLabelSettings(); printerChanged(); }
     });
-    window.labelEditor = { S, editorUI, hooks, views, API, poll, follow };
+    window.labelEditor = { S, editorUI, hooks, views, API, poll, follow, waits: STATUS_WAITS };
 })();

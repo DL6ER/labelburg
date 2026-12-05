@@ -7,14 +7,20 @@ import errno
 import logging
 import re
 
-from .. import devices, usbip
+from .. import devices, progress, usbip
 from ..base import Driver
 from ..labels import Color, FormFactor
 from . import labels as tables, names, network, raster, usb
-from .models import (HALF_CUTTERS, MIN_PRINT_LENGTH, MIN_PTOUCH_PRINT_LENGTH, MODELS, PTOUCH_BESIDES, QL_BESIDES, QUALITY_SLOWER,
-                     RED_SPEED, length_problem, longest_label, resolution_problem)
+from .models import (AUTO_CUTTERS, HALF_CUTTERS, MIN_PRINT_LENGTH, MIN_PTOUCH_PRINT_LENGTH, MODELS, PTOUCH_BESIDES, QL_BESIDES,
+                     QUALITY_SLOWER, RED_SPEED, TUBE_TOO_LONG, UNNAMED_ON_BLUETOOTH, length_problem, longest_label,
+                     resolution_problem, tube_lines)
 
 logger = logging.getLogger(__name__)
+
+
+# Brother's USB vendor ID, the models known by their product ID on USB
+USB_VENDOR = 0x04F9
+USB_PRODUCTS = {spec.usb_product: model for model, spec in MODELS.items() if spec.usb_product}
 
 
 def _without_bluetooth(device: str, model: str):
@@ -24,12 +30,22 @@ def _without_bluetooth(device: str, model: str):
         raise FileNotFoundError(errno.ENOENT, 'No such file or directory', device)
 
 
+def _named(state: dict, model: str) -> dict:
+    """The status with the model asked for where it names none and Brother
+    documents no model code of that model, e.g., the PT-P710BT."""
+    if state.get('model') == 'Unknown' and model in MODELS and MODELS[model].model_code > 0xFF:
+        state['model'] = model
+    return state
+
+
 class BrotherRaster(Driver):
     vendor = 'Brother'
     models = tuple(MODELS)
     labels = tables.LABELS
     label_names = names.LABEL_NAMES
     hidden_labels = tables.HIDDEN_LABELS
+    # Each page asks the status first, see raster.convert()
+    answers_first = True
     device_patterns = (
         re.compile(r'(file://)?/dev/usb/lp\d+'),
         re.compile(r'usb://0x[0-9a-fA-F]{4}:0x[0-9a-fA-F]{4}(/[A-Za-z0-9_-]+)?'),
@@ -38,13 +54,23 @@ class BrotherRaster(Driver):
         re.compile(r'tcp://\[[0-9A-Fa-f:.]+\](:9100)?'),
     )
     mac_address_prefixes = network.MAC_ADDRESS_PREFIXES
-    refusals = tuple(length_problem(model) for model in MODELS)
+    # On classic Bluetooth by the model and digits, e.g. PT-P710BT1234, as Brother's guides name them
+    bluetooth_names = {re.escape(model) + r'\d*': model for model, spec in MODELS.items()
+                       if spec.bluetooth and model not in UNNAMED_ON_BLUETOOTH}
+    bluetooth_kind = 'classic'
+    refusals = (*(length_problem(model) for model in MODELS), TUBE_TOO_LONG)
 
     def model_of(self, device, device_id=None):
-        # Over USB/IP the device ID read at the import names the model
-        if not usbip.is_address(device):
-            return None
-        return self.model_in(devices.usb_device_id(device) if device_id is None else device_id)
+        # On USB the product ID of a model known by it
+        ids = devices.usb_ids(device) if isinstance(device, str) else None
+        if ids and ids[0] == USB_VENDOR and ids[1] in USB_PRODUCTS:
+            return USB_PRODUCTS[ids[1]]
+        # Over USB/IP the device ID read at the import names the model, on USB
+        # that of a model whose status names it by no documented model code
+        told = self.model_in(devices.usb_device_id(device) if device_id is None else device_id)
+        if usbip.is_address(device) or (told and MODELS[told].model_code > 0xFF):
+            return told
+        return None
 
     def model_in(self, device_id):
         model = devices.device_id_fields(device_id).get('MDL')
@@ -77,33 +103,56 @@ class BrotherRaster(Driver):
         # The printer feeds the margin before and after the print
         return label.feed_margin / self.label_dpi(label)[0] * 25.4, shortest, longest
 
-    def length_problem(self, model, dots, high_res):
+    def length_problem(self, model, dots, high_res, device=''):
         # As raster.py counts the lines, at 600 dpi a label has twice as many
-        if dots // (2 if high_res else 1) > MODELS[model].max_length_dots:
+        lines = dots // (2 if high_res else 1)
+        if lines > MODELS[model].max_length_dots:
             return length_problem(model)
+        if lines > tube_lines(model) and raster.on_tube(device):
+            return TUBE_TOO_LONG
         return ''
 
     def capabilities(self, model):
         ptouch = model.startswith('PT-')
         # The QL-500 takes no cut commands, its labels are cut with a lever
         cutting = MODELS[model].cutting
-        return dict(super().capabilities(model), qualities=['fast', 'quality', 'high'],
-                    high_res=not resolution_problem(model, True), cutter=cutting, manual_cutter=not cutting,
-                    half_cut=model in HALF_CUTTERS, chain=ptouch, feed_waste=ptouch,
+        each = model in AUTO_CUTTERS
+        # The PT-D460BT family is told no print quality
+        qualities = ['quality'] if MODELS[model].d460bt_family else ['fast', 'quality', 'high']
+        return dict(super().capabilities(model), qualities=qualities,
+                    high_res=not resolution_problem(model, True), cutter=cutting or each, manual_cutter=not (cutting or each),
+                    cuts_each=each, half_cut=model in HALF_CUTTERS, chain=ptouch and cutting, feed_waste=ptouch,
                     # The top of a label leaves a QL or P-touch printer first
                     leaves_turned=True)
 
     def resolution_problem(self, model, high_res):
         return resolution_problem(model, high_res)
 
-    def status(self, device, model, unconfirmed=False):
+    def keeps_connection(self, device, model):
+        # On Bluetooth over transports.kept_rfcomm(), see RfcommPrinter
+        return device.startswith('bt://') and getattr(MODELS.get(model), 'bluetooth', False)
+
+    def feed_kind(self, model, label_size):
+        # The QL-500 takes no cut commands
+        if not MODELS[model].cutting:
+            return ''
+        label = tables.BY_ID.get(label_size)
+        return 'cut_label' if label and label.form_factor in (FormFactor.DIE_CUT, FormFactor.ROUND_DIE_CUT) else 'cut'
+
+    def feed_job(self, queue):
+        return raster.feed(queue) if self.feed_kind(queue.model, queue.label_size) else None
+
+    def followed_status(self, device, model):
+        return self.status(device, model, fresh=True)
+
+    def status(self, device, model, unconfirmed=False, fresh=False):
         if device.startswith('tcp://'):
             return network.query_network_status(device, model, label_printers_only=unconfirmed)
         if device.startswith('bt://'):
             _without_bluetooth(device, model)
             # One switched off is not paged at every status query, it takes the radio
-            return self.noted_status(device, lambda: usb.query_status(device, model))
-        return usb.query_status(device, model)
+            return _named(self.noted_status(device, lambda: self.bluetooth_status(device, lambda: usb.query_status(device, model), fresh), fresh), model)
+        return _named(usb.query_status(device, model), model)
 
     def announced(self, service):
         return network.announced(service)
@@ -129,6 +178,8 @@ class BrotherRaster(Driver):
         device = queue.device_specifier
         try:
             _without_bluetooth(device, queue.model)
+            # On Bluetooth asked at the next status query
+            self.ask_again(device)
             network_printer = device.startswith('tcp://')
             if network_printer:
                 # Not sent to a printer that cannot take it, e.g. with an
@@ -147,7 +198,12 @@ class BrotherRaster(Driver):
                     logger.warning('Printing failed: %s', message)
                     return message
                 return ""
-            info = usb.send_job(job.data, device, job.page_lengths)
+            # No source says that the PT-D460BT family reports a label printed: sent is printed
+            confirmed = not getattr(MODELS.get(queue.model), 'd460bt_family', False)
+            info = usb.send_job(job.data, device, job.page_lengths, confirmed)
+            if not confirmed and info.get('did_print'):
+                # Held while it prints, the ESC @ of a job or status query would cancel the label
+                progress.held(device)
             # Asked again at the next status query, see noted_status()
             devices.note_answer(device)
             logger.info('Sent %d bytes to printer %s', len(job.data), device)

@@ -2,9 +2,11 @@
 
 from dataclasses import dataclass, field
 
+from PIL import Image, ImageColor
+
 from . import drivers, sheets
 from .drivers.labels import FormFactor
-from .label_names import LABELS, SIZES, label_printers, label_size_problem
+from .label_names import LABELS, MARGIN_SIDES, SIZES, configured_margins, label_name, label_printers, label_size_problem
 
 TAKEN_BY = {label.identifier: label_printers(label) for label in LABELS}
 # The models some label size names
@@ -26,6 +28,9 @@ class Tape:
     # The model of the printer, for its size of the same paper, see
     # same_paper(). Left out of equality: the tape, not the printer, is compared.
     model: str | None = field(default=None, compare=False)
+    # Of a printer told how it finds the labels, the roll as set for it, see
+    # diecut.ROLLS, empty while nothing is
+    roll: str = field(default='', compare=False)
 
     @property
     def known(self) -> bool:
@@ -34,14 +39,30 @@ class Tape:
 
 def _takes(size_id: str, model) -> bool:
     """Whether a printer takes a label size, any size that has printers if
-    no label lists its model."""
+    no label lists its model, but sheets of labels for office printers."""
     known = bool(model) and model in _LISTED
-    return model in TAKEN_BY[size_id] if known else bool(TAKEN_BY[size_id])
+    return model in TAKEN_BY[size_id] if known else bool(TAKEN_BY[size_id]) and not sheets.is_paper(SIZES[size_id])
+
+
+def _shown_as_another(size_id: str) -> bool:
+    """Whether only models shown as another one take a label size, e.g.
+    escpos80-180, the same paper as escpos80."""
+    return all(drivers.for_model(m).shown_as.get(m, m) != m for m in TAKEN_BY[size_id])
 
 
 def takes(model) -> list[str]:
-    """The label sizes a printer takes, for the label designer."""
-    return [s for s in SIZES if _takes(s, model)]
+    """The label sizes a printer takes, for the label designer. A printer of
+    no known model takes each paper once, by the first size of its name, not
+    again as the size of a model shown as another one."""
+    known = bool(model) and model in _LISTED
+    taken = [s for s in SIZES if _takes(s, model) and (known or not _shown_as_another(s))]
+    if known:
+        return taken
+    # e.g. the Niimbot labels of each printhead, the same paper
+    first = {}
+    for size in taken:
+        first.setdefault((drivers.for_label(size), label_name(SIZES[size])), size)
+    return list(first.values())
 
 
 def same_paper(size_id: str | None, model) -> str | None:
@@ -194,28 +215,57 @@ def fits(size_id: str, tape: Tape) -> bool:
     """Whether a label of this size is on the tape as it is: of the same
     size, a black one also on a black and red roll, one for black and red
     where the printer cannot tell whether its roll has red, also one for the
-    same paper of another model."""
+    same paper of another model. On a sheet of labels, or for one, a label
+    of the size of one of its labels."""
     if size_id == tape.id:
         return True
     a, b = SIZES.get(size_id), SIZES.get(tape.id)
+    if a and b and (sheets.is_paper(a) or sheets.is_paper(b)):
+        return a.form_factor == b.form_factor and sheets.same_size(a, b)
     return bool(a and b and a.form_factor == b.form_factor
                 and tuple(a.tape_size) == tuple(b.tape_size) and (a.color != 1 or tape.red_unknown))
 
 
+def _onto_sheet(size_id: str, tape: Tape) -> bool:
+    """Whether a label goes on the sheet assumed for an office printer that
+    is not told its sheets: one made for anything but a sheet, of no size of
+    its sheets."""
+    return (not tape.known and sheets.is_paper(SIZES.get(tape.id)) and not sheets.is_paper(SIZES[size_id])
+            and same_paper(size_id, tape.model) == size_id)
+
+
 def moves(size_id: str, tape: Tape) -> bool:
     """Whether a label of this size is put on the tape, where it is not known,
-    on the printer's size of the same paper, see same_paper(). One of the
-    size of the tape only takes its name, one for black and red keeps it
-    where the printer cannot tell whether its roll has red."""
+    on the printer's size of the same paper, see same_paper(), on an office
+    printer else on its sheet, see _onto_sheet(). One of the size of the
+    tape only takes its name, one for black and red keeps it where the
+    printer cannot tell whether its roll has red."""
     if size_id not in SIZES:
         return False
     if not tape.known:
-        return same_paper(size_id, tape.model) != size_id
+        return same_paper(size_id, tape.model) != size_id or _onto_sheet(size_id, tape)
     return size_id != tape.id and not (tape.red_unknown and fits(size_id, tape))
 
 
 def placed(size_id: str, tape: Tape) -> bool:
     return tape.known and not fits(size_id, tape)
+
+
+def _with_preset(was: dict, placed: dict) -> dict:
+    """The label placed on another label size, the margins of a preset
+    those of the preset on it, other margins as they are."""
+    keys = [f'margin_{side}' for side in MARGIN_SIDES]
+    try:
+        margins = tuple(int(was[key]) for key in keys)
+    except (KeyError, TypeError, ValueError):
+        return placed
+    before, after = SIZES.get(was['label_size']), SIZES.get(placed['label_size'])
+    if before is None or after is None or before is after:
+        return placed
+    preset = next((name for name, values in configured_margins(before).items() if values == margins), None)
+    if preset:
+        placed.update(zip(keys, map(str, configured_margins(after)[preset])))
+    return placed
 
 
 def on_tape(design: dict, tape: Tape) -> dict:
@@ -224,13 +274,15 @@ def on_tape(design: dict, tape: Tape) -> dict:
     if not moves(design['label_size'], tape):
         return design
     copy = dict(design)
+    if _onto_sheet(design['label_size'], tape):
+        return set_size(copy, tape.id)
     if not tape.known:
         copy['label_size'] = same_paper(design['label_size'], tape.model)
     elif fits(design['label_size'], tape):
         copy['label_size'] = tape.id
     else:
-        return set_size(copy, tape.id)
-    return copy
+        copy = set_size(copy, tape.id)
+    return _with_preset(design, copy)
 
 
 def describe(tape: Tape) -> dict:
@@ -247,6 +299,29 @@ def describe(tape: Tape) -> dict:
             place[f'{size_id}|{orientation}'] = entry
     return {
         'id': tape.id, 'known': tape.known, 'assumed': tape.assumed, 'manual': tape.manual,
-        'unknown': tape.unknown, 'red_unknown': tape.red_unknown, 'candidates': list(tape.candidates),
+        'unknown': tape.unknown, 'red_unknown': tape.red_unknown, 'candidates': list(tape.candidates), 'roll': tape.roll,
         'fits': [s for s in SIZES if fits(s, tape)], 'moves': moving, 'place': place,
     }
+
+
+RED = (255, 0, 0)
+
+
+def in_colors(im: Image.Image, tape_color: str, ink_color: str) -> Image.Image:
+    """A preview im shown on tape of tape_color printed in ink_color, both
+    #rrggbb, the tape also #rrggbbaa: white is the tape, black the ink, red
+    stays red, the shades between them in between. Clear tape is see-through."""
+    *tape, opaque = ImageColor.getcolor(tape_color, 'RGBA')
+    ink = ImageColor.getrgb(ink_color)[:3]
+    im = im.convert('RGB')
+    # Of a pixel (r, g, b) of white, black and red, g is the white, r - g the
+    # red and 255 - r the black: each channel shown is linear in r and g,
+    # premultiplied by the alpha of the tape
+    matrix = []
+    for c in range(3):
+        matrix += [(RED[c] - ink[c]) / 255, (tape[c] * opaque / 255 - RED[c]) / 255, 0, ink[c]]
+    shown = im.convert('RGB', tuple(matrix))
+    if opaque == 255:
+        return shown
+    alpha = im.getchannel('G').point(lambda g: round(255 - g * (255 - opaque) / 255))
+    return Image.merge('RGBa', (*shown.split(), alpha)).convert('RGBA')

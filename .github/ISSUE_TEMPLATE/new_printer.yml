@@ -17,7 +17,7 @@ body:
     id: printer
     attributes:
       label: Printer
-      description: Maker and model as written on the printer, e.g. "DYMO LabelWriter 450".
+      description: Maker and model as written on the printer, e.g. "DYMO LabelWriter 550".
     validations:
       required: true
   - type: textarea

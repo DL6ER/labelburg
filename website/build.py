@@ -10,7 +10,6 @@ import shutil
 import sys
 from pathlib import Path
 
-import markdown
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / 'website'
@@ -45,22 +44,26 @@ def _rewrite(page: str, out: Path) -> str:
     return re.sub(r'\b(href|src)="([^"]*)"', attr, page)
 
 
-def _with_dark(page: str) -> str:
-    """Screenshots with a copy named <name>-dark.png next to them shown as
-    that copy in dark mode."""
-    def img(m):
-        src = html.unescape(m.group(1)).removeprefix('./')
-        dark = re.sub(r'\.png$', '-dark.png', src)
-        if dark == src or not (ROOT / dark).exists():
-            return m.group(0)
-        tag = m.group(0)
-        return (tag.replace('<img ', '<img class="light-only" ', 1)
-                + tag.replace('<img ', '<img class="dark-only" loading="lazy" ', 1).replace(m.group(1), html.escape(dark)))
-    return re.sub(r'<img [^>]*\bsrc="([^"]+)"[^>]*>', img, page)
+# A paragraph of the README after this line is not shown on the website
+NOT_ON_SITE = '<!-- not on the website -->'
+
+
+def for_site(readme: str) -> str:
+    """The README without the paragraphs marked as not on the website,
+    ValueError for a mark without one after it."""
+    marked = r'^[ \t]*<!--[ \t]*not on the website[ \t]*-->[ \t]*\r?\n'
+    site = re.sub(marked + r'[ \t]*\S.*?(?:\r?\n[ \t]*\r?\n|\Z)', '', readme, flags=re.S | re.M)
+    if re.search(marked.removesuffix(r'\r?\n'), site, flags=re.M):
+        raise ValueError(f'{NOT_ON_SITE} has no paragraph after it')
+    return site
 
 
 def build(out: Path):
-    readme = (ROOT / 'README.md').read_text(encoding='utf-8')
+    import markdown
+    try:
+        readme = for_site((ROOT / 'README.md').read_text(encoding='utf-8'))
+    except ValueError as e:
+        sys.exit(f'README.md: {e}')
     head, _, body = readme.partition('\n## ')
     # The title and the badges are in the template, the rest of the head
     # (what it is and the screenshot) leads the page
@@ -81,8 +84,8 @@ def build(out: Path):
     page = (SITE / 'template.html').read_text(encoding='utf-8')
     page = (page.replace('{{tagline}}', html.escape(tagline))
             .replace('{{about}}', html.escape(f'{tagline}. {html.unescape(about)}', quote=True))
-            .replace('{{intro}}', _rewrite(_with_dark(intro_html), out))
-            .replace('{{body}}', _rewrite(_with_dark(body_html), out)))
+            .replace('{{intro}}', _rewrite(intro_html, out))
+            .replace('{{body}}', _rewrite(body_html, out)))
     (out / 'index.html').write_text(page, encoding='utf-8')
     shutil.copyfile(SITE / 'site.css', out / 'site.css')
     for asset in ASSETS:

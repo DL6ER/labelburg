@@ -2,13 +2,39 @@ import errno
 import ipaddress
 import os
 import socket
+import threading
 
 import pytest
 
-from app.labeldesigner import print_queue, printer, printer_settings
-from app.labeldesigner.drivers import backends, devices, usbip
+from app.labeldesigner import bluetooth, print_queue, print_store, printer
+from app.labeldesigner.drivers import base, devices, transports, usbip
 from app.labeldesigner.drivers.brother import usb
+from app.labeldesigner.drivers import escpos as escpos_driver
 from app.labeldesigner.drivers.escpos import protocol as escpos
+
+from tests.helpers import search_ended
+from tests.isolation import isolate
+
+
+LABELS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'labels')
+
+
+@pytest.fixture(scope='session', autouse=True)
+def no_print_store():
+    """Print jobs and printed labels are kept on disk only where a test opens
+    the store, never in the labels of the working tree."""
+    kept = [os.path.join(LABELS, name) for name in (print_store.QUEUE, print_store.HISTORY)]
+    before = [os.path.exists(path) for path in kept]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(print_store, 'ENABLED', False)
+        yield
+    assert [os.path.exists(path) for path in kept] == before, 'A test kept print jobs in the labels of the working tree'
+
+
+@pytest.fixture(autouse=True)
+def print_store_elsewhere(tmp_path, monkeypatch):
+    # Also where a test switches it on without a folder of its own
+    monkeypatch.setattr(print_store, 'FOLDER', str(tmp_path / 'print-store'))
 
 
 @pytest.fixture(autouse=True)
@@ -45,27 +71,8 @@ def only_this_host(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def printer_output(tmp_path, monkeypatch):
-    # Keep lock files and simulated labels of the tests out of the system temp
-    # directory and the working tree
-    monkeypatch.setattr(devices, 'LOCK_DIR', str(tmp_path))
-    monkeypatch.setattr(printer, 'SIMULATED_LABELS_DIR', str(tmp_path / 'simulated_labels'))
-    # Network printers of the machine running the tests are neither detected
-    # nor discovered.
-    # Tests of USB detection fake the devices they need.
-    monkeypatch.setattr(printer, 'ARP_TABLE', os.devnull)
-    # Nor are the device IDs of its USB printers read
-    monkeypatch.setattr(devices, 'USB_DEVICE_ID', str(tmp_path / 'no-usb-device-id-{name}'))
-    monkeypatch.setattr(devices, 'USB_DESCRIPTOR', str(tmp_path / 'no-usb-descriptor-{name}-{field}'))
-    # Nor its printers and other devices on PyUSB, nor those it shares over USB/IP
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
-    monkeypatch.setattr(devices, 'found_usb_devices', lambda vendors: [])
-    monkeypatch.setattr(backends, 'USBIP_HOST', str(tmp_path / 'no-usbip-host'))
-    monkeypatch.setattr(printer, 'NETWORK_DISCOVERY', False)
-    monkeypatch.setattr(printer, 'BLUETOOTH_DISCOVERY', False)
-    # Nor the printer settings of a server run from here, e.g. with
-    # docker-compose.yml, which keeps them in labels/
-    monkeypatch.setattr(printer_settings, 'FILE', '.printers-of-the-tests.json')
-    # Nor the status requests the printers of other tests left unanswered
+    isolate(monkeypatch.setattr, str(tmp_path))
+    # Status requests the printers of other tests left unanswered are dropped
     monkeypatch.setattr(usb, '_unanswered', {})
     monkeypatch.setattr(usb, '_asked', {})
     monkeypatch.setattr(usb, '_retry_answered', set())
@@ -75,16 +82,42 @@ def printer_output(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def no_known_printers(monkeypatch):
     # What one test found stays out of the next
+    monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(printer, '_cached_printers', [])
+    monkeypatch.setattr(printer, '_found', {})
     monkeypatch.setattr(printer, '_cached_hints', [])
     monkeypatch.setattr(printer, '_cached_unknown', [])
     monkeypatch.setattr(printer, '_bluetooth_unknown', {})
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
+    monkeypatch.setattr(printer, '_scan_began', 0.0)
+    monkeypatch.setattr(printer, '_bluetooth_searches', 0)
+    monkeypatch.setattr(printer, '_searches_listed', 0)
     monkeypatch.setattr(printer, '_last_states', {})
     monkeypatch.setattr(printer, '_status_queries', {})
     monkeypatch.setattr(devices, 'status_cache', {})
+    monkeypatch.setattr(devices, 'saving_energy', frozenset())
+    monkeypatch.setattr(base, '_last_answers', {})
+    monkeypatch.setattr(transports, '_kept', {})
+    monkeypatch.setattr(transports, '_closed', {})
     monkeypatch.setattr(devices, '_unreached', {})
+    monkeypatch.setattr(devices, 'classic_search', threading.Event())
+    monkeypatch.setattr(escpos_driver, '_told', {})
     monkeypatch.setattr(devices, '_unanswered', {})
+    monkeypatch.setattr(devices, '_looked_for', {})
+    monkeypatch.setattr(devices, 'looked', 0.0)
+    monkeypatch.setattr(devices, 'asked_to_look', 0.0)
+    monkeypatch.setattr(devices, 'loaded', 0.0)
+    monkeypatch.setattr(devices, 'retried', 0.0)
+    monkeypatch.setattr(devices, '_forgotten', {})
+    monkeypatch.setattr(bluetooth, 'heard_by', {})
+    monkeypatch.setattr(bluetooth, '_sought', {})
+    monkeypatch.setattr(bluetooth, '_refused', {})
+    monkeypatch.setattr(bluetooth, '_counted', None)
+    yield
+    # A search on Bluetooth the test started ended with it, before monkeypatch forgets it
+    search = printer._bluetooth_thread
+    search_ended()
+    assert search is None or not search.is_alive(), 'A search on Bluetooth outlived the test'
 
 
 @pytest.fixture(autouse=True)

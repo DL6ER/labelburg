@@ -63,6 +63,17 @@ def test_how_the_label_leaves_the_printer(editor):  # noqa: F811
     assert editor.locator('#cutShow .cm.none').count() == 2
 
 
+def test_a_printer_cutting_after_each_label_offers_no_other_cut(editor):  # noqa: F811
+    # The automatic cutter of a PT-D610BT cuts each label, also where it is set to cut after the last
+    status_is(editor, with_tape({'model': 'PT-D610BT', 'media_width': 12, 'media_type': 'Laminated tape', 'settings': {'cut': 'last'}}, 'pt12'))
+    type_label(editor, 'Shelf 3')
+    editor.click('#advBtn')
+    assert editor.inner_text('#adv .cutrow') == 'After each label'
+    assert 'Cut after each label' in editor.inner_text('#cutShow')
+    assert editor.locator('#cutShow .cm.full').count() == 3
+    assert editor.locator('#adv [data-cut], #adv [data-cutchange]').count() == 0
+
+
 def test_the_bottom_leaving_first_and_the_large_preview(editor):  # noqa: F811
     status_is(editor, with_tape({'model': 'QL-800', 'name': 'Office', 'settings': {'leaves_first': 'bottom'}}))
     type_label(editor, 'Shelf 3')
@@ -84,6 +95,18 @@ def test_the_bottom_leaving_first_and_the_large_preview(editor):  # noqa: F811
     wait_for_preview(editor)
     assert editor.get_attribute('#zoom', 'aria-pressed') == 'true'
     editor.click('#zoom')
+
+
+@pytest.mark.parametrize('job, told, bad', [
+    ({'labels': 1, 'label': 1, 'stage': 'The cover is open', 'waiting': True}, 'The cover is open', True),
+    ({'labels': 1, 'label': 1, 'seconds_left': 3}, 'A few seconds left', False),
+])
+def test_a_job_waiting_for_the_printer_shows_red(editor, job, told, bad):  # noqa: F811
+    # E.g. for the cover to be closed, the printer prints the label then
+    status_is(editor, with_tape({'model': 'QL-1100', 'name': 'Office', 'status_type': 'Printing', 'job': job}))
+    editor.wait_for_function('told => document.querySelector("#slot").title === told', arg=told)
+    assert ('bad' in editor.get_attribute('#slot .led', 'class').split()) == bad
+    assert ('bad' in editor.get_attribute('#printerChip .d', 'class').split()) == bad
 
 
 def test_a_tape_the_printer_does_not_tell_is_noted_with_the_fits(editor):  # noqa: F811
@@ -217,6 +240,15 @@ def test_the_field_is_marked_in_its_card_when_typing(editor, scheme):  # noqa: F
     editor.click('#stage', position={'x': 40, 'y': 400})
     off = editor.evaluate(looks)
     assert not off['focused'] and off['border'] != off['select']
+
+
+def test_a_square_label_leaves_the_printer_the_way_its_text_runs(editor):  # noqa: F811
+    status_is(editor, with_tape({'model': 'QL-800', 'name': 'Office', 'settings': {'label_size': '23x23'}}))
+    type_label(editor, 'Shelf 3')
+    assert 'side' not in editor.get_attribute('#center', 'class').split()
+    editor.click('#advBtn')
+    changed_preview(editor, lambda: editor.click('#adv [data-dir="along"]'))
+    editor.wait_for_function("() => document.querySelector('#center').classList.contains('side')")
 
 
 @pytest.mark.parametrize('model, settings, along, width_mm', [

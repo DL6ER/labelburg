@@ -15,7 +15,7 @@ Grocy sends every label to the same address, so one saved label serves products,
 
 A name with dots takes a value inside one of the objects Grocy sends, e.g., `[details.location.name]` for the location of the product. Values that are given in `blanks` go first, and the parameters of the request (`name`, `printer`, `model`, `print_count`, `cut`, `cut_once`, `half_cut`, `chain`, `high_res`, `fast_printing`, `collate`, `leaves_first`, `mirror`, `blanks`) are never taken for blanks.
 
-The label is printed on the tape in the printer, as in the label designer: one saved for another tape is placed on it. Grocy's answer means the label was accepted into the queue of the printer, not that it is printed yet; the outcome can be read at `GET /labeldesigner/api/queue/<id>`, see the [API](../README.md#api). A label the printer does not print holds the labels behind it until someone presses Continue in the label designer or sends `POST /labeldesigner/api/queue/continue` with `printer`.
+The label is printed on the tape in the printer, as in the label designer: one saved for another tape is placed on it. Grocy's answer means the label was accepted into the queue of the printer, not that it is printed yet; the outcome can be read at `GET /labeldesigner/api/queue/<id>`, see the [API](api.md). A label the printer does not print holds the labels behind it until someone presses Continue in the label designer or sends `POST /labeldesigner/api/queue/continue` with `printer`.
 
 ## Grocy's settings
 
@@ -39,7 +39,7 @@ Or as environment variables, e.g., for Grocy in Docker. `LABEL_PRINTER_PARAMS` c
       - GROCY_LABEL_PRINTER_HOOK_JSON=true
 ```
 
-A name for `<host>` outside the home network, e.g., `labels.example.com`, has to be listed in [`HOSTS`](../README.md#host-names) of Labelburg. Further parameters, e.g., `printer` or `print_count`, go into `LABEL_PRINTER_PARAMS` or the address as well. Keep `LABEL_PRINTER_HOOK_JSON` on: without it Grocy sends a form, which has no `stock_entry` and of `details` only plain values such as `details[stock_amount]`, so `[details.location.name]` stays empty and `[stock_entry.best_before_date]` prints today. Keep `LABEL_PRINTER_RUN_SERVER` on as well: requests that Grocy's pages send from the browser are refused, because another website must not print through a visitor's browser.
+A name for `<host>` outside the home network, e.g., `labels.example.com`, has to be listed in [`HOSTS`](setup.md#host-names) of Labelburg. Further parameters, e.g., `printer` or `print_count`, go into `LABEL_PRINTER_PARAMS` or the address as well. Keep `LABEL_PRINTER_HOOK_JSON` on: without it Grocy sends a form, which has no `stock_entry` and of `details` only plain values such as `details[stock_amount]`, so `[details.location.name]` stays empty and `[stock_entry.best_before_date]` prints today. Keep `LABEL_PRINTER_RUN_SERVER` on as well: requests that Grocy's pages send from the browser are refused, because another website must not print through a visitor's browser.
 
 ## Trying it
 

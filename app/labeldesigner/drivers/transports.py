@@ -2,9 +2,12 @@
 (RFCOMM), Bluetooth LE, USB and serial ports, read and written like sockets
 by drivers that exchange packets with the printer, and RfcommPrinter, a
 printer on classic Bluetooth as backends.Printer for the drivers that send
-it a stream of bytes."""
+it a stream of bytes. Connections over Bluetooth are kept between uses, see
+KEEP_UNUSED."""
 
+import contextlib
 import errno
+import logging
 import os
 import select
 import socket
@@ -12,12 +15,29 @@ import struct
 import threading
 import time
 
+from .. import bluetooth
 from . import backends, devices
+
+logger = logging.getLogger(__name__)
 
 # Connecting took about 4 s for a PUQU Q00, also with the printer close by
 CONNECT_WAIT = 10
+# Reads of what a kept connection received unread at most, a bound for a
+# printer that keeps sending
+DISCARD_READS = 100
 # The channel of an RfcommPrinter whose address names none
 RFCOMM_CHANNEL = 1
+# How Linux tells a refused pairing (Authentication Failure, Pairing Not
+# Allowed, PIN or Key Missing), unlike one switched off (EHOSTDOWN)
+NOT_PAIRED = (errno.EACCES, getattr(errno, 'EBADE', errno.EACCES))
+# Seconds a connection set up giving way takes to stop, see connect()
+GIVE_WAY_WITHIN = 0.05
+# Seconds before a connection over classic Bluetooth is set up again where
+# the adapter is setting up a link to the printer already, see rfcomm()
+ALREADY_WAIT = 0.5
+# Seconds a connection on Bluetooth LE waits at most for a search of classic
+# Bluetooth beyond the end the search told, see after_classic_search()
+SEARCH_ENDS = 1
 
 
 def bt_address(device: str, channel: int) -> tuple[str, int]:
@@ -27,18 +47,147 @@ def bt_address(device: str, channel: int) -> tuple[str, int]:
     return mac.upper(), int(named or channel)
 
 
+def connect(s: socket.socket, address: tuple, classic: bool = False):
+    """Connect s over Bluetooth in its turn, see devices.bluetooth_turn. One
+    that gives way, see devices.giving_way(), is not set up while another
+    is, and stops as soon as devices.wanted() says so. On Bluetooth LE
+    closing s ends it, on classic Bluetooth cancel_paging()."""
+    if not devices.gives_way():
+        with devices.bluetooth_turn:
+            s.connect(address)
+        return
+    timeout = s.gettimeout()
+    with devices.bluetooth_turn.if_free():
+        s.setblocking(False)
+        try:
+            error = s.connect_ex(address)
+            deadline = time.monotonic() + (timeout or CONNECT_WAIT)
+            while error in (errno.EINPROGRESS, errno.EAGAIN):
+                if devices.wanted():
+                    raise devices.GaveWay(errno.ECANCELED, 'gave way to another use of Bluetooth')
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('timed out')
+                if select.select([], [s], [], GIVE_WAY_WITHIN)[1]:
+                    error = s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+        except (devices.GaveWay, TimeoutError):
+            if classic:
+                cancel_paging(address[0])
+            raise
+        finally:
+            s.settimeout(timeout)
+    if error:
+        raise OSError(error, os.strerror(error))
+
+
+# The adapters and their connections as the kernel lists them, see
+# cancel_paging()
+HCIGETDEVLIST, HCIGETCONNLIST = 0x800448d2, 0x800448d4
+ADAPTERS_LISTED, CONNECTIONS_LISTED = 16, 32
+ACL_LINK, BT_CONNECT = 0x01, 5
+CREATE_CONNECTION_CANCEL = 0x0408
+# Seconds cancel_paging() waits for the adapter to stop
+PAGING_ENDS = 1.0
+
+
+def _bdaddr(mac: str) -> bytes:
+    return bytes(int(b, 16) for b in mac.split(':'))[::-1]
+
+
+def _paging(hci: socket.socket, mac: str) -> list[int]:
+    """The adapters, by index, that page the device at mac on classic
+    Bluetooth."""
+    import fcntl
+    listed = bytearray(struct.pack('<H', ADAPTERS_LISTED) + bytes(8 * ADAPTERS_LISTED))
+    fcntl.ioctl(hci.fileno(), HCIGETDEVLIST, listed)
+    paging = []
+    for i in range(struct.unpack_from('<H', listed)[0]):
+        index = struct.unpack_from('<H', listed, 2 + 8 * i)[0]
+        connections = bytearray(struct.pack('<HH', index, CONNECTIONS_LISTED) + bytes(16 * CONNECTIONS_LISTED))
+        try:
+            fcntl.ioctl(hci.fileno(), HCIGETCONNLIST, connections)
+        except OSError:
+            # e.g. an adapter that is off
+            continue
+        for j in range(struct.unpack_from('<H', connections, 2)[0]):
+            _, address, kind, _, state = struct.unpack_from('<H6sBBH', connections, 4 + 16 * j)
+            if (address, kind, state) == (_bdaddr(mac), ACL_LINK, BT_CONNECT):
+                paging.append(index)
+    return paging
+
+
+def cancel_paging(mac: str):
+    """Stop paging the device at mac on classic Bluetooth, which closing the
+    socket connecting to it does not: the adapter pages it until it gives
+    up after about 5 s, and pages no other device and searches none
+    meanwhile. Needs the right to control the adapter, as a search does."""
+    try:
+        with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as hci:
+            paging = _paging(hci, mac)
+            for index in paging:
+                with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as adapter:
+                    adapter.bind((index,))
+                    adapter.send(struct.pack('<BHB', 0x01, CREATE_CONNECTION_CANCEL, 6) + _bdaddr(mac))
+            deadline = time.monotonic() + PAGING_ENDS
+            while paging and _paging(hci, mac) and time.monotonic() < deadline:
+                time.sleep(0.01)
+    except OSError as e:
+        logger.debug('Paging %s goes on: %s', mac, e)
+
+
 def rfcomm(device: str, channel: int) -> socket.socket:
     """A connection over classic Bluetooth to bt://<MAC>[/<channel>], on
-    channel where it names none."""
-    s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
-    s.settimeout(CONNECT_WAIT)
-    try:
-        with devices.bluetooth_turn:
-            s.connect(bt_address(device, channel))
-    except OSError:
-        s.close()
-        raise
-    return s
+    channel where it names none. Set up again for up to CONNECT_WAIT seconds
+    where the adapter is setting up a link to the printer already, e.g. one
+    the printer asked for itself as it was switched on: the adapter tells
+    EALREADY."""
+    deadline = time.monotonic() + CONNECT_WAIT
+    while True:
+        s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+        s.settimeout(CONNECT_WAIT)
+        try:
+            connect(s, bt_address(device, channel), classic=True)
+            return s
+        except OSError as e:
+            s.close()
+            if e.errno in NOT_PAIRED:
+                raise backends.NotPaired(e.errno, e.strerror) from e
+            if e.errno != errno.EALREADY or time.monotonic() + ALREADY_WAIT >= deadline:
+                raise
+        _pause(ALREADY_WAIT)
+
+
+def ready_le(device: str):
+    """Ready to connect to a printer on Bluetooth LE, as a status query gets
+    before it locks the printer, which a job waits for meanwhile: its adapter
+    searched for and no search of classic Bluetooth running, see _connected()."""
+    kept = _kept.get(devices.lock_key(device))
+    if kept is not None and not kept.broken:
+        return
+    # A search of classic Bluetooth searches Bluetooth LE too
+    if not devices.classic_search.is_set():
+        bluetooth.adapter_reaching(bt_address(device, 0)[0], devices.looked)
+    after_classic_search()
+
+
+def after_classic_search():
+    """Wait while classic Bluetooth is searched, which a connection on Bluetooth
+    LE set up meanwhile may fail as it ends, at most until that search ends."""
+    waits = time.monotonic()
+    while devices.classic_search.is_set():
+        # One that waits for another search ends at most a search later
+        ends = bluetooth.classic_ends or waits + 2 * bluetooth.search_seconds(bluetooth.CLASSIC_SEARCH, True)
+        if time.monotonic() >= ends + SEARCH_ENDS:
+            return
+        _pause(GIVE_WAY_WITHIN)
+
+
+def _pause(seconds: float):
+    """Wait, giving way as connect() does."""
+    deadline = time.monotonic() + seconds
+    while (left := deadline - time.monotonic()) > 0:
+        if devices.gives_way() and devices.wanted():
+            raise devices.GaveWay(errno.ECANCELED, 'gave way to another use of Bluetooth')
+        time.sleep(min(left, GIVE_WAY_WITHIN))
 
 
 class RfcommPrinter(backends.Printer):
@@ -50,7 +199,8 @@ class RfcommPrinter(backends.Printer):
     write_timeout = 15.
 
     def __init__(self, device_specifier: str, channel: int = RFCOMM_CHANNEL):
-        self.s = rfcomm(device_specifier, channel)
+        self.device = device_specifier
+        self.s = kept_rfcomm(device_specifier, channel)
 
     def _write(self, data: bytes):
         self.s.settimeout(self.write_timeout)
@@ -59,11 +209,75 @@ class RfcommPrinter(backends.Printer):
     def _read(self, length: int) -> bytes:
         self.s.settimeout(self.read_timeout)
         try:
-            return self.s.recv(length)
+            data = self.s.recv(length)
         except TimeoutError:
             return b''
+        if not data:
+            # Closed by the printer: nothing will come, unlike a read that timed out
+            raise ConnectionResetError(errno.ECONNRESET, 'The printer closed the connection')
+        return data
 
     def _dispose(self):
+        release(self.device, self.s)
+
+
+class RfcommLink:
+    """A kept connection over classic Bluetooth to bt://<MAC>[/<channel>],
+    on channel where it names none, read and written like a socket. Broken
+    once the printer closed it or it dropped, e.g. as the printer switched
+    itself off."""
+
+    def __init__(self, device: str, channel: int):
+        self.device, self.channel, self.timeout = device, channel, None
+        self._open()
+        # Dropped; in use; last given back, 0 before; when it is closed
+        # unused; whether the next send is the first of a job, see sending();
+        # whether the printer answered since it was handed out
+        self.broken, self.busy, self.used, self.timer, self.again = False, False, 0.0, None, False
+        self.answered = False
+
+    def _open(self):
+        self.s = rfcomm(self.device, self.channel)
+
+    def settimeout(self, timeout: float):
+        self.timeout = timeout
+        self.s.settimeout(timeout)
+
+    def sendall(self, data: bytes):
+        try:
+            if self.again and data:
+                data = data[_first_send(self, lambda: self.s.send(data)):]
+            self.s.sendall(data)
+        except OSError as e:
+            if _drops(e):
+                self.broken = True
+            raise
+
+    def recv(self, size: int) -> bytes:
+        try:
+            data = self.s.recv(size)
+        except OSError as e:
+            if _drops(e):
+                self.broken = True
+            raise
+        if data:
+            self.answered = True
+        else:
+            self.broken = True
+        return data
+
+    def discard(self):
+        """Drop what the printer sent that was not read, e.g. a late answer,
+        so that it is not taken for the next one."""
+        for _ in range(DISCARD_READS):
+            if self.broken or not select.select([self.s], [], [], 0)[0]:
+                return
+            try:
+                self.broken = not self.s.recv(4096)
+            except OSError:
+                self.broken = True
+
+    def close(self):
         self.s.close()
 
 
@@ -117,7 +331,6 @@ class SerialLink:
         try:
             mode = termios.tcgetattr(self.fd)
             tty.cfmakeraw(mode)
-            mode[tty.IFLAG] &= ~(termios.IXOFF | termios.IXANY)
             mode[tty.CFLAG] &= ~(termios.CSTOPB | getattr(termios, 'CRTSCTS', 0))
             mode[tty.CFLAG] |= termios.CREAD | termios.CLOCAL
             mode[tty.ISPEED] = mode[tty.OSPEED] = termios.B115200
@@ -158,16 +371,20 @@ class SerialLink:
         os.close(self.fd)
 
 
+def usb_link(device: str):
+    """A printer on USB or shared over USB/IP, read and written like a
+    socket: through the kernel's serial port where it is one, so that it is
+    not taken from the kernel's driver, else as UsbLink."""
+    tty = backends.serial_tty(device) if device.startswith('usb://') else None
+    return SerialLink(f'serial://{tty}') if tty else UsbLink(device)
+
+
 # Bluetooth LE: the attribute protocol on its own L2CAP channel. Packets are
 # written to a characteristic and answered with notifications, as
 # niimbluelib talks to a Niimbot B1. No pairing is needed.
 ATT_CID = 4
 ATT_MTU = 247
 CLIENT_CONFIGURATION = 0x2902
-# The connection is kept: the B1 beeps when one opens and when it closes, not
-# at what goes over it. Closed after KEEP_LE seconds unused, so that the phone
-# app can connect to the printer.
-KEEP_LE = 60
 
 
 class LeLink:
@@ -178,33 +395,62 @@ class LeLink:
     the connection."""
 
     def __init__(self, device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer):
-        mac, _ = bt_address(device, 0)
-        self.error, self.no_answer = error, no_answer
-        self.s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
-        self.s.settimeout(CONNECT_WAIT)
-        self.mtu, self.unread = 23, b''
+        self.mac, _ = bt_address(device, 0)
+        self.device, self.characteristic, self.notify = device, characteristic, notify
+        self.error, self.no_answer, self.timeout = error, no_answer, None
+        if not hasattr(socket, 'BDADDR_LE_PUBLIC'):
+            raise devices.NoBluetoothLe('Python before 3.14 opens no L2CAP connection of Bluetooth LE')
         # Dropped, e.g. by a printer switched off; in use; last used; when
-        # it is closed unused
-        self.broken, self.busy, self.used, self.timer = False, False, 0.0, None
+        # it is closed unused; whether the next send is the first of a job,
+        # see sending(); whether the printer answered since it was handed out
+        self.broken, self.busy, self.used, self.timer, self.again = False, False, 0.0, None, False
+        self.answered = False
+        self._open()
+
+    def _open(self):
+        self.mtu, self.unread = 23, b''
+        self.s = self._connected()
         try:
-            self.s.bind((socket.BDADDR_ANY, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
-            with devices.bluetooth_turn:
-                try:
-                    self.s.connect((mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
-                except TimeoutError as e:
-                    # Not advertising, e.g. switched off: as classic
-                    # Bluetooth tells of a printer it cannot page
-                    raise OSError(errno.EHOSTDOWN, 'Host is down') from e
             told = self._ask(0x02, struct.pack('<H', ATT_MTU))
             self.mtu = min(ATT_MTU, struct.unpack('<H', told[:2])[0])
-            self.value, end = self._characteristic(characteristic)
+            self.value, end = self._characteristic(self.characteristic)
             self.notified = self.value
-            if notify is not None and notify != characteristic:
-                self.notified, end = self._characteristic(notify)
+            if self.notify is not None and self.notify != self.characteristic:
+                self.notified, end = self._characteristic(self.notify)
             self._ask(0x12, struct.pack('<HH', self._configuration(self.notified, end), 1))
-        except (OSError, error, no_answer):
+        except (OSError, self.error, self.no_answer):
             self.s.close()
             raise
+
+    def _connected(self) -> socket.socket:
+        """A connection to the printer, set up once more where the adapter
+        could not, e.g. as a search on it ended: Linux tells ENOSYS. Not
+        waiting for another search, as the printer is locked."""
+        for again in (False, True):
+            s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+            s.settimeout(CONNECT_WAIT)
+            try:
+                s.bind((bluetooth.adapter_reaching(self.mac, devices.looked, wait=0), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                after_classic_search()
+                connect(s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                return s
+            except TimeoutError as e:
+                s.close()
+                bluetooth.forget(self.mac)
+                # Not advertising, e.g. switched off: as classic Bluetooth
+                # tells of a printer it cannot page
+                raise OSError(errno.EHOSTDOWN, 'Host is down') from e
+            except devices.GaveWay:
+                s.close()
+                raise
+            except OSError as e:
+                s.close()
+                if e.errno != errno.ENOSYS or again:
+                    bluetooth.forget(self.mac)
+                    raise
+            except BaseException:
+                s.close()
+                raise
 
     def _ask(self, op: int, data: bytes) -> bytes | None:
         """The answer to an attribute request, None if the printer has no
@@ -231,20 +477,18 @@ class LeLink:
     def _send(self, pdu: bytes):
         try:
             self.s.send(pdu)
-        except TimeoutError:
-            raise
-        except OSError:
-            self.broken = True
+        except OSError as e:
+            if _drops(e):
+                self.broken = True
             raise
 
     def _recv(self) -> bytes:
         """An attribute PDU, b'' once the connection dropped."""
         try:
             pdu = self.s.recv(ATT_MTU)
-        except TimeoutError:
-            raise
-        except OSError:
-            self.broken = True
+        except OSError as e:
+            if _drops(e):
+                self.broken = True
             raise
         if not pdu:
             self.broken = True
@@ -286,13 +530,20 @@ class LeLink:
         raise self.error('no notifications of the characteristic')
 
     def settimeout(self, timeout: float):
+        self.timeout = timeout
         self.s.settimeout(timeout)
 
     def sendall(self, data: bytes):
         # Written without an answer, in pieces the MTU takes
+        if self.again and data:
+            _first_send(self, lambda: self._write(data[:self.mtu - 3]))
+            data = data[self.mtu - 3:]
         piece = self.mtu - 3
         for i in range(0, len(data), piece):
-            self._send(bytes([0x52]) + struct.pack('<H', self.value) + data[i:i + piece])
+            self._write(data[i:i + piece])
+
+    def _write(self, piece: bytes):
+        self._send(bytes([0x52]) + struct.pack('<H', self.value) + piece)
 
     def recv(self, size: int) -> bytes:
         while not self.unread:
@@ -303,63 +554,204 @@ class LeLink:
                 self.unread = pdu[3:]
             self._other(pdu)
         data, self.unread = self.unread[:size], self.unread[size:]
+        self.answered = True
         return data
 
     def close(self):
         self.s.close()
 
 
+# Connections over Bluetooth are kept: a Niimbot B1 beeps when one opens and
+# when it closes, not at what goes over it. Closed after KEEP_UNUSED seconds
+# unused, so that the phone app can connect to the printer, and KEEP_SAVING
+# seconds after each use where it saves energy, see devices.saves_energy():
+# a print asks the printer first, its job then takes the same connection.
+KEEP_UNUSED = 60
+KEEP_SAVING = 5
+# Seconds before a printer is connected again once a kept connection to it
+# was closed: the kernel refuses a new one while it closes the last one, up
+# to about 3 s on classic Bluetooth
+REOPEN_WAIT = 4
 # The connections kept, by device
-_kept: dict[str, LeLink] = {}
+_kept: dict[str, LeLink | RfcommLink] = {}
+# When the label designer last closed one, by device
+_closed: dict[str, float] = {}
 _kept_lock = threading.Lock()
+# The job this thread sends, see sending()
+_job = threading.local()
 
 
-def kept_le(device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer) -> LeLink:
-    """The kept connection to a printer on Bluetooth LE, opened as LeLink if
-    there is none or it dropped. The driver lets one user at a time have it
-    and gives it back with release_le()."""
+class Job:
+    """The kept connections handed out again for a job, and those opened for
+    it, e.g. by a driver that connects again itself, see sending()."""
+
+    def __init__(self):
+        self.links: list[LeLink | RfcommLink] = []
+        self.opened: list[LeLink | RfcommLink] = []
+
+    def dropped(self) -> bool:
+        """Whether one dropped before the printer answered anything on it for
+        this job, e.g. as it was switched off and on again before the job and
+        the kernel told so only once the job went out, nor on one opened
+        since."""
+        return (any(link.broken and not link.answered for link in self.links)
+                and not any(link.answered for link in self.opened))
+
+
+@contextlib.contextmanager
+def sending():
+    """While a job is sent: a kept connection handed out again that its
+    first send finds dropped is opened once more, nothing went out yet, e.g.
+    as the printer was switched off and on meanwhile. Yields the Job."""
+    _job.sent = Job()
+    try:
+        yield _job.sent
+    finally:
+        _job.sent = None
+
+
+def _drops(e: OSError) -> bool:
+    """Whether e tells that a connection dropped: any error but a timeout of
+    the socket, also the kernel's as the link supervision timed out."""
+    return not isinstance(e, TimeoutError) or e.errno is not None
+
+
+def _first_send(link: LeLink | RfcommLink, send):
+    """send() as the first send of a job on link, again on the link opened
+    once more where it dropped."""
+    link.again = False
+    try:
+        return send()
+    except OSError as e:
+        if e.errno not in devices.DROPPED:
+            raise
+        logger.info('Connecting to %s again, the connection dropped: %s', link.device, e)
+    link.broken = True
+    link.s.close()
+    link._open()
+    link.broken = False
+    if link.timeout is not None:
+        link.s.settimeout(link.timeout)
+    return send()
+
+
+def _hung_up(s) -> bool:
+    """Whether the kernel tells the connection s dropped, without reading
+    what came on it meanwhile, e.g. a late answer."""
+    poll = select.poll()
+    poll.register(s, select.POLLIN)
+    return any(events & select.POLLHUP for _, events in poll.poll(0))
+
+
+def _kept_link(device: str, opened, reused=None):
+    """The kept connection to a printer, opened() if there is none or it
+    dropped, reused(link) before one is handed out again. The driver lets
+    one user at a time have it and gives it back with release()."""
     key = devices.lock_key(device)
     with _kept_lock:
         s = _kept.pop(key, None)
         if s is not None and not s.broken:
-            _kept[key], s.busy = s, True
+            s.broken = _hung_up(s.s)
+        if s is not None and not s.broken and reused is not None:
+            reused(s)
+        if s is not None and not s.broken:
+            sent = getattr(_job, 'sent', None)
+            _kept[key], s.busy, s.again = s, True, sent is not None
+            # An answer counts for the whole job, also one before this handout
+            if sent is None or not (s in sent.links or s in sent.opened):
+                s.answered = False
+                if sent is not None:
+                    sent.links.append(s)
             return s
-    if s is not None:
+    dropped = s is not None
+    if dropped:
         s.close()
-    s = LeLink(device, characteristic, notify, error=error, no_answer=no_answer)
+    try:
+        if (closed := _closed.get(key)) is not None:
+            _pause(closed + REOPEN_WAIT - time.monotonic())
+        s = opened()
+    except devices.GaveWay as e:
+        if not dropped:
+            raise
+        # E.g. as the printer was switched off, see devices.DROPPED
+        raise OSError(errno.ENOTCONN, 'the printer closed the connection') from e
     with _kept_lock:
         _kept[key], s.busy = s, True
+    sent = getattr(_job, 'sent', None)
+    if sent is not None:
+        sent.opened.append(s)
     return s
 
 
-def release_le(device: str, s: LeLink):
+def kept_le(device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer) -> LeLink:
+    """The kept connection to a printer on Bluetooth LE, see LeLink."""
+    return _kept_link(device, lambda: LeLink(device, characteristic, notify, error=error, no_answer=no_answer))
+
+
+def kept_rfcomm(device: str, channel: int) -> RfcommLink:
+    """The kept connection to a printer on classic Bluetooth, see
+    RfcommLink, without what it received unread."""
+    return _kept_link(device, lambda: RfcommLink(device, channel), RfcommLink.discard)
+
+
+def release(device: str, s: LeLink | RfcommLink):
+    """Give a kept connection back, see KEEP_UNUSED."""
     key = devices.lock_key(device)
     with _kept_lock:
         s.busy, s.used = False, time.monotonic()
         if not s.broken:
-            if s.timer is None:
-                s.timer = _closing(key, s, KEEP_LE)
+            _close_in_time(key, s)
             return
         if _kept.get(key) is s:
             del _kept[key]
     s.close()
 
 
-def _closing(key: str, s: LeLink, after: float) -> threading.Timer:
-    timer = threading.Timer(after, _close_unused, (key, s))
-    timer.daemon = True
+def saving_changed():
+    """Close the kept connections unused in time where their printer saves
+    energy since, also without another use, see devices.saving_energy."""
+    with _kept_lock:
+        for key, s in _kept.items():
+            if not s.busy:
+                _close_in_time(key, s)
+
+
+def _close_in_time(key: str, s: LeLink | RfcommLink):
+    # Sooner where the printer saves energy since the timer started
+    keep = _kept_unused(s.device)
+    if s.timer is None or s.timer.at > s.used + keep:
+        if s.timer is not None:
+            s.timer.cancel()
+        s.timer = _closing(key, s, max(0.0, s.used + keep - time.monotonic()))
+
+
+def _kept_unused(device: str) -> float:
+    return KEEP_SAVING if devices.saves_energy(device) else KEEP_UNUSED
+
+
+def release_le(device: str, s: LeLink):
+    release(device, s)
+
+
+def _closing(key: str, s: LeLink | RfcommLink, after: float) -> threading.Timer:
+    timer = threading.Timer(after, lambda: _close_unused(key, s, timer))
+    timer.daemon, timer.at = True, time.monotonic() + after
     timer.start()
     return timer
 
 
-def _close_unused(key: str, s: LeLink):
+def _close_unused(key: str, s: LeLink | RfcommLink, timer: threading.Timer):
     with _kept_lock:
+        # One release() replaced as it fired leaves the link to the new one
+        if s.timer is not timer:
+            return
         s.timer = None
         if _kept.get(key) is not s:
             return
-        unused = time.monotonic() - s.used
-        if s.busy or unused < KEEP_LE:
-            s.timer = _closing(key, s, KEEP_LE if s.busy else KEEP_LE - unused)
+        keep, unused = _kept_unused(s.device), time.monotonic() - s.used
+        if s.busy or unused < keep:
+            s.timer = _closing(key, s, keep if s.busy else keep - unused)
             return
         del _kept[key]
+        _closed[key] = time.monotonic()
     s.close()

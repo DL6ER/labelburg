@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import sys
@@ -9,7 +10,7 @@ import pytest
 from PIL import Image
 
 from app import create_app, parse_args
-from config import Config
+from config import Config, Default
 
 
 def test_create_app_ignores_command_line(monkeypatch):
@@ -52,6 +53,19 @@ def test_command_line_overrides_environment(monkeypatch):
     parse_args(app, ['--model', 'QL-800', 'tcp://192.168.0.23'])
     assert app.config['PRINTER_MODEL'] == 'QL-800'
     assert app.config['PRINTER_PRINTER'] == 'tcp://192.168.0.23'
+
+
+def test_a_model_left_unset_is_told_from_one_given(monkeypatch):
+    monkeypatch.delenv('PRINTER_MODEL', raising=False)
+    app = create_app()
+    assert isinstance(app.config['PRINTER_MODEL'], Default) and app.config['PRINTER_MODEL'] == 'QL-800'
+    # Also through the command line without --model
+    parse_args(app, ['tcp://192.168.0.23'])
+    assert isinstance(app.config['PRINTER_MODEL'], Default)
+    parse_args(app, ['--model', 'QL-800'])
+    assert not isinstance(app.config['PRINTER_MODEL'], Default)
+    monkeypatch.setenv('PRINTER_MODEL', 'QL-800')
+    assert not isinstance(create_app().config['PRINTER_MODEL'], Default)
 
 
 def test_request_size_is_limited():
@@ -214,7 +228,8 @@ def test_label_designer_below_a_path_behind_a_proxy(monkeypatch):
 def test_label_designer_is_its_page():
     client = create_app().test_client()
     html = client.get('/labeldesigner/').get_data(as_text=True)
-    assert re.search(r'<script type="module" src="/static/designer/main\.js\?v=\d+">', html)
+    # Loaded once more where a part of it did not load
+    assert re.search(r'<script type="module" src="/static/designer/main\.js\?v=\d+" onerror="designerNotLoaded\(\)">', html)
     assert 'designer/main.css' in html
     assert 'designer/designer.js' not in html
     # The font menu takes its families, the server's list went with the page before
@@ -326,3 +341,50 @@ def test_compose_waits_for_the_print_queue_on_stop():
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'docker-compose.yml')) as fh:
         grace = int(re.search(r'^\s+stop_grace_period: (\d+)s', fh.read(), re.M).group(1))
     assert grace > STOP_WAIT
+
+
+@pytest.mark.parametrize('debug, child, opened', [('0', None, True), ('1', None, False), ('1', 'true', True)])
+def test_run_py_opens_the_print_queue_with_its_settings_and_not_in_the_reloader(monkeypatch, debug, child, opened):
+    import run
+    seen = []
+    monkeypatch.setattr(run, 'restore_print_queue', lambda app: seen.append(app.config['PRINTER_PRINTER']))
+    monkeypatch.setattr(run.app, 'run', lambda **kwargs: seen.append('served'))
+    monkeypatch.setattr(run, 'exit_on_sigterm', lambda: None)
+    monkeypatch.setenv('FLASK_DEBUG', debug)
+    if child:
+        monkeypatch.setenv('WERKZEUG_RUN_MAIN', child)
+    else:
+        monkeypatch.delenv('WERKZEUG_RUN_MAIN', raising=False)
+    printer = run.app.config['PRINTER_PRINTER']
+    try:
+        run.main(['file:///dev/usb/lp3'])
+    finally:
+        run.app.config['PRINTER_PRINTER'] = printer
+    # The jobs left are checked against the printer of the command line
+    assert seen == (['file:///dev/usb/lp3', 'served'] if opened else ['served'])
+
+
+def test_wsgi_opens_the_print_queue_of_its_app(monkeypatch):
+    import importlib
+    import wsgi
+    from app.labeldesigner import routes
+    opened = []
+    monkeypatch.setattr(routes, 'restore_print_queue', opened.append)
+    wsgi = importlib.reload(wsgi)
+    assert opened == [wsgi.app]
+
+
+def test_the_app_alone_opens_no_print_queue(monkeypatch):
+    from app.labeldesigner import routes
+    opened = []
+    monkeypatch.setattr(routes, 'restore_print_queue', opened.append)
+    create_app()
+    assert opened == []
+
+
+def test_the_label_designer_waits_for_the_printer_it_follows_over_twice_as_long_as_the_server():
+    # The server tells it within FOLLOW_WAIT, a lost answer is given up after the designer's wait
+    from app.labeldesigner import printer
+    with open(os.path.join(os.path.dirname(__file__), '..', 'app', 'static', 'designer', 'core.js'), encoding='utf-8') as fh:
+        wait = re.search(r'STATUS_WAITS\s*=\s*\{[^}]*\bfollow:\s*([\d\s*]+)', fh.read()).group(1)
+    assert math.prod(int(factor) for factor in wait.split('*')) / 1000 > 2 * printer.FOLLOW_WAIT

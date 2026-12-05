@@ -9,6 +9,12 @@ import os
 
 basedir = os.path.abspath(os.path.dirname(__file__))
 
+
+class Default(str):
+    """A setting left as it is here. One given in instance/application.py,
+    an environment variable or on the command line is a plain str."""
+
+
 class Config(object):
     DEBUG = False
     LOG_LEVEL = 'WARNING'
@@ -54,7 +60,8 @@ class Config(object):
     SERVER_PORT = 8013
     SERVER_HOST = '0.0.0.0'
 
-    PRINTER_MODEL = 'QL-800'
+    # Left so, the device ID of the printer tells its model, see drivers.resolve()
+    PRINTER_MODEL = Default('QL-800')
     PRINTER_PRINTER = '?'
 
     LABEL_DEFAULT_ORIENTATION = 'standard'
@@ -68,6 +75,8 @@ class Config(object):
     IMAGE_DEFAULT_MODE = 'grayscale'
     IMAGE_DEFAULT_BW_THRESHOLD = 70
 
+    # In dots on 62 mm wide labels, other labels get them in proportion to
+    # their width
     LABEL_DEFAULT_MARGIN_TOP = 24
     LABEL_DEFAULT_MARGIN_BOTTOM = 24
     LABEL_DEFAULT_MARGIN_LEFT = 35
@@ -95,6 +104,10 @@ class Config(object):
 
     # Most labels an AI assistant may print with one call to the MCP endpoint
     MCP_MAX_COUNT = 10
+
+    # A token the MCP endpoint then asks for as "Authorization: Bearer
+    # <token>", e.g. the one Home Assistant gets from the discovery of an app
+    MCP_TOKEN = None
 
     # Maximum size of a request (uploaded images, JSON payloads) in bytes
     MAX_CONTENT_LENGTH = 32 * 1024 * 1024

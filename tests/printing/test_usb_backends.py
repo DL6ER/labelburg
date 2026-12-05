@@ -227,7 +227,6 @@ def detected(pyusb, tmp_path, monkeypatch):
     monkeypatch.setattr(devices, 'found_usb_printers', FOUND_USB_PRINTERS)
     monkeypatch.setattr(devices, '_usb_device_ids', {})
     monkeypatch.setattr(devices, 'status_cache', {})
-    monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(printer, '_cached_printers', [])
     client = make_client(tmp_path)

@@ -1,6 +1,7 @@
 """Printers added in the Settings: asked what they are first, kept on the
 server, listed and printed on like configured ones, as ADD_PRINTERS
 allows."""
+import errno
 import json
 import logging
 import os
@@ -118,6 +119,20 @@ def test_added_printer_is_removed(client, host):
     assert (again.status_code, again.get_json()['message']) == (400, adding.NOT_ADDED)
 
 
+def test_added_printer_removed_is_asked_anew(client, host):
+    # e.g. added again: what it told before is gone with it
+    add(client, host.address(), 'Garage')
+    error, key = OSError(errno.EHOSTDOWN, 'Host is down'), devices.lock_key(host.address())
+    devices.note_answer(host.address(), error)
+    devices.look_again()
+    devices.note_answer(host.address(), error)
+    devices.note_unreached(host.address())
+    devices.status_cache[key] = {'errors': []}
+    client.post(f'{API}/printers/remove', data={'printer': 'garage'})
+    assert (devices.unanswered_before(host.address()), devices.unanswered_when_looked(host.address())) == (None, None)
+    assert key not in devices._unreached and key not in devices.status_cache
+
+
 def test_configured_printers_are_not_removed(client):
     client.application.config['PRINTERS'] = [('QL-800', 'simulation', 'Kitchen')]
     for wanted in ('Kitchen', 'simulation'):
@@ -158,6 +173,18 @@ def test_printer_listed_already(client, host):
     os.remove(os.path.join(client.application.config['LABEL_REPOSITORY_DIR'], printer_settings.FILE))
     answer = add(client, host.address(), 'Garage')
     assert (answer.status_code, answer.get_json()['message']) == (400, adding.ALREADY)
+
+
+def test_host_alone_is_added_as_the_printer_it_shares(client, host, monkeypatch):
+    monkeypatch.setattr(usbip, 'PORT', host.port)
+    answer = add(client, '127.0.0.1', 'Garage')
+    assert answer.get_json()['printer'] == {'address': 'usbip://127.0.0.1', 'model': 'QL-1100', 'name': 'Garage'}
+    assert kept(client)['added'] == [{'address': 'usbip://127.0.0.1', 'model': 'QL-1100', 'name': 'Garage'}]
+    # Typed alone again, the printer in use is not let go
+    answer = add(client, '127.0.0.1', 'Shed')
+    assert (answer.status_code, answer.get_json()['message']) == (400, adding.ALREADY)
+    assert usbip.connected('usbip://127.0.0.1')
+    usbip.disconnect('usbip://127.0.0.1')
 
 
 def test_refused_addresses_are_told_plainly(client, names):  # noqa: F811
@@ -271,7 +298,7 @@ def settings_file(client) -> str:
     return os.path.join(client.application.config['LABEL_REPOSITORY_DIR'], printer_settings.FILE)
 
 
-@pytest.mark.parametrize('device_id', [LASER, 'MFG:Zebra Technologies;CMD:ZPL;MDL:GK420t;CLS:PRINTER;'])
+@pytest.mark.parametrize('device_id', [LASER])
 def test_refused_add_lets_the_printer_go(client, device_id):
     device = SharedDevice(device_id=device_id)
     shared = FakeHost(device)
