@@ -624,7 +624,8 @@ def test_a_printer_kept_meanwhile_does_not_fail_the_detection(monkeypatch):
 
 
 @pytest.mark.parametrize('error', [USBError(errno.EBUSY, 'Resource busy'), USBError(errno.EACCES, 'Access denied'),
-                                   USBTimeoutError(errno.ETIMEDOUT, 'Operation timed out')], ids=['busy', 'refused', 'timeout'])
+                                   USBTimeoutError(errno.ETIMEDOUT, 'Operation timed out'), USBError(errno.EIO, 'Input/Output Error'),
+                                   USBError('LIBUSB_ERROR_OTHER')], ids=['busy', 'refused', 'timeout', 'io', 'other'])
 def test_a_failed_read_of_the_device_id_is_not_kept(pyusb, error):  # noqa: F811
     plain = _counted(Device(0x2042, serial='000B2', device_id=QL700))
     transfer = plain.ctrl_transfer

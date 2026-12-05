@@ -307,15 +307,13 @@ def _device_id(usb, device) -> str | None:
     """The IEEE 1284 device ID of a printer, e.g. MFG:EPSON;CMD:ESC/POS;
     MDL:TM-T20II;..., asked with GET_DEVICE_ID of the printer class, for
     which PyUSB claims the interface. Empty when it tells none, None when it
-    could not be asked: busy, the claim refused or no answer in time."""
+    could not be asked, e.g. busy."""
     try:
         interface = usb.util.find_descriptor(device.get_active_configuration(), bInterfaceClass=7)
         answer = bytes(device.ctrl_transfer(0xA1, 0, 0, interface.bInterfaceNumber << 8 | interface.bAlternateSetting, 1024, 1000))
     except usb.core.USBError as e:
-        if isinstance(e, getattr(usb.core, 'USBTimeoutError', ())) or e.errno in (errno.EBUSY, errno.EACCES, errno.ETIMEDOUT):
-            return None
-        # E.g. a stall: it does not take the request
-        return ''
+        # Only a stall answers: it does not take the request. Any other error may pass.
+        return '' if e.errno == errno.EPIPE else None
     except (AttributeError, NotImplementedError, ValueError):
         # E.g. no printer interface to ask
         return ''
