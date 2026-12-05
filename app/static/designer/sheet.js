@@ -176,7 +176,7 @@ async function askStart(id, at) {
 // that answer did not come, on a new sheet. A sheet of one label goes as
 // any other label, each print takes a new one.
 printHooks.start = (p, id, take) => {
-    if (!isPaper(id) || !takesSheets(p) || perSheet(id) === 1) return undefined;
+    if (perSheet(id) === 1 || !takesSheets(p)) return undefined;
     const before = take();
     const chosen = S.sheetStart;
     if (chosen && chosen.path === p.path && chosen.id === id) {
