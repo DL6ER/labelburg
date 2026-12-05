@@ -670,14 +670,15 @@ def test_a_printer_on_usb_is_not_looked_for_again_for_a_minute_without_libusb(mo
     assert [devices.usb_device_id(PLAIN) for _ in range(3)] == ['', '', ''] and len(looked) == 1
 
 
-def test_a_known_printer_whose_device_id_read_fails_keeps_the_one_it_told(detected, pyusb, monkeypatch):  # noqa: F811
-    # A Brother laser told before, busy while the search asks it
+@pytest.mark.parametrize('failure', [errno.EBUSY, errno.EIO])
+def test_a_known_printer_whose_device_id_read_fails_keeps_the_one_it_told(detected, pyusb, monkeypatch, failure):  # noqa: F811
+    # A Brother laser told before, busy or not answering while the search asks it
     laser = Device(0x0042, serial='E78123', device_id=LASER)
     monkeypatch.setitem(devices._usb_device_ids, devices._usb_key('usb://0x04f9:0x0042/E78123'), LASER)
 
-    def busy(*args):
-        raise USBError(errno.EBUSY, 'Resource busy')
-    laser.ctrl_transfer = busy
+    def failed(*args):
+        raise USBError(failure, os.strerror(failure))
+    laser.ctrl_transfer = failed
     pyusb.append(laser)
     told = detected()
     assert [p['path'] for p in told['printers']] == ['simulation'] and laser.endpoints[1].written == []
