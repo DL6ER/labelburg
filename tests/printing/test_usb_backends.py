@@ -78,9 +78,9 @@ def pyusb(monkeypatch):
     devices = []
     libusb = object()
 
-    def find(find_all, custom_match, backend, idVendor=None):
+    def find(find_all, backend, custom_match=None, idVendor=None):
         assert backend is libusb
-        return [device for device in devices if idVendor in (None, device.idVendor) and custom_match(device)]
+        return [device for device in devices if idVendor in (None, device.idVendor) and (custom_match is None or custom_match(device))]
     usb = types.ModuleType('usb')
     usb.core = types.SimpleNamespace(find=find, USBError=USBError, USBTimeoutError=USBTimeoutError)
 
@@ -332,12 +332,12 @@ def test_device_ids_kept_once_per_printer(pyusb, monkeypatch):
 
 def test_printer_list_tells_a_missing_libusb(detect, monkeypatch, tmp_path):
     # e.g. on a Mac without libusb: said once, the simulator still offered
-    def no_libusb(usb, vendor=None):
+    def no_libusb(usb):
         raise backends.NoLibusb('No backend available')
     client = make_client(tmp_path)
     client.application.config['PRINTER_PRINTER'] = '?'
     with monkeypatch.context() as m:
-        m.setattr(backends, '_usb_printers', no_libusb)
+        m.setattr(backends, '_listed', no_libusb)
         status = client.get('/labeldesigner/api/printer_status').get_json()
     assert [(p['path'], p['errors']) for p in status['printers']] == [('simulation', [])]
     assert status['hints'] == ['Printers on usb:// need libusb, please install it']

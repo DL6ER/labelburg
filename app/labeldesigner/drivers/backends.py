@@ -4,6 +4,7 @@ the kernel (/dev/usb/lp<N>, Linux only), PyUSB
 USB/IP (usbip://<host>), after the backends of brother_ql by Philipp Klaus,
 and on classic Bluetooth (bt://<MAC>, see transports.RfcommPrinter)."""
 
+import contextlib
 import ctypes.util
 import errno
 import glob
@@ -13,6 +14,7 @@ import re
 import select
 import struct
 import sys
+import threading
 import time
 
 from . import usbip
@@ -247,6 +249,35 @@ def _usb_printers(usb, vendor: int | None = None, interface_class: int = 7):
         raise NoLibusb(str(e)) from e
 
 
+# The USB devices listed for the searches of one detection in this thread,
+# see one_listing()
+_listing = threading.local()
+
+
+@contextlib.contextmanager
+def one_listing():
+    """Within it, the searches of this thread on PyUSB, for printers and for
+    other devices, read one listing of the USB devices."""
+    _listing.scope, _listing.devices = True, None
+    try:
+        yield
+    finally:
+        _listing.scope, _listing.devices = False, None
+
+
+def _listed(usb) -> list:
+    """All USB devices PyUSB finds, listed once within one_listing()."""
+    if getattr(_listing, 'devices', None) is not None:
+        return _listing.devices
+    try:
+        listed = list(usb.core.find(find_all=True, backend=_libusb()))
+    except usb.core.NoBackendError as e:
+        raise NoLibusb(str(e)) from e
+    if getattr(_listing, 'scope', False):
+        _listing.devices = listed
+    return listed
+
+
 def _ids(device_specifier: str) -> tuple[int, int]:
     """Vendor and product ID of usb://<vendor>:<product>[/<serial>]."""
     vendor, _, product = device_specifier.removeprefix('usb://').partition('/')[0].partition(':')
@@ -317,9 +348,10 @@ def found_printers() -> tuple[list[tuple[str, str]], list[str]]:
     try:
         import usb.core
         import usb.util
-        printers = list(_usb_printers(usb))
-        ports = [device for device in _usb_printers(usb, interface_class=0x0A)
-                 if _serial_listed((device.idVendor, device.idProduct), _has_interface(usb, device, 7))]
+        listed = _listed(usb)
+        printers = [device for device in listed if _has_interface(usb, device, 7)]
+        ports = [device for device in listed if _has_interface(usb, device, 0x0A)
+                 and _serial_listed((device.idVendor, device.idProduct), _has_interface(usb, device, 7))]
     except NoLibusb:
         # The printer list tells it
         raise
@@ -361,13 +393,13 @@ def found_devices(vendors) -> list[tuple[int, int]]:
     no driver reaches as one, see _serial_listed(), and that Linux does not
     share over USB/IP. Only the descriptors the system keeps are read,
     nothing is sent to the devices. Empty where PyUSB finds none, e.g.
-    without libusb, which the printer list tells already."""
+    without libusb, which the printer list tells already. Within
+    one_listing() the devices the search for printers listed."""
     try:
         import usb.core
         import usb.util
-        found = list(usb.core.find(find_all=True, backend=_libusb(), custom_match=lambda device:
-                                   device.idVendor in vendors and not _has_interface(usb, device, 7)
-                                   and not _serial_listed((device.idVendor, device.idProduct), False)))
+        found = [device for device in _listed(usb) if device.idVendor in vendors and not _has_interface(usb, device, 7)
+                 and not _serial_listed((device.idVendor, device.idProduct), False)]
     except Exception:
         logger.debug('No other USB devices through PyUSB', exc_info=True)
         return []

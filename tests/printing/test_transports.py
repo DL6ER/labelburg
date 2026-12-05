@@ -178,9 +178,9 @@ def pyusb(monkeypatch):
     found_devices = []
     libusb = object()
 
-    def find(find_all, custom_match, backend, idVendor=None):
+    def find(find_all, backend, custom_match=None, idVendor=None):
         assert backend is libusb
-        return [d for d in found_devices if idVendor in (None, d.idVendor) and custom_match(d)]
+        return [d for d in found_devices if idVendor in (None, d.idVendor) and (custom_match is None or custom_match(d))]
     usb = types.ModuleType('usb')
     usb.core = types.SimpleNamespace(find=find, USBError=USBError, USBTimeoutError=USBTimeoutError)
 

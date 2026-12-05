@@ -21,7 +21,7 @@ from config import Default
 
 from . import bluetooth, drivers, ipp, mdns, sheets, unknown
 from .drivers import devices, progress, reach, transports, usbip
-from .drivers.backends import NoLibusb
+from .drivers.backends import NoLibusb, one_listing
 from .drivers.brother import USB_VENDOR as BROTHER_VENDOR
 from .drivers.base import network_status
 from .label_names import check_label_size, label_of
@@ -696,31 +696,33 @@ def get_ptr_status(config: Config, added=()):
                     # maker without a driver here told as unknown, see unknown.py
                     specs, other, hints = _usblp_printers()
                     libusb = True
-                    try:
-                        found_usb, shared = devices.found_usb_printers()
-                    except NoLibusb as e:
-                        # Told once below the printers, which are still listed
-                        logger.debug('No printers through PyUSB', exc_info=True)
-                        found_usb, shared, libusb = [], [], False
-                        hints.append(devices.unanswered_reason(e))
-                    hints += [devices.shared_over_usbip(bus_id) for bus_id in shared]
-                    for spec in found_usb:
-                        device_id = devices.usb_device_id(spec)
-                        fields = devices.device_id_fields(device_id)
-                        driver, model = drivers.resolve(spec, fields.get('MDL', 'Unknown'))
-                        # Only where its driver reaches it, a VC-500W only through usblp
-                        if not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
-                            continue
-                        # A Brother printer telling no device ID or Brother's raster commands tells its model in the status
-                        raster = spec.startswith(BROTHER_USB) and (not fields or 'PT-CBP' in fields.get('CMD', '').split(','))
-                        if model in drivers.MODELS or raster:
-                            specs[spec] = None
-                        elif unknown.label_printer(fields, ids := devices.usb_ids(spec)):
-                            other.append(unknown.on_usb(device_id, ids))
-                        elif not unknown.office(fields):
-                            hints.append(unknown.left_out(unknown.on_usb(device_id, ids)))
-                    if libusb:
-                        other += _other_usb_devices()
+                    # The USB devices listed once for the printers and the other devices
+                    with one_listing():
+                        try:
+                            found_usb, shared = devices.found_usb_printers()
+                        except NoLibusb as e:
+                            # Told once below the printers, which are still listed
+                            logger.debug('No printers through PyUSB', exc_info=True)
+                            found_usb, shared, libusb = [], [], False
+                            hints.append(devices.unanswered_reason(e))
+                        hints += [devices.shared_over_usbip(bus_id) for bus_id in shared]
+                        for spec in found_usb:
+                            device_id = devices.usb_device_id(spec)
+                            fields = devices.device_id_fields(device_id)
+                            driver, model = drivers.resolve(spec, fields.get('MDL', 'Unknown'))
+                            # Only where its driver reaches it, a VC-500W only through usblp
+                            if not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
+                                continue
+                            # A Brother printer telling no device ID or Brother's raster commands tells its model in the status
+                            raster = spec.startswith(BROTHER_USB) and (not fields or 'PT-CBP' in fields.get('CMD', '').split(','))
+                            if model in drivers.MODELS or raster:
+                                specs[spec] = None
+                            elif unknown.label_printer(fields, ids := devices.usb_ids(spec)):
+                                other.append(unknown.on_usb(device_id, ids))
+                            elif not unknown.office(fields):
+                                hints.append(unknown.left_out(unknown.on_usb(device_id, ids)))
+                        if libusb:
+                            other += _other_usb_devices()
                     # The same kind of printer twice is told once
                     hints = list(dict.fromkeys(hints))
                     for spec, resolved in specs.items():

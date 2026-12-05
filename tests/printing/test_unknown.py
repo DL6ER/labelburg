@@ -2,6 +2,7 @@
 and Bluetooth without anything sent to them, told in /api/printer_status
 with a report that names the kind of printer only."""
 import os
+import sys
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -456,6 +457,17 @@ def test_a_driver_reaching_the_devices_of_a_maker_as_serial_ports_claims_them(de
     monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
     pyusb.append(_untouched(Device(0x0002, vendor=0x3513, classes=(2, 10))))
     assert detected()['unknown'] == []
+
+
+def test_a_detection_lists_the_usb_devices_once(detected, pyusb, monkeypatch):  # noqa: F811
+    listings = []
+    fake = sys.modules['usb'].core
+    find = fake.find
+    monkeypatch.setattr(fake, 'find', lambda **kwargs: listings.append(kwargs) or find(**kwargs))
+    pyusb.extend([Device(0x0081, vendor=0x0a5f, serial='S1', device_id=EPL), Device(0x1001, vendor=0x0922, classes=(3, 8))])
+    assert [found['name'] for found in detected()['unknown']] == ['Thermal Printer', 'DYMO LabelManager PnP']
+    # For the printers, the serial ports and the other devices of makers of label printers
+    assert len(listings) == 1
 
 
 def test_the_same_printer_twice_is_reported_once(detected, pyusb):  # noqa: F811
