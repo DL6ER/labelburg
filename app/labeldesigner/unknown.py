@@ -10,14 +10,13 @@ for printers."""
 
 import re
 import uuid
-from urllib.parse import quote, urlencode
 
 from .adding import FIELDS
 from .drivers import MODELS, devices
 from .drivers.brother import models as brother_models
 from .drivers.niimbot.protocol import NIIMBOT_SERVICE
+from .issue_forms import form_url, version
 
-FORM = 'https://github.com/DL6ER/labelburg/issues/new'
 TEMPLATE = 'new_printer.yml'
 # Makers of label printers by their USB vendor ID as usb.ids names them,
 # Niimbot by its B1. Their devices without a printer interface are found
@@ -186,13 +185,6 @@ def on_bluetooth(device: dict) -> dict | None:
             'connection': ' and '.join(kinds) or 'Bluetooth', 'bluetooth_name': model, 'services': services}
 
 
-def version(build: dict) -> str:
-    """The version as the Settings show it under About."""
-    parts = [build.get('release'), f"commit {build['commit'][:7]}" if build.get('commit') else '',
-             f"built {build['date']}" if build.get('date') else '']
-    return ', '.join(part for part in parts if part) or 'A development version'
-
-
 def _found(found: dict) -> list[str]:
     """What was found of the printer, a line each."""
     if found['where'] == 'bluetooth':
@@ -217,9 +209,9 @@ def report(found: dict, build: dict) -> str:
 
 def report_url(found: dict, build: dict) -> str:
     """The form for new printers on GitHub with the report filled in."""
-    values = {'template': TEMPLATE, 'title': f"New printer: {found['name']}", 'version': version(build),
+    values = {'title': f"New printer: {found['name']}", 'version': version(build),
               'printer': found['name'], 'found': '\n'.join(_found(found))}
-    return f'{FORM}?{urlencode(values, safe="", quote_via=quote)}'
+    return form_url(TEMPLATE, values)
 
 
 def entry(found: dict, build: dict) -> dict:
