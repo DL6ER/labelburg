@@ -2183,8 +2183,7 @@ def _described(told: list[dict]):
         printer['follow'] = drivers.for_model(model).followed(printer.get('path') or '', model)
         # Its connection can be closed after each use, see the setting save_energy
         printer['can_save_energy'] = drivers.for_model(model).keeps_connection(printer.get('path') or '', model)
-        printer['settings'] = printer_settings.of_printer(kept, printer.get('path', ''), model)
-        _tell_going_on(printer['settings'], printer.get('path'), model, read)
+        printer['settings'] = _settings_told(read, printer.get('path', ''), model)
         drivers.for_model(model).note_settings(printer.get('path', ''), printer['settings'])
         printer.update(_as_set(printer, model, printer['settings']))
         # What the printer told of itself beyond its model, e.g. no cutter
@@ -2338,10 +2337,11 @@ def _loaded_tape(device: str, model: str, settings: dict) -> tape.Tape:
     return _tape_of(state, model, settings)
 
 
-def _tell_going_on(settings: dict, device: str | None, model: str, read: tuple[dict, int]):
-    """Put into settings where the sheets of labels of device go on once
-    the jobs in its queue printed, see _going_on() with read, left out where
-    its model takes no sheets."""
+def _settings_told(read: tuple[dict, int], device: str, model: str) -> dict:
+    """The settings of device as read, see _settings_read(), with where its
+    sheets of labels go on once the jobs in its queue printed, see
+    _going_on(), left out where its model takes no sheets."""
+    settings = printer_settings.of_printer(read[0], device, model)
     on_sheets = device and model in drivers.MODELS and drivers.for_model(model).capabilities(model)['sheets']
     if on_sheets:
         _keep_continue(device, retried=True)
@@ -2349,6 +2349,7 @@ def _tell_going_on(settings: dict, device: str | None, model: str, read: tuple[d
         settings[printer_settings.CONTINUE_AT] = going_on
     else:
         settings.pop(printer_settings.CONTINUE_AT, None)
+    return settings
 
 
 def _sized(data: dict, loaded: tape.Tape) -> dict:
@@ -2376,11 +2377,8 @@ def printer_settings_route():
         requested = values.pop('printer', None), values.pop('model', None)
         if request.method == 'GET':
             device, model = _printer(*requested)
-            read = _settings_read()
-            settings = printer_settings.of_printer(read[0], device, model)
-            # As the status tells it, after the jobs in the queue
-            _tell_going_on(settings, device, model, read)
-            return jsonify(settings)
+            # As the status tells them, after the jobs in the queue
+            return jsonify(_settings_told(_settings_read(), device, model))
         # Checked against the model the prints use
         device, model = _resolved_printer(*requested)
         changes = printer_settings.checked(values, model, is_simulation(device), drivers.for_model(model).keeps_connection(device, model))
@@ -2404,9 +2402,8 @@ def printer_settings_route():
         return _fail(refusals.SETTINGS_NOT_SAVED, 500)
     except ValueError as e:
         return _refused('Saving the settings', e, refusals.INVALID_INPUT)
-    settings = printer_settings.of_printer(data, device, model)
-    # As the status tells it, after the jobs in the queue
-    _tell_going_on(settings, device, model, (data, saves))
+    # As the status tells them, after the jobs in the queue
+    settings = _settings_told((data, saves), device, model)
     drivers.for_model(model).note_settings(device, settings)
     # Shown at once, from the last answer of the printer: asking it may take
     # long, the next status asks it
