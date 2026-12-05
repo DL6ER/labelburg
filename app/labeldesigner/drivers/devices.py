@@ -406,17 +406,18 @@ def unreachable(device_specifier: str) -> bool:
     return usbip.is_address(device_specifier) and usbip.unreachable(device_specifier)
 
 
-def usb_device_id(device_specifier: str, connect: bool = True) -> str:
+def usb_device_id(device_specifier: str, connect: bool = True, fresh: bool = False) -> str:
     """The IEEE 1284 device ID of a printer on USB, /dev/usb/lp<N>, usb://...
     or usbip://..., e.g. MFG:EPSON;CMD:ESC/POS;MDL:TM-T20II;..., empty for
     other printers or when it does not tell. Without connect, of a printer
-    shared over USB/IP the one it told last, it is not imported for it."""
+    shared over USB/IP the one it told last, it is not imported for it.
+    Fresh, a printer on usb:// is asked whatever it told before."""
     if usbip.is_address(device_specifier):
         return usbip.device_id(device_specifier) if connect else usbip.known_device_id(device_specifier)
     if device_specifier.startswith('usb://'):
         key = _usb_key(device_specifier)
-        if key not in _usb_device_ids:
-            if time.monotonic() - _no_device_id.get(key, -NO_DEVICE_ID_KEPT) < NO_DEVICE_ID_KEPT:
+        if fresh or key not in _usb_device_ids:
+            if not fresh and time.monotonic() - _no_device_id.get(key, -NO_DEVICE_ID_KEPT) < NO_DEVICE_ID_KEPT:
                 return ''
             from . import backends
             told = backends.device_id(device_specifier)
