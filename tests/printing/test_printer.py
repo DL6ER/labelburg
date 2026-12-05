@@ -226,7 +226,7 @@ def test_status_query_during_a_detection_waits_for_it(client, monkeypatch):
     _only_lp0(monkeypatch)
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(printer, '_cached_printers', [])
-    monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([], []))
     monkeypatch.setattr(ExclusiveUsbPrinter, 'status_seconds', 0.5)
     client.application.config['PRINTER_PRINTER'] = '?'
     result = {}
@@ -248,7 +248,7 @@ def test_status_queries_that_waited_for_a_detection_take_its_printers(client, mo
     client.application.config['PRINTER_PRINTER'] = '?'
     inside, go_on, detected = threading.Event(), threading.Event(), []
 
-    def found():
+    def found(listed):
         detected.append(1)
         inside.set()
         go_on.wait(5)
@@ -286,7 +286,7 @@ def test_status_query_that_waited_for_a_detection_detects_again_after_a_look_mad
     client.application.config['PRINTER_PRINTER'] = '?'
     inside, go_on, detected = threading.Event(), threading.Event(), []
 
-    def found():
+    def found(listed):
         detected.append(1)
         if len(detected) == 1:
             inside.set()
@@ -455,8 +455,14 @@ def test_detected_printer_busy_before_first_answer_has_unknown_model(client, mon
     assert lp0['model'] == 'Unknown'
 
 
+def _brother_ids(monkeypatch):
+    # Brother printers by their vendor ID that tell no device ID, which get Brother's status request
+    monkeypatch.setattr(devices, 'usb_ids', lambda device: (0x04f9, 0x2042))
+
+
 def _only_lp0(monkeypatch):
     """The device file /dev/usb/lp0 for detection, the only one."""
+    _brother_ids(monkeypatch)
     real_exists = os.path.exists
     monkeypatch.setattr(os.path, 'exists', lambda path: path == '/dev/usb/lp0' or real_exists(path))
     monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', ['/dev/usb/lp0'])
@@ -471,6 +477,7 @@ def _device_files(monkeypatch, errors):
             raise OSError(number, os.strerror(number), device)
         return ExclusiveUsbPrinter(device)
     monkeypatch.setattr(backends, 'KernelPrinter', opened)
+    _brother_ids(monkeypatch)
     real_exists = os.path.exists
     monkeypatch.setattr(os.path, 'exists', lambda path: path == '/dev/usb/lp0' or path in errors or real_exists(path))
     monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', sorted({'/dev/usb/lp0', *errors}, key=lambda path: int(path.removeprefix('/dev/usb/lp'))))

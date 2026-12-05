@@ -15,6 +15,7 @@ from tests.helpers import make_client
 
 # The real one, which the conftest replaces in each test
 FOUND_USB_PRINTERS = devices.found_usb_printers
+USB_LISTING = devices.usb_listing
 
 
 class Endpoint:
@@ -40,9 +41,9 @@ class USBTimeoutError(USBError):
 
 
 class Device:
-    def __init__(self, product, reads=(), vendor=0x04F9, serial='A1', device_id='', bound=False):
+    def __init__(self, product, reads=(), vendor=0x04F9, serial='A1', device_id='', bound=False, classes=(7,)):
         self.idVendor, self.idProduct, self.bDeviceClass, self.iSerialNumber = vendor, product, 0, 3
-        self.serial, self.device_id, self.bound = serial, device_id, bound
+        self.serial, self.device_id, self.bound, self.classes = serial, device_id, bound, classes
         self.bInterfaceNumber, self.bAlternateSetting = 0, 0
         self.endpoints = [Endpoint(0x81, reads), Endpoint(0x02)]
         self.calls = []
@@ -74,19 +75,19 @@ class Device:
 @pytest.fixture
 def pyusb(monkeypatch):
     """A fake PyUSB with the devices of its list: each is its own
-    configuration with a printer interface."""
+    configuration with a printer interface, or those of its classes."""
     devices = []
     libusb = object()
 
-    def find(find_all, custom_match, backend, idVendor=None):
+    def find(find_all, backend, custom_match=None, idVendor=None):
         assert backend is libusb
-        return [device for device in devices if idVendor in (None, device.idVendor) and custom_match(device)]
+        return [device for device in devices if idVendor in (None, device.idVendor) and (custom_match is None or custom_match(device))]
     usb = types.ModuleType('usb')
     usb.core = types.SimpleNamespace(find=find, USBError=USBError, USBTimeoutError=USBTimeoutError)
 
     def find_descriptor(parent, bInterfaceClass=None, custom_match=None):
         if bInterfaceClass is not None:
-            return parent if bInterfaceClass == 7 else None
+            return parent if bInterfaceClass in parent.classes else None
         return next((e for e in parent.endpoints if custom_match(e)), None)
     usb.util = types.SimpleNamespace(
         find_descriptor=find_descriptor, endpoint_direction=lambda address: address & 0x80,
@@ -213,7 +214,7 @@ def test_printers_found_that_usblp_does_not_hold(pyusb):
     # On Linux usblp holds it, it is /dev/usb/lp<N>
     held = Device(0x2042, bound=True)
     pyusb.extend([epson, held, Device(0x0081, vendor=0x0a5f, serial='with space')])
-    assert backends.found_printers() == ([
+    assert backends.found_printers(backends.listing()) == ([
         ('usb://0x04b8:0x0e15/544338592994570000', 'MFG:EPSON;CMD:ESC/POS;MDL:TM-T20II;CLS:PRINTER;'),
         ('usb://0x0a5f:0x0081', '')], [])
     assert backends.device_id('usb://0x04b8:0x0e15') == epson.device_id
@@ -224,6 +225,7 @@ def test_printers_found_that_usblp_does_not_hold(pyusb):
 @pytest.fixture
 def detected(pyusb, tmp_path, monkeypatch):
     """What the printer status tells with PRINTER_PRINTER '?', PyUSB faked."""
+    monkeypatch.setattr(devices, 'usb_listing', USB_LISTING)
     monkeypatch.setattr(devices, 'found_usb_printers', FOUND_USB_PRINTERS)
     monkeypatch.setattr(devices, '_usb_device_ids', {})
     monkeypatch.setattr(devices, 'status_cache', {})
@@ -248,7 +250,7 @@ def test_printer_pyusb_cannot_open_is_left_out(pyusb, error):
     held = Device(0x2042, serial=None)
     held.is_kernel_driver_active = unopened
     pyusb.extend([held, Device(0x209c, serial='C2')])
-    assert backends.found_printers() == ([('usb://0x04f9:0x209c/C2', '')], [])
+    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x209c/C2', '')], [])
 
 
 def test_brother_office_printer_is_not_listed(detect, pyusb):
@@ -274,7 +276,7 @@ def test_printer_linux_shares_over_usbip_is_left_alone(detected, pyusb, tmp_path
     shared.bus, shared.port_numbers = 3, (2,)
     other.bus, other.port_numbers = 1, (4, 1)
     pyusb.extend([shared, other])
-    assert backends.found_printers() == ([('usb://0x04f9:0x2042/000B2', '')], ['3-2'])
+    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x2042/000B2', '')], ['3-2'])
     status = detected()
     assert [p['path'] for p in status['printers']] == ['usb://0x04f9:0x2042/000B2', 'simulation']
     assert status['hints'] == ['The printer at USB port 3-2 is shared over USB/IP. To print on it here too, add it as usbip://localhost/3-2']
@@ -289,7 +291,7 @@ def test_printer_without_winusb_is_left_out(pyusb, monkeypatch):
         return device.serial
     monkeypatch.setattr(sys.modules['usb.util'], 'get_string', get_string)
     pyusb.extend([Device(0x2042, serial=None), Device(0x209c, serial='C2')])
-    assert backends.found_printers() == ([('usb://0x04f9:0x209c/C2', '')], [])
+    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x209c/C2', '')], [])
 
 
 def test_label_printers_on_pyusb_are_listed(detect, pyusb, monkeypatch):
@@ -303,6 +305,21 @@ def test_label_printers_on_pyusb_are_listed(detect, pyusb, monkeypatch):
         'usb://0x04f9:0x20a7/000A1', 'usb://0x04f9:0x2042/000B2', 'usb://0x04b8:0x0e15/5443', 'simulation']
 
 
+class Held(Device):
+    """A printer PyUSB may not ask whether a driver of the kernel holds it."""
+
+    def is_kernel_driver_active(self, interface):
+        raise USBError('Access denied')
+
+
+def test_the_search_releases_the_printers_it_read(pyusb):
+    read, held = Device(0x2042, serial='000B2'), Held(0x209b, serial='000C3')
+    pyusb.extend([read, held])
+    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x2042/000B2', '')], [])
+    # Not kept open while the printers are asked, also where reading failed
+    assert 'dispose' in read.calls and 'dispose' in held.calls
+
+
 def test_device_id_asked_once(pyusb, monkeypatch):
     monkeypatch.setattr(devices, 'found_usb_printers', FOUND_USB_PRINTERS)
     monkeypatch.setattr(devices, '_usb_device_ids', {})
@@ -312,7 +329,7 @@ def test_device_id_asked_once(pyusb, monkeypatch):
     epson.ctrl_transfer = lambda *args: asked.append(args) or ctrl_transfer(*args)
     pyusb.append(epson)
     # The detection keeps the device ID it read
-    assert devices.found_usb_printers() == (['usb://0x04b8:0x0e15/5443'], [])
+    assert devices.found_usb_printers(USB_LISTING()) == ([('usb://0x04b8:0x0e15/5443', 'MFG:EPSON;CMD:ESC/POS;MDL:TM-T20II;')], [])
     assert escpos.DRIVER.model_of('usb://0x04b8:0x0e15/5443') == 'Epson/ESC-POS'
     assert len(asked) == 1
     # Configured without serial number: asked once, then kept
@@ -332,12 +349,12 @@ def test_device_ids_kept_once_per_printer(pyusb, monkeypatch):
 
 def test_printer_list_tells_a_missing_libusb(detect, monkeypatch, tmp_path):
     # e.g. on a Mac without libusb: said once, the simulator still offered
-    def no_libusb(usb, vendor=None):
+    def no_libusb():
         raise backends.NoLibusb('No backend available')
     client = make_client(tmp_path)
     client.application.config['PRINTER_PRINTER'] = '?'
     with monkeypatch.context() as m:
-        m.setattr(backends, '_usb_printers', no_libusb)
+        m.setattr(devices, 'usb_listing', no_libusb)
         status = client.get('/labeldesigner/api/printer_status').get_json()
     assert [(p['path'], p['errors']) for p in status['printers']] == [('simulation', [])]
     assert status['hints'] == ['Printers on usb:// need libusb, please install it']

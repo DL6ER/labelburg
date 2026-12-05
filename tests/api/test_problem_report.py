@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 
-from app.labeldesigner import printer, printer_settings, problem_report, routes
+from app.labeldesigner import printer, printer_settings, problem_report, routes, unknown
 from app.labeldesigner.drivers import devices, reach
 from tests.helpers import make_client
 
@@ -52,6 +52,11 @@ def report(client) -> dict:
 ])
 def test_the_version_is_told_as_the_settings_show_it(build, told):
     assert problem_report.version(build) == told
+
+
+def test_the_bug_form_and_the_form_for_new_printers_tell_the_version_alike():
+    assert unknown.version is problem_report.version
+    assert unknown.form_url is problem_report.form_url
 
 
 def test_each_printer_is_told_by_its_model_and_connection(client, monkeypatch):
