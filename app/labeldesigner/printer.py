@@ -470,7 +470,7 @@ def _sort_usb(spec: str, device_id: str, model: str, asked: dict, other: list, h
     if unknown.office(fields):
         logger.debug('Not asking %s, an office printer', spec)
         return
-    driver, found = drivers.resolve(spec, model, device_id=device_id)
+    driver, found = drivers.resolve(spec, model)
     # On PyUSB only where its driver reaches it, a VC-500W only through usblp
     if spec.startswith('usb://') and not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
         return
@@ -712,8 +712,6 @@ def get_ptr_status(config: Config, added=()):
                         hints.append(devices.unanswered_reason(e))
                     found_usb, shared = devices.found_usb_printers(listed)
                     hints += [devices.shared_over_usbip(bus_id) for bus_id in shared]
-                    # The device IDs they told, also none, for this detection only
-                    told_ids = dict(found_usb)
                     for spec, device_id in found_usb:
                         _sort_usb(spec, device_id, devices.device_id_fields(device_id).get('MDL', 'Unknown'), specs, other, hints)
                     other += _other_usb_devices(listed)
@@ -724,7 +722,7 @@ def get_ptr_status(config: Config, added=()):
                             # The configured model need not be the model of this
                             # printer. If it is busy before it ever answered, its
                             # model is unknown.
-                            driver, model = resolved or drivers.resolve(spec, 'Unknown', device_id=told_ids.get(spec))
+                            driver, model = resolved or drivers.resolve(spec, 'Unknown')
                             printer_state = driver.status(spec, model)
                             printer_state.setdefault('path', spec)
                             found_list.append(printer_state)

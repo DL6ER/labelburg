@@ -3,6 +3,7 @@ and Bluetooth without anything sent to them, told in /api/printer_status
 with a report that names the kind of printer only."""
 import os
 import sys
+import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -541,26 +542,49 @@ def test_a_detection_lists_the_usb_devices_once(detected, pyusb, monkeypatch):  
     assert len(listings) == 1
 
 
+def _counted(device):
+    """The device with the requests for its device ID counted."""
+    device.asked = []
+    transfer = device.ctrl_transfer
+    device.ctrl_transfer = lambda *args: device.asked.append(args) or transfer(*args)
+    return device
+
+
+PLAIN = 'usb://0x04f9:0x2042/000B2'
+
+
 def test_a_printer_without_a_device_id_is_asked_for_it_once_per_detection(detected, pyusb):  # noqa: F811
     # A Brother printer that tells none, asked for its status then
-    plain = Device(0x2042, serial='000B2')
-    asked = []
-    transfer = plain.ctrl_transfer
-    plain.ctrl_transfer = lambda *args: asked.append(args) or transfer(*args)
+    plain = _counted(Device(0x2042, serial='000B2'))
     pyusb.append(plain)
-    # The detection alone, the Settings of the printers read later
-    told = printer.get_ptr_status({'PRINTER_PRINTER': '?', 'PRINTER_MODEL': 'QL-800'})
-    assert 'usb://0x04f9:0x2042/000B2' in [p['path'] for p in told['printers']]
-    assert len(asked) == 1
+    assert PLAIN in [p['path'] for p in detected()['printers']]
+    assert len(plain.asked) == 1
 
 
-def test_a_printer_that_told_no_device_id_is_asked_again_after_the_detection(detected, pyusb):  # noqa: F811
-    # E.g. busy while the search asked it
-    plain = Device(0x2042, serial='000B2')
+def test_a_printer_without_a_device_id_is_not_asked_for_it_again_for_a_minute(detected, pyusb, monkeypatch):  # noqa: F811
+    plain = _counted(Device(0x2042, serial='000B2'))
     pyusb.append(plain)
     detected()
+    # E.g. the label designer that follows it, its settings
+    assert [devices.usb_device_id(PLAIN) for _ in range(3)] == ['', '', ''] and len(plain.asked) == 1
+    # Asked again after a minute, e.g. busy while the search asked it
     plain.device_id = QL700
-    assert devices.usb_device_id('usb://0x04f9:0x2042/000B2') == QL700
+    now = time.monotonic()
+    monkeypatch.setattr(devices.time, 'monotonic', lambda: now + devices.NO_DEVICE_ID_KEPT)
+    assert devices.usb_device_id(PLAIN) == QL700 and len(plain.asked) == 2
+
+
+def test_a_printer_without_a_device_id_is_asked_again_once_it_was_removed(detected, pyusb, monkeypatch):  # noqa: F811
+    plain = _counted(Device(0x2042, serial='000B2'))
+    pyusb.append(plain)
+    detected()
+    pyusb.remove(plain)
+    monkeypatch.setattr(printer, '_last_scan_ts', 0)
+    detected()
+    # Plugged in again, now telling its device ID
+    plain.device_id = QL700
+    pyusb.append(plain)
+    assert devices.usb_device_id(PLAIN) == QL700
 
 
 def test_a_detection_reads_the_printers_linux_shares_once(detected, pyusb, monkeypatch):  # noqa: F811

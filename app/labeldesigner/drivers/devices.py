@@ -372,6 +372,10 @@ USB_DESCRIPTOR = '/sys/class/usbmisc/{name}/device/../{field}'
 
 # The device IDs of printers on usb://, which do not change, asked once
 _usb_device_ids: dict[str, str] = {}
+# Those that told none, by time.monotonic() when they were asked: not asked
+# again for NO_DEVICE_ID_KEPT seconds, each read opens the printer
+NO_DEVICE_ID_KEPT = 60
+_no_device_id: dict[str, float] = {}
 
 
 def _usb_key(device_specifier: str) -> str:
@@ -410,12 +414,11 @@ def usb_device_id(device_specifier: str, connect: bool = True) -> str:
     if device_specifier.startswith('usb://'):
         key = _usb_key(device_specifier)
         if key not in _usb_device_ids:
-            from . import backends
-            told = backends.device_id(device_specifier)
-            if not told:
+            if time.monotonic() - _no_device_id.get(key, -NO_DEVICE_ID_KEPT) < NO_DEVICE_ID_KEPT:
                 return ''
-            _usb_device_ids[key] = told
-        return _usb_device_ids[key]
+            from . import backends
+            _told(key, backends.device_id(device_specifier))
+        return _usb_device_ids.get(key, '')
     name = _usblp_name(device_specifier)
     if name is None:
         return ''
@@ -531,9 +534,21 @@ def found_usb_printers(listed) -> tuple[list[tuple[str, str]], list[str]]:
     from . import backends
     printers, shared = backends.found_printers(listed)
     for spec, told in printers:
-        if told:
-            _usb_device_ids[_usb_key(spec)] = told
+        _told(_usb_key(spec), told)
+    # Forgotten once a printer is gone, e.g. to be plugged in again
+    found = {_usb_key(spec) for spec, _ in printers}
+    for key in [key for key in _no_device_id if key not in found]:
+        _no_device_id.pop(key, None)
     return printers, shared
+
+
+def _told(key: str, told: str):
+    """Keeps the device ID a printer on usb:// told, or that it told none."""
+    if told:
+        _usb_device_ids[key] = told
+        _no_device_id.pop(key, None)
+    else:
+        _no_device_id[key] = time.monotonic()
 
 
 def found_usb_devices(listed, vendors) -> list[tuple[int, int]]:

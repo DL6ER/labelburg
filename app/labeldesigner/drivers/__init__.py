@@ -97,7 +97,7 @@ def _claim(driver: Driver, device: str, device_id: str) -> Told | None:
     return told if told and told.model == known else Told(known)
 
 
-def resolve(device: str, model: str, assumed: bool = False, device_id: str | None = None) -> tuple[Driver, str]:
+def resolve(device: str, model: str, assumed: bool = False) -> tuple[Driver, str]:
     """The driver and the model of a printer: the one its address or device
     ID tells, else the configured or requested model. The driver of that
     model keeps a printer it also takes, e.g. ZPL one that also names TSPL,
@@ -114,9 +114,8 @@ def resolve(device: str, model: str, assumed: bool = False, device_id: str | Non
         return IPP, IPP.configured('Unknown' if assumed else canonical(model))
     if canonical(model) in IPP.models and device not in ('simulation', '?'):
         raise NotOnIpp()
-    # Read once for all drivers, it may ask the printer, unless it was told already
-    if device_id is None:
-        device_id = devices.usb_device_id(device) if isinstance(device, str) else ''
+    # Read once for all drivers, it may ask the printer
+    device_id = devices.usb_device_id(device) if isinstance(device, str) else ''
     if _unprinted(device_id):
         return for_model(model), model
     named = canonical(model)
