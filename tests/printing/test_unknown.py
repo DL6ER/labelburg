@@ -640,6 +640,17 @@ def test_a_printer_on_bluetooth_a_driver_claims_is_no_longer_reported(nearby, mo
     assert f'bt://{MAC}' in [p['path'] for p in told['printers']] and told['unknown'] == []
 
 
+def test_a_printer_on_bluetooth_a_driver_claimed_before_is_not_reported_under_another_name(nearby, monkeypatch):
+    devices_found, status = nearby
+    monkeypatch.setattr(printer, 'BLUETOOTH_INTERVAL', 0)
+    devices_found.append({'address': MAC, 'name': 'B1-TEST0001', 'le': True, 'services': [NIIMBOT]})
+    assert status()['unknown'] == []
+    # Heard by the next search under another name, e.g. renamed
+    devices_found[0] = {'address': MAC, 'name': 'B31-H425040311', 'le': True, 'services': []}
+    told = status('?look=1')
+    assert f'bt://{MAC}' in [p['path'] for p in told['printers']] and told['unknown'] == []
+
+
 def test_the_usb_devices_are_not_listed_without_libusb(monkeypatch):
     def no_libusb():
         raise backends.NoLibusb('No backend available')
