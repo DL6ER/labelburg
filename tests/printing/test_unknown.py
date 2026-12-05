@@ -488,6 +488,16 @@ def test_office_printer_on_pyusb_is_not_resolved_to_a_driver(detected, pyusb, mo
     assert [p['path'] for p in told['printers']] == ['simulation'] and resolved == [] and laser.endpoints[1].written == []
 
 
+def test_a_printer_on_pyusb_is_resolved_as_on_usblp_not_by_the_model_it_names(detected, pyusb, monkeypatch):  # noqa: F811
+    # The model of its device ID is not one configured
+    resolved = []
+    real = printer.drivers.resolve
+    monkeypatch.setattr(printer.drivers, 'resolve', lambda device, model, *args, **kwargs: resolved.append((device, model)) or real(device, model, *args, **kwargs))
+    pyusb.append(Device(0x2042, serial='000B2', device_id=QL700))
+    detected()
+    assert {model for device, model in resolved if device == 'usb://0x04f9:0x2042/000B2'} == {'Unknown'}
+
+
 def test_other_devices_of_makers_of_label_printers_are_reported(detected, pyusb, tmp_path, monkeypatch):  # noqa: F811
     # A DYMO LabelManager PnP, a DYMO scale, a device of another maker, one
     # shared over USB/IP

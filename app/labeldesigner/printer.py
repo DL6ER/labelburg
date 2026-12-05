@@ -456,11 +456,11 @@ def _usblp_printers() -> tuple[dict[str, tuple | None], list[dict], list[str]]:
     asked, other, hints = {}, [], []
     for dev in USB_PRINTER_DEVICES:
         if os.path.exists(dev):
-            _sort_usb(f'file://{dev}', devices.usb_device_id(dev), 'Unknown', asked, other, hints)
+            _sort_usb(f'file://{dev}', devices.usb_device_id(dev), asked, other, hints)
     return asked, other, hints
 
 
-def _sort_usb(spec: str, device_id: str, model: str, asked: dict, other: list, hints: list):
+def _sort_usb(spec: str, device_id: str, asked: dict, other: list, hints: list):
     """Sorts a printer on usblp or PyUSB into those to ask, with their driver
     and model where a driver knows them, the label printers no driver prints
     on and the hints for the rest."""
@@ -470,7 +470,8 @@ def _sort_usb(spec: str, device_id: str, model: str, asked: dict, other: list, h
     if unknown.office(fields):
         logger.debug('Not asking %s, an office printer', spec)
         return
-    driver, found = drivers.resolve(spec, model)
+    # As any other printer the search finds: the model it names is no configured one
+    driver, found = drivers.resolve(spec, 'Unknown')
     # On PyUSB only where its driver reaches it, a VC-500W only through usblp
     if spec.startswith('usb://') and not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
         return
@@ -713,7 +714,7 @@ def get_ptr_status(config: Config, added=()):
                     found_usb, shared = devices.found_usb_printers(listed)
                     hints += [devices.shared_over_usbip(bus_id) for bus_id in shared]
                     for spec, device_id in found_usb:
-                        _sort_usb(spec, device_id, devices.device_id_fields(device_id).get('MDL', 'Unknown'), specs, other, hints)
+                        _sort_usb(spec, device_id, specs, other, hints)
                     other += _other_usb_devices(listed)
                     # The same kind of printer twice is told once
                     hints = list(dict.fromkeys(hints))
