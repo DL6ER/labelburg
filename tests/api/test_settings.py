@@ -24,6 +24,8 @@ def test_settings_are_kept_per_printer_and_common(tmp_path):
     r = client.post(URL, data={'printer': 'tcp://a', 'label_size': '62', 'cut': 'last', 'quality': 'fast'})
     assert r.status_code == 200
     assert r.get_json()['settings'] == {'label_size': '62', 'cut': 'last', 'quality': 'fast'}
+    # It offers no calibration
+    assert 'calibration_kind' not in r.get_json()
     # Another printer has its own label size and cutting, the quality is
     # the same for all
     assert client.get(URL, query_string={'printer': 'tcp://b'}).get_json() == {'quality': 'fast'}
@@ -459,6 +461,15 @@ def test_saving_energy_is_a_setting_of_printers_that_keep_their_connection(tmp_p
     assert client.post(URL, data={**b1, 'save_energy': 'yes'}).status_code == 400
     assert client.post(URL, data={'printer': 'tcp://a', 'save_energy': '1'}).status_code == 400
     assert client.post(URL, data={**b1, 'save_energy': ''}).get_json()['settings'] == {}
+
+
+def test_printers_save_energy_on_bluetooth_only():
+    # A B1 on USB or shared over USB/IP is asked every time, its settings
+    # are those of it on Bluetooth
+    data = {'printers': {'serial:Niimbot/B1/A1': {'save_energy': '1'}},
+            'seen': {'bt://00:00:5e:00:53:01': 'serial:Niimbot/B1/A1', 'usb://0x3513:0x0002/a1': 'serial:Niimbot/B1/A1',
+                     '/dev/usb/lp0': 'serial:Niimbot/B1/A1', 'usbip://192.0.2.7:3240/1-1': 'serial:Niimbot/B1/A1'}}
+    assert printer_settings.saving_energy(data) == {'bt://00:00:5e:00:53:01'}
 
 
 def test_the_printers_that_save_energy_are_found_where_they_were_last_seen():

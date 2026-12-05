@@ -63,16 +63,20 @@ def choose_font(page, family):
     page.click(f'.font-menu .fm-o[data-family="{family}"] >> nth=-1')
 
 
+def status_of(server, *printers) -> dict:
+    """The status of these printers, each with the settings the server keeps
+    for it now and the tape it finds."""
+    told = []
+    for p in printers:
+        with urlopen(f"{server}/labeldesigner/api/settings?printer={quote(p['path'], safe='')}&model={p['model']}") as r:
+            told.append(with_tape({'errors': [], 'media_width': None, 'media_length': 0, **p, 'settings': json.load(r)}))
+    return {**told[0], 'printers': told, 'selected': told[0]['path']}
+
+
 def printers_are(page, server, *printers):
-    """Answer the status queries with these printers, each with the settings
-    the server keeps for it and the tape it finds, and load the page again."""
-    def answer(route):
-        told = []
-        for p in printers:
-            with urlopen(f"{server}/labeldesigner/api/settings?printer={quote(p['path'], safe='')}&model={p['model']}") as r:
-                told.append(with_tape({'errors': [], 'media_width': None, 'media_length': 0, **p, 'settings': json.load(r)}))
-        route.fulfill(json={**told[0], 'printers': told, 'selected': told[0]['path']})
-    page.route('**/api/printer_status*', answer)
+    """Answer the status queries with these printers, see status_of(), and
+    load the page again."""
+    page.route('**/api/printer_status*', lambda route: route.fulfill(json=status_of(server, *printers)))
     page.reload()
     page.wait_for_selector('#field .ln')
     wait_for_preview(page)

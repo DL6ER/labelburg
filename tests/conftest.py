@@ -12,6 +12,7 @@ from app.labeldesigner.drivers.brother import usb
 from app.labeldesigner.drivers import escpos as escpos_driver
 from app.labeldesigner.drivers.escpos import protocol as escpos
 
+from tests.helpers import search_ended
 from tests.isolation import isolate
 
 
@@ -81,10 +82,14 @@ def printer_output(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def no_known_printers(monkeypatch):
     # What one test found stays out of the next
+    monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(printer, '_cached_printers', [])
     monkeypatch.setattr(printer, '_found', {})
     monkeypatch.setattr(printer, '_cached_hints', [])
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
+    monkeypatch.setattr(printer, '_scan_began', 0.0)
+    monkeypatch.setattr(printer, '_bluetooth_searches', 0)
+    monkeypatch.setattr(printer, '_searches_listed', 0)
     monkeypatch.setattr(printer, '_last_states', {})
     monkeypatch.setattr(printer, '_status_queries', {})
     monkeypatch.setattr(devices, 'status_cache', {})
@@ -97,10 +102,20 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(escpos_driver, '_told', {})
     monkeypatch.setattr(devices, '_unanswered', {})
     monkeypatch.setattr(devices, '_looked_for', {})
+    monkeypatch.setattr(devices, 'looked', 0.0)
+    monkeypatch.setattr(devices, 'asked_to_look', 0.0)
+    monkeypatch.setattr(devices, 'loaded', 0.0)
+    monkeypatch.setattr(devices, 'retried', 0.0)
+    monkeypatch.setattr(devices, '_forgotten', {})
     monkeypatch.setattr(bluetooth, 'heard_by', {})
     monkeypatch.setattr(bluetooth, '_sought', {})
     monkeypatch.setattr(bluetooth, '_refused', {})
     monkeypatch.setattr(bluetooth, '_counted', None)
+    yield
+    # A search on Bluetooth the test started ended with it, before monkeypatch forgets it
+    search = printer._bluetooth_thread
+    search_ended()
+    assert search is None or not search.is_alive(), 'A search on Bluetooth outlived the test'
 
 
 @pytest.fixture(autouse=True)

@@ -379,7 +379,7 @@ def _discovered_label_printers() -> list[tuple[str, str]]:
 
 
 def _search_bluetooth(classic: bool = False):
-    global _last_scan_ts
+    global _bluetooth_searches
     found = {}
     try:
         nearby = bluetooth.discover(BLUETOOTH_SEARCH, classic=True) if classic else bluetooth.discover(BLUETOOTH_SEARCH)
@@ -391,20 +391,21 @@ def _search_bluetooth(classic: bool = False):
             found[printer[0]] = printer[1]
     with _bluetooth_lock:
         _bluetooth.update(found)
-        # Listed at the next status query
-        _last_scan_ts = 0
+        # Listed at the next status query, see get_ptr_status()
+        _bluetooth_searches += 1
 
 
 def bluetooth_searching() -> bool:
     return _bluetooth_thread is not None and _bluetooth_thread.is_alive()
 
 
-def _bluetooth_printers() -> list[tuple[str, str]]:
-    """The printers found on Bluetooth as (address, model), a search
-    started where one is due, see BLUETOOTH_INTERVAL."""
+def _bluetooth_printers() -> tuple[list[tuple[str, str]], int]:
+    """The printers found on Bluetooth as (address, model) and how many
+    searches had ended, a search started where one is due, see
+    BLUETOOTH_INTERVAL."""
     global _bluetooth_searched, _bluetooth_thread
     if not BLUETOOTH_DISCOVERY:
-        return []
+        return [], _bluetooth_searches
     with _bluetooth_lock:
         now = time.monotonic()
         looked = devices.looked > (_bluetooth_searched or 0.0)
@@ -417,7 +418,7 @@ def _bluetooth_printers() -> list[tuple[str, str]]:
                 devices.classic_search.set()
             _bluetooth_thread = threading.Thread(target=_search_bluetooth, args=(classic,), daemon=True)
             _bluetooth_thread.start()
-        return list(_bluetooth.items())
+        return list(_bluetooth.items()), _bluetooth_searches
 
 
 def _red_support(model: str) -> bool:
@@ -425,6 +426,13 @@ def _red_support(model: str) -> bool:
 
 
 _last_scan_ts = 0
+# When the last detection began, on the clock of devices.retried: a look for
+# printers made since is told by the next status query
+_scan_began = 0.0
+# How many searches on Bluetooth ended, and how many the last detection listed
+_bluetooth_searches = 0
+_searches_listed = 0
+_detecting = threading.Lock()
 _cached_printers = []
 # What the search for printers could not do, e.g. look on USB without libusb
 _cached_hints = []
@@ -581,7 +589,7 @@ def get_ptr_status(config: Config, added=()):
     """The status of the printers: the configured or detected ones, then the
     ones added in the Settings, added as (model, device, name)."""
     # Simple in-memory cache for detected printers
-    global _last_scan_ts, _cached_printers, _cached_hints
+    global _last_scan_ts, _scan_began, _searches_listed, _cached_printers, _cached_hints
 
     device_specifier = config['PRINTER_PRINTER']
     default_model = drivers.canonical(config['PRINTER_MODEL'])
@@ -615,95 +623,101 @@ def get_ptr_status(config: Config, added=()):
             }
         # If device_specifier is the default '?', try to auto-detect multiple printers
         if device_specifier == '?':
-            on_bluetooth = _bluetooth_printers()
-            now = time.time()
-            # Refresh cache every 10 seconds
-            if now - _last_scan_ts > 10:
-                logger.debug('Auto-detecting printers: scanning local USB and network')
-                found_list = []
-                # usblp's devices on Linux, then the printers PyUSB finds
-                # that usblp does not hold, e.g. all on macOS,
-                # those of a maker without a driver here left out
-                specs = [f"file://{dev}" for dev in USB_PRINTER_DEVICES if os.path.exists(dev)]
-                hints = []
-                try:
-                    found_usb, shared = devices.found_usb_printers()
-                except NoLibusb as e:
-                    # Told once below the printers, which are still listed
-                    logger.debug('No printers through PyUSB', exc_info=True)
-                    found_usb, shared = [], []
-                    hints.append(devices.unanswered_reason(e))
-                hints += [devices.shared_over_usbip(bus_id) for bus_id in shared]
-                for spec in found_usb:
-                    fields = devices.device_id_fields(devices.usb_device_id(spec))
-                    driver, model = drivers.resolve(spec, fields.get('MDL', 'Unknown'))
-                    # Only where its driver reaches it, a VC-500W only through usblp
-                    if not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
-                        continue
-                    # A Brother printer telling no device ID or Brother's raster commands tells its model in the status
-                    raster = spec.startswith(BROTHER_USB) and (not fields or 'PT-CBP' in fields.get('CMD', '').split(','))
-                    if model in drivers.MODELS or raster:
-                        specs.append(spec)
-                for spec in specs:
+            # One detection at a time: a status query that waited for one takes its
+            # printers, or detects again where a look for printers came after it began
+            seen = _scan_began
+            with _detecting:
+                on_bluetooth, searches = _bluetooth_printers()
+                now = time.time()
+                # Refresh cache every 10 seconds, after a look for printers and a search on Bluetooth
+                if (_scan_began == seen and now - _last_scan_ts > 10) or devices.retried > _scan_began or searches > _searches_listed:
+                    began = time.monotonic()
+                    logger.debug('Auto-detecting printers: scanning local USB and network')
+                    found_list = []
+                    # usblp's devices on Linux, then the printers PyUSB finds
+                    # that usblp does not hold, e.g. all on macOS,
+                    # those of a maker without a driver here left out
+                    specs = [f"file://{dev}" for dev in USB_PRINTER_DEVICES if os.path.exists(dev)]
+                    hints = []
                     try:
-                        # The configured model need not be the model of this
-                        # printer. If it is busy before it ever answered, its
-                        # model is unknown.
-                        driver, model = drivers.resolve(spec, 'Unknown')
-                        printer_state = driver.status(spec, model)
-                        printer_state.setdefault('path', spec)
-                        found_list.append(printer_state)
-                        logger.debug('Found compatible printer at %s -> %s', spec, printer_state.get('model'))
-                    except Exception as e:
-                        # A device file left without a printer, e.g. in a
-                        # container that copied /dev when it started
-                        if getattr(e, 'errno', None) in devices.NOT_THERE:
-                            logger.debug('No printer at %s: %s', spec, e)
+                        found_usb, shared = devices.found_usb_printers()
+                    except NoLibusb as e:
+                        # Told once below the printers, which are still listed
+                        logger.debug('No printers through PyUSB', exc_info=True)
+                        found_usb, shared = [], []
+                        hints.append(devices.unanswered_reason(e))
+                    hints += [devices.shared_over_usbip(bus_id) for bus_id in shared]
+                    for spec in found_usb:
+                        fields = devices.device_id_fields(devices.usb_device_id(spec))
+                        driver, model = drivers.resolve(spec, fields.get('MDL', 'Unknown'))
+                        # Only where its driver reaches it, a VC-500W only through usblp
+                        if not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
                             continue
-                        # Keep the printer in the list with the error, otherwise
-                        # the label designer switches to another printer (often
-                        # the simulator) without telling why
-                        devices.log_unanswered(spec, e)
-                        logger.debug('Status query of %s failed', spec, exc_info=True)
-                        found_list.append(devices.failed_printer_state(spec, e))
-
-                # Network printers that announce themselves, and ones in the
-                # ARP table with a known MAC address prefix, e.g. where
-                # multicast does not reach. The latter are dropped if their
-                # IPP model is no label printer.
-                candidates = [(spec, model, False, drivers.resolve(spec, model)[0]) for spec, model in _discovered_label_printers() + on_bluetooth]
-                try:
-                    with open(ARP_TABLE, 'r') as arp_file:
-                        for line in arp_file.readlines()[1:]:  # skip header line
-                            parts = line.split()
-                            if len(parts) < 4:
+                        # A Brother printer telling no device ID or Brother's raster commands tells its model in the status
+                        raster = spec.startswith(BROTHER_USB) and (not fields or 'PT-CBP' in fields.get('CMD', '').split(','))
+                        if model in drivers.MODELS or raster:
+                            specs.append(spec)
+                    for spec in specs:
+                        try:
+                            # The configured model need not be the model of this
+                            # printer. If it is busy before it ever answered, its
+                            # model is unknown.
+                            driver, model = drivers.resolve(spec, 'Unknown')
+                            printer_state = driver.status(spec, model)
+                            printer_state.setdefault('path', spec)
+                            found_list.append(printer_state)
+                            logger.debug('Found compatible printer at %s -> %s', spec, printer_state.get('model'))
+                        except Exception as e:
+                            # A device file left without a printer, e.g. in a
+                            # container that copied /dev when it started
+                            if getattr(e, 'errno', None) in devices.NOT_THERE:
+                                logger.debug('No printer at %s: %s', spec, e)
                                 continue
-                            ip, _, _, mac, _, _ = parts
-                            known = any(urlsplit(spec).hostname == ip for spec, _, _, _ in candidates)
-                            driver = next((driver for driver in drivers.DRIVERS
-                                           if any(mac.startswith(prefix) for prefix in driver.mac_address_prefixes)), None)
-                            if not known and driver:
-                                candidates.append((driver.network_device(ip), default_model, True, driver))
-                except Exception:
-                    logger.debug('Failed to read ARP table for network printer detection', exc_info=True)
-                for spec, model, unconfirmed, driver in candidates:
-                    try:
-                        printer = driver.status(spec, model, unconfirmed)
-                    except driver.errors as e:
-                        devices.log_unanswered(spec, e)
-                        printer = devices.failed_printer_state(spec, e, model)
-                    if printer is not None:
-                        # A Brother printer on Bluetooth answers as on USB, without its address
-                        printer.setdefault('path', spec)
-                        found_list.append(printer)
-                        logger.debug('Found network printer at %s -> %s', spec, printer.get('model'))
+                            # Keep the printer in the list with the error, otherwise
+                            # the label designer switches to another printer (often
+                            # the simulator) without telling why
+                            devices.log_unanswered(spec, e)
+                            logger.debug('Status query of %s failed', spec, exc_info=True)
+                            found_list.append(devices.failed_printer_state(spec, e))
 
-                _cached_printers = found_list
-                _cached_hints = hints
-                # A printer busy with a job is scanned again with the next
-                # query instead of being shown as printing for 10 s
-                busy = any(p.get('status_type') == devices.BUSY_STATUS_TYPE for p in found_list)
-                _last_scan_ts = 0 if busy else now
+                    # Network printers that announce themselves, and ones in the
+                    # ARP table with a known MAC address prefix, e.g. where
+                    # multicast does not reach. The latter are dropped if their
+                    # IPP model is no label printer.
+                    candidates = [(spec, model, False, drivers.resolve(spec, model)[0]) for spec, model in _discovered_label_printers() + on_bluetooth]
+                    try:
+                        with open(ARP_TABLE, 'r') as arp_file:
+                            for line in arp_file.readlines()[1:]:  # skip header line
+                                parts = line.split()
+                                if len(parts) < 4:
+                                    continue
+                                ip, _, _, mac, _, _ = parts
+                                known = any(urlsplit(spec).hostname == ip for spec, _, _, _ in candidates)
+                                driver = next((driver for driver in drivers.DRIVERS
+                                               if any(mac.startswith(prefix) for prefix in driver.mac_address_prefixes)), None)
+                                if not known and driver:
+                                    candidates.append((driver.network_device(ip), default_model, True, driver))
+                    except Exception:
+                        logger.debug('Failed to read ARP table for network printer detection', exc_info=True)
+                    for spec, model, unconfirmed, driver in candidates:
+                        try:
+                            printer = driver.status(spec, model, unconfirmed)
+                        except driver.errors as e:
+                            devices.log_unanswered(spec, e)
+                            printer = devices.failed_printer_state(spec, e, model)
+                        if printer is not None:
+                            # A Brother printer on Bluetooth answers as on USB, without its address
+                            printer.setdefault('path', spec)
+                            found_list.append(printer)
+                            logger.debug('Found network printer at %s -> %s', spec, printer.get('model'))
+
+                    _cached_printers = found_list
+                    _cached_hints = hints
+                    _scan_began, _searches_listed = began, searches
+                    # A printer busy with a job is scanned again with the next
+                    # query instead of being shown as printing for 10 s
+                    busy = any(p.get('status_type') == devices.BUSY_STATUS_TYPE for p in found_list)
+                    _last_scan_ts = 0 if busy else now
             # Prepare response: include list of printers and a top-level status for the first one (compatibility)
             # Ensure simulator printer is always present
             sim = SIMULATOR_PRINTER.copy()

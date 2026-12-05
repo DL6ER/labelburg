@@ -363,6 +363,10 @@
                           "type": "string",
                           "enum": ["narrow", "wide", "round", "sheet", ""],
                           "description": "narrow: the calibration label is read at triangles on both edges; wide: the roll is wider than the printhead, its white strips are compared; round: round labels, the white ring around a circle is compared; sheet: an office printer prints a test sheet, read where its scales cross the cuts."
+                        },
+                        "message": {
+                          "type": "string",
+                          "description": "Of an office printer on a sheet that cannot be calibrated, e.g. of one label: why, as the label designer shows it."
                         }
                       }
                     }
@@ -1498,10 +1502,10 @@
             "name": "look",
             "in": "query",
             "required": false,
-            "description": "`1` also looks for printers on Bluetooth that did not answer before. The status queries leave them alone otherwise, as looking for one that is switched off keeps the radio busy, on a Raspberry Pi also its Wi-Fi. Printing on one looks for it too.",
+            "description": "`1` looks for printers on Bluetooth again and asks every printer again, also those that did not answer before and those that save energy. The status queries leave printers that did not answer alone otherwise, as looking for one that is switched off keeps the radio busy, on a Raspberry Pi also its Wi-Fi. Printing on one looks for it too. `load`, as the label designer loads, looks the same way unless anyone looked so within a minute, and asks those that save energy only where their last answer is over an hour old. `auto`, as its list of printers opens, asks only those that did not answer before, unless anyone looked within a minute.",
             "schema": {
               "type": "string",
-              "enum": ["1"]
+              "enum": ["1", "load", "auto"]
             }
           },
           {
@@ -1667,6 +1671,21 @@
                     },
                     "tape": {
                       "$ref": "#/components/schemas/Tape"
+                    },
+                    "model": {
+                      "type": "string",
+                      "description": "Where `demo_model` changed: the model the demo printer prints as now."
+                    },
+                    "takes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Where `demo_model` changed: the label sizes that model takes, as `takes` of the printer status tells them."
+                    },
+                    "calibration_kind": {
+                      "type": "string",
+                      "description": "Of a printer that offers calibration: its calibration label for that tape, as `calibration_kind` of the printer status tells it."
                     }
                   }
                 }
@@ -4077,6 +4096,13 @@
           "image": {
             "type": "string",
             "description": "The image of the first label as base64 PNG, with `return_format=png`."
+          },
+          "continue_at": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Of a job on a sheet of several labels, e.g. `{\"sheet-l7160\": 7}`: the label of its sheet the next print on it goes on at, after this job and those before it, as `continue_at` of the printer settings in the printer status tells it; 1 where it takes a new sheet."
           }
         }
       },

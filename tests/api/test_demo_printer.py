@@ -53,6 +53,18 @@ def test_the_demo_printer_takes_the_model_chosen_in_the_settings(tmp_path):
     assert (shown['model'], shown['settings'], shown['tape']['id']) == ('QL-800', {'label_size': '62'}, '62')
 
 
+@pytest.mark.parametrize('model', ['Other/Office', 'Niimbot/B1', 'QL-800'])
+def test_another_demo_model_is_told_with_its_calibration_as_the_status_tells_them(tmp_path, model):
+    client = make_client(tmp_path, empty_repo=True, model='QL-810W')
+    answer = client.post(URL, data={'printer': 'simulation', 'demo_model': model}).get_json()
+    shown = demo(client)
+    assert (answer['model'], answer['takes']) == (shown['model'], shown['takes']) == (model, tape.takes(model))
+    assert answer.get('calibration_kind') == shown.get('calibration_kind')
+    assert ('calibration_kind' in answer) == (model != 'QL-800')
+    # Only where the model changed
+    assert 'model' not in client.post(URL, data={'printer': 'simulation', 'quality': 'fast'}).get_json()
+
+
 def test_the_demo_printer_has_the_roll_of_its_model(tmp_path):
     client = make_client(tmp_path, empty_repo=True, model='QL-800')
     # Assumed until a model or a roll is chosen, as for a printer that does not tell it

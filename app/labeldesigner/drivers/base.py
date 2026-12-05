@@ -18,6 +18,7 @@ _USB = re.compile(r'(usb|usbip|file)://|/dev/')
 # The last answer of each printer on Bluetooth and when it was asked, by
 # devices.lock_key(), see Driver.bluetooth_status()
 _last_answers: dict[str, tuple[float, dict]] = {}
+devices.forgetting.append(lambda key: _last_answers.pop(key, None))
 
 
 def network_status(device: str, model: str, red_support: bool = False) -> dict:
@@ -309,26 +310,29 @@ class Driver:
                 raise
             raise error.with_traceback(None) from None
         except self.errors as e:
-            # Looked for meanwhile, it is looked for again
-            if started >= devices.looked:
-                devices.note_answer(device, e, follows)
+            devices.note_answer(device, e, follows, started)
             raise
         devices.note_answer(device)
         return state
 
     def bluetooth_status(self, device: str, query, fresh: bool = False, le: bool = False) -> dict:
         """The status of a printer on bt://: its last answer from after the
-        label designer last looked for printers or a job, see ask_again(),
-        where that told no error, so that an error goes once it is fixed, else
+        label designer last looked for printers, of one that saves energy
+        after someone last asked it to or within devices.LOADED_AGE before the
+        label designer loaded, or a job, see ask_again(), where that
+        told no error and it answered since, so that an error goes once it is fixed, else
         what query() tells. A fresh query, from followed_status(), asks one
         whose connection is kept, so that the connection closes once no label
         designer follows it, but not one that saves energy, see
         devices.saves_energy(). Other printers are always asked. le: one
         reached on Bluetooth LE, see transports.ready_le()."""
         asked, state = _last_answers.get(devices.lock_key(device), (-1.0, None))
-        told = not fresh or devices.saves_energy(device)
+        saves = devices.saves_energy(device)
+        told = not fresh or saves
+        since = max(devices.asked_to_look, devices.loaded - devices.LOADED_AGE) if saves else devices.looked
         # Whatever its age while classic Bluetooth is searched, which paging it would end
-        if state and (told and not state.get('errors') and asked >= devices.looked or devices.classic_search.is_set()):
+        if state and (told and not state.get('errors') and asked >= since and not devices.unanswered_when_looked(device)
+                      or devices.classic_search.is_set()):
             return dict(state)
         if le:
             transports.ready_le(device)

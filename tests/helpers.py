@@ -16,7 +16,7 @@ from werkzeug.datastructures import FileStorage
 
 from app import create_app
 from config import Config
-from app.labeldesigner import print_queue
+from app.labeldesigner import print_queue, printer
 from app.labeldesigner.drivers import devices, transports
 from app.labeldesigner.routes import restore_print_queue
 
@@ -258,3 +258,29 @@ def connecting_meanwhile(seconds=2):
     finally:
         done.set()
         thread.join(2)
+
+
+class Arriving:
+    """A lock, e.g. printer._detecting, that tells each thread coming to it
+    by came before it takes it."""
+
+    def __init__(self):
+        self.lock, self.came = threading.Lock(), threading.Semaphore(0)
+
+    def __enter__(self):
+        self.came.release()
+        return self.lock.__enter__()
+
+    def __exit__(self, *exc):
+        return self.lock.__exit__(*exc)
+
+
+def search_ended(timeout: float = 5, started: bool = False):
+    """Waits for a search on Bluetooth a test left running, see
+    printer._bluetooth_thread; with started, one that must have started and
+    ended."""
+    search = printer._bluetooth_thread
+    assert search is not None or not started, 'No search on Bluetooth started'
+    if search is not None:
+        search.join(timeout)
+        assert not (started and search.is_alive()), 'The search on Bluetooth did not end'

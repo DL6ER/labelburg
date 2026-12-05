@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import sys
@@ -379,3 +380,11 @@ def test_the_app_alone_opens_no_print_queue(monkeypatch):
     monkeypatch.setattr(routes, 'restore_print_queue', opened.append)
     create_app()
     assert opened == []
+
+
+def test_the_label_designer_waits_for_the_printer_it_follows_over_twice_as_long_as_the_server():
+    # The server tells it within FOLLOW_WAIT, a lost answer is given up after the designer's wait
+    from app.labeldesigner import printer
+    with open(os.path.join(os.path.dirname(__file__), '..', 'app', 'static', 'designer', 'core.js'), encoding='utf-8') as fh:
+        wait = re.search(r'STATUS_WAITS\s*=\s*\{[^}]*\bfollow:\s*([\d\s*]+)', fh.read()).group(1)
+    assert math.prod(int(factor) for factor in wait.split('*')) / 1000 > 2 * printer.FOLLOW_WAIT

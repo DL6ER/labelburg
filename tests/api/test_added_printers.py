@@ -1,6 +1,7 @@
 """Printers added in the Settings: asked what they are first, kept on the
 server, listed and printed on like configured ones, as ADD_PRINTERS
 allows."""
+import errno
 import json
 import logging
 import os
@@ -116,6 +117,20 @@ def test_added_printer_is_removed(client, host):
     assert not usbip.connected(host.address())
     again = client.post(f'{API}/printers/remove', data={'printer': host.address()})
     assert (again.status_code, again.get_json()['message']) == (400, adding.NOT_ADDED)
+
+
+def test_added_printer_removed_is_asked_anew(client, host):
+    # e.g. added again: what it told before is gone with it
+    add(client, host.address(), 'Garage')
+    error, key = OSError(errno.EHOSTDOWN, 'Host is down'), devices.lock_key(host.address())
+    devices.note_answer(host.address(), error)
+    devices.look_again()
+    devices.note_answer(host.address(), error)
+    devices.note_unreached(host.address())
+    devices.status_cache[key] = {'errors': []}
+    client.post(f'{API}/printers/remove', data={'printer': 'garage'})
+    assert (devices.unanswered_before(host.address()), devices.unanswered_when_looked(host.address())) == (None, None)
+    assert key not in devices._unreached and key not in devices.status_cache
 
 
 def test_configured_printers_are_not_removed(client):
