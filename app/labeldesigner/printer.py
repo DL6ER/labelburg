@@ -626,7 +626,7 @@ def get_ptr_status(config: Config, added=()):
                 on_bluetooth = _bluetooth_printers()
                 now = time.time()
                 # Refresh cache every 10 seconds and after a look for printers
-                if _scan_began == seen and now - _last_scan_ts > 10 or devices.retried > _scan_began:
+                if (_scan_began == seen and now - _last_scan_ts > 10) or devices.retried > _scan_began:
                     began = time.monotonic()
                     logger.debug('Auto-detecting printers: scanning local USB and network')
                     found_list = []
