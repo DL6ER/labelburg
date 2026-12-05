@@ -455,24 +455,34 @@ def _usblp_printers() -> tuple[dict[str, tuple | None], list[dict], list[str]]:
     its raster commands: another printer may print it, a receipt printer cuts."""
     asked, other, hints = {}, [], []
     for dev in USB_PRINTER_DEVICES:
-        if not os.path.exists(dev):
-            continue
-        device_id = devices.usb_device_id(dev)
-        fields = devices.device_id_fields(device_id)
-        ids = devices.usb_ids(dev)
-        # Before a driver is looked for: an office printer gets no request of one
-        if unknown.office(fields):
-            logger.debug('Not asking %s, an office printer', dev)
-        elif (resolved := drivers.resolve(f'file://{dev}', 'Unknown'))[1] in drivers.MODELS:
-            asked[f'file://{dev}'] = resolved
-        elif unknown.asks_brother(fields, ids):
-            asked[f'file://{dev}'] = None
-        elif unknown.label_printer(fields, ids):
-            other.append(unknown.on_usb(device_id, ids))
-        else:
-            logger.debug('Not asking %s, a printer no driver here prints on', dev)
-            hints.append(unknown.left_out(unknown.on_usb(device_id, ids)))
+        if os.path.exists(dev):
+            _sort_usb(f'file://{dev}', devices.usb_device_id(dev), 'Unknown', asked, other, hints)
     return asked, other, hints
+
+
+def _sort_usb(spec: str, device_id: str, model: str, asked: dict, other: list, hints: list):
+    """Sorts a printer on usblp or PyUSB into those to ask, with their driver
+    and model where a driver knows them, the label printers no driver prints
+    on and the hints for the rest."""
+    fields = devices.device_id_fields(device_id)
+    ids = devices.usb_ids(spec)
+    # Before a driver is looked for: an office printer gets no request of one
+    if unknown.office(fields):
+        logger.debug('Not asking %s, an office printer', spec)
+        return
+    driver, found = drivers.resolve(spec, model, device_id=device_id)
+    # On PyUSB only where its driver reaches it, a VC-500W only through usblp
+    if spec.startswith('usb://') and not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
+        return
+    if found in drivers.MODELS:
+        asked[spec] = driver, found
+    elif unknown.asks_brother(fields, ids):
+        asked[spec] = None
+    elif unknown.label_printer(fields, ids):
+        other.append(unknown.on_usb(device_id, ids))
+    else:
+        logger.debug('Not asking %s, a printer no driver here prints on', spec)
+        hints.append(unknown.left_out(unknown.on_usb(device_id, ids)))
 
 
 def _other_usb_devices(listed) -> list[dict]:
@@ -705,18 +715,7 @@ def get_ptr_status(config: Config, added=()):
                     # The device IDs they told, also none, for this detection only
                     told_ids = dict(found_usb)
                     for spec, device_id in found_usb:
-                        fields = devices.device_id_fields(device_id)
-                        ids = devices.usb_ids(spec)
-                        driver, model = drivers.resolve(spec, fields.get('MDL', 'Unknown'), device_id=device_id)
-                        # Only where its driver reaches it, a VC-500W only through usblp
-                        if not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
-                            continue
-                        if model in drivers.MODELS or unknown.asks_brother(fields, ids):
-                            specs[spec] = None
-                        elif unknown.label_printer(fields, ids):
-                            other.append(unknown.on_usb(device_id, ids))
-                        elif not unknown.office(fields):
-                            hints.append(unknown.left_out(unknown.on_usb(device_id, ids)))
+                        _sort_usb(spec, device_id, devices.device_id_fields(device_id).get('MDL', 'Unknown'), specs, other, hints)
                     other += _other_usb_devices(listed)
                     # The same kind of printer twice is told once
                     hints = list(dict.fromkeys(hints))

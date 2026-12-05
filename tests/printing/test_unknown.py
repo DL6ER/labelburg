@@ -322,7 +322,7 @@ def test_office_printer_on_usblp_is_not_resolved_to_a_driver(usblp, monkeypatch)
     plug, client = usblp
     resolved = []
     real = printer.drivers.resolve
-    monkeypatch.setattr(printer.drivers, 'resolve', lambda device, *args: resolved.append(device) or real(device, *args))
+    monkeypatch.setattr(printer.drivers, 'resolve', lambda device, *args, **kwargs: resolved.append(device) or real(device, *args, **kwargs))
     plug('lp0', LASER, (0x04f9, 0x0042))
     status(client)
     assert 'file:///dev/usb/lp0' not in resolved and UsbPrinter.written == []
@@ -390,7 +390,7 @@ def test_usblp_printer_a_driver_knows_is_resolved_once(usblp, monkeypatch):
         'errors': [], 'path': device, 'model': model, 'status_type': 'Waiting to receive'})
     resolved = []
     real = printer.drivers.resolve
-    monkeypatch.setattr(printer.drivers, 'resolve', lambda device, *args: resolved.append(device) or real(device, *args))
+    monkeypatch.setattr(printer.drivers, 'resolve', lambda device, *args, **kwargs: resolved.append(device) or real(device, *args, **kwargs))
     plug('lp0', ids=(0x0922, 0x0020))
     assert [p['model'] for p in status(client)['printers']] == ['DYMO/LabelWriter-450', 'QL-800']
     assert resolved.count('file:///dev/usb/lp0') == 1
@@ -467,6 +467,16 @@ def test_printer_on_pyusb_no_driver_prints_on_is_reported(detected, pyusb):  # n
     assert 'S1234567890' not in str(found) and 'E78123' not in str(told['unknown'])
     assert told['hints'] == ['Found Acme Bar on USB, Labelburg cannot print on it']
     assert all(device.endpoints[1].written == [] for device in [epl, laser, *others])
+
+
+def test_office_printer_on_pyusb_is_not_resolved_to_a_driver(detected, pyusb, monkeypatch):  # noqa: F811
+    resolved = []
+    real = printer.drivers.resolve
+    monkeypatch.setattr(printer.drivers, 'resolve', lambda device, *args, **kwargs: resolved.append(device) or real(device, *args, **kwargs))
+    laser = Device(0x0042, serial='E78123', device_id=LASER)
+    pyusb.append(laser)
+    told = detected()
+    assert [p['path'] for p in told['printers']] == ['simulation'] and resolved == [] and laser.endpoints[1].written == []
 
 
 def test_other_devices_of_makers_of_label_printers_are_reported(detected, pyusb, tmp_path, monkeypatch):  # noqa: F811
