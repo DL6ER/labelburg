@@ -318,6 +318,16 @@ def test_office_printer_on_usblp_is_neither_asked_nor_reported(usblp):
     assert UsbPrinter.written == []
 
 
+def test_office_printer_on_usblp_is_not_resolved_to_a_driver(usblp, monkeypatch):
+    plug, client = usblp
+    resolved = []
+    real = printer.drivers.resolve
+    monkeypatch.setattr(printer.drivers, 'resolve', lambda device, *args: resolved.append(device) or real(device, *args))
+    plug('lp0', LASER, (0x04f9, 0x0042))
+    status(client)
+    assert 'file:///dev/usb/lp0' not in resolved and UsbPrinter.written == []
+
+
 @pytest.mark.parametrize('device_id, ids', HOST_BASED)
 def test_office_printer_drawn_for_by_the_computer_is_neither_asked_nor_reported(usblp, device_id, ids):
     plug, client = usblp

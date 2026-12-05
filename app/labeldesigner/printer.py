@@ -460,12 +460,13 @@ def _usblp_printers() -> tuple[dict[str, tuple | None], list[dict], list[str]]:
         device_id = devices.usb_device_id(dev)
         fields = devices.device_id_fields(device_id)
         ids = devices.usb_ids(dev)
-        if (resolved := drivers.resolve(f'file://{dev}', 'Unknown'))[1] in drivers.MODELS:
+        # Before a driver is looked for: an office printer gets no request of one
+        if unknown.office(fields):
+            logger.debug('Not asking %s, an office printer', dev)
+        elif (resolved := drivers.resolve(f'file://{dev}', 'Unknown'))[1] in drivers.MODELS:
             asked[f'file://{dev}'] = resolved
         elif unknown.asks_brother(fields, ids):
             asked[f'file://{dev}'] = None
-        elif unknown.office(fields):
-            logger.debug('Not asking %s, an office printer', dev)
         elif unknown.label_printer(fields, ids):
             other.append(unknown.on_usb(device_id, ids))
         else:
