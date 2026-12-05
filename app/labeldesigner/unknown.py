@@ -107,6 +107,13 @@ def brother(fields: dict) -> bool:
     return fields.get('MFG', '').strip().upper().startswith('BROTHER')
 
 
+def raster(fields: dict) -> bool:
+    """Whether a printer may take Brother's raster commands: it names none
+    or those, PT-CBP, whose status tells the model."""
+    commands = _commands(fields)
+    return not commands or any('PT-' in command.upper() for command in commands)
+
+
 def label_maker(ids: tuple[int, int]) -> bool:
     """Whether a USB device is one of a maker of label printers, see
     LABEL_MAKERS, and no other device of theirs."""

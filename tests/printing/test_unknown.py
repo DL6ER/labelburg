@@ -322,6 +322,14 @@ def test_usblp_printer_with_brothers_vendor_id_is_asked_also_where_its_device_id
     assert UsbPrinter.written == [('file:///dev/usb/lp0', STATUS_REQUEST)]
 
 
+def test_brother_printer_naming_other_commands_is_not_sent_brothers_status_request(usblp):
+    plug, client = usblp
+    # Neither Brother's raster commands nor a model of a driver
+    plug('lp0', 'MFG:Brother;CMD:BRZ;MDL:TD-2999;CLS:PRINTER;', (0x04f9, 0x20ff))
+    told = status(client)
+    assert [p['path'] for p in told['printers']] == ['simulation'] and UsbPrinter.written == []
+
+
 def test_usblp_printer_a_driver_knows_by_its_usb_ids_is_asked(usblp, monkeypatch):
     plug, client = usblp
     monkeypatch.setattr(dymo.DRIVER, 'status', lambda device, model, unconfirmed=False: {
