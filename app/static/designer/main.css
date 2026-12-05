@@ -88,6 +88,8 @@ small, .small { font-size: 12px; }
 .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; font-size: 15px; text-decoration: none; letter-spacing: -.01em; }
 .brand .mark { width: 28px; height: 28px; border-radius: 8px; background: var(--ink); color: var(--surface); display: grid; place-items: center; }
 .brand .mark svg { width: 17px; height: 17px; }
+/* Pages with nothing else in the top bar, e.g. the sign-in, keep the name */
+.top.plain .brand > span:last-child { display: inline; }
 .tabs { display: flex; gap: 2px; background: var(--surface-2); border-radius: 10px; padding: 3px; margin-left: 8px; }
 .tabs a { padding: 5px 12px; border-radius: 8px; color: var(--muted); font-size: 13.5px; text-decoration: none; }
 .tabs a:hover { color: var(--ink); }
@@ -135,6 +137,14 @@ small, .small { font-size: 12px; }
 .error-page { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 48px 16px; max-width: 640px; }
 .error-page h1 { margin: 0; font-size: 24px; }
 .error-page p { margin: 0; }
+/* The sign-in page: a card in the middle, on the phone the page itself */
+.signin-page { display: grid; place-items: center; padding: 48px 16px; }
+.signin-card { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 360px; padding: 28px 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--sh); }
+.signin-card h1 { margin: 0; font-size: 24px; }
+.signin { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 100%; max-width: 320px; }
+.signin .in { width: 100%; font-size: 14px; padding: 8px 10px; }
+.signin .bad { margin: 0; color: var(--bad); font-weight: 600; }
+.signin .btn { margin-top: 6px; }
 .ed { height: 100%; }
 .stage { position: relative; height: 100%; overflow: auto; display: flex; background-color: var(--stage); background-image: radial-gradient(var(--dots) 1px, transparent 1px); background-size: 18px 18px; }
 .center { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: safe center; padding: 112px 24px 64px; transition: margin-right .18s ease; }
@@ -699,6 +709,8 @@ textarea.scan-field { width: 100%; min-height: 96px; resize: none; padding: 14px
     .top { gap: 2px; padding: 0 8px 0 12px; }
     .brand { order: 0; margin-right: 6px; }
     .brand > span:last-child, .tabs, .top > .sp { display: none; }
+    .signin-page { place-items: start stretch; }
+    .signin-card { max-width: none; padding: 0; background: none; border: 0; border-radius: 0; box-shadow: none; }
     .pchip { order: 1; flex: 1; min-width: 0; max-width: none; margin-right: 4px; padding: 9px 12px; }
     .pchip small { display: none; }
     .search { order: 2; width: 40px; height: 40px; padding: 0; justify-content: center; background: transparent; }

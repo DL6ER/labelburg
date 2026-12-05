@@ -1,8 +1,9 @@
 """The addresses the server connects to for printers added in the Settings, as
-ADD_PRINTERS allows: local (the default), any or off. Labelburg has no login,
-so whoever reaches it could add a printer anywhere. Every address a host
-name resolves to is checked when a printer is added and again at each
-connection to it, which then goes to an address that was checked.
+ADD_PRINTERS allows: local (the default), any or off. Without
+LABELBURG_PASSWORD Labelburg has no login, so whoever reaches it could add a
+printer anywhere. Every address a host name resolves to is checked when a
+printer is added and again at each connection to it, which then goes to an
+address that was checked.
 Standard library only."""
 
 import contextlib

@@ -10,6 +10,7 @@ import re
 import pytest
 from PIL import Image
 
+from app import password
 from app.labeldesigner import mcp_tools, print_queue, printer, printer_settings, tape
 from app.labeldesigner.label import SMALL_CODE, SMALL_SIZED_CODE
 from tests.helpers import make_client
@@ -763,7 +764,97 @@ def test_with_a_token_only_requests_that_send_it_use_the_tools(client):
     assert response.status_code == 403
 
 
+@pytest.mark.parametrize('token', ['tökén', 'a=b', 'secret-token'])
+def test_a_token_is_taken_as_the_client_sends_it(client, token):
+    client.application.config['MCP_TOKEN'] = token
+    # A server hands over a header as its bytes decoded as Latin-1
+    assert call(client, 'tools/list', Authorization='Bearer ' + token.encode().decode('latin-1'))[0] == 200
+    assert call(client, 'tools/list', Authorization='bearer  ' + token.encode().decode('latin-1'))[0] == 200
+    assert call(client, 'tools/list', Authorization='Bearer ' + token[:-1])[0] == 401
+
+
+def test_spaces_around_the_token_are_no_part_of_it(client):
+    # As around the password, e.g. left in a compose file
+    client.application.config['MCP_TOKEN'] = ' secret-token\n'
+    assert call(client, 'tools/list', Authorization='Bearer secret-token')[0] == 200
+    assert '"mcp_token": true' in client.get('/labeldesigner/').get_data(as_text=True)
+    # Only spaces are no token
+    client.application.config['MCP_TOKEN'] = '   '
+    assert call(client, 'tools/list')[0] == 200
+    assert '"mcp_token": false' in client.get('/labeldesigner/').get_data(as_text=True)
+
+
 def test_the_previews_need_no_token(client):
     # Their address holds what they show, a chat loads them as images
     client.application.config['MCP_TOKEN'] = 'secret-token'
     assert client.get('/mcp/preview.png?r=nonsense').status_code == 400
+
+
+def test_with_a_password_and_no_token_the_tools_take_the_password(client, tmp_path):
+    client.application.config.update(LABELBURG_PASSWORD='secret', SECRET_KEY='test key')
+    basic = 'Basic ' + base64.b64encode(b'user:secret').decode()
+    for headers in ({}, {'Authorization': 'Bearer wrong'}, {'Authorization': 'secret'}, {'Authorization': basic}):
+        response = client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}, headers={**HEADERS, **headers})
+        assert response.status_code == 401 and response.headers['WWW-Authenticate'] == 'Bearer', headers
+    # Only a password sent as bearer token was a wrong one
+    assert password._state(client.application).wrong['password', '127.0.0.1'][0] == 1
+    assert call(client, 'tools/list', Authorization='Bearer secret')[0] == 200
+    # Its calls to the API need none
+    status, answer = call(client, 'tools/call', {'name': 'print_text', 'arguments': {'printer': 'Kitchen', 'count': 1, 'lines': ['x'], 'label_size': '62'}},
+                          Authorization='Bearer secret')
+    assert status == 200 and not answer['result'].get('isError') and printed(tmp_path) == 1
+
+
+def test_with_a_token_the_password_is_not_taken(client):
+    client.application.config.update(LABELBURG_PASSWORD='secret', MCP_TOKEN='secret-token', SECRET_KEY='test key')
+    assert call(client, 'tools/list', Authorization='Bearer secret')[0] == 401
+    assert call(client, 'tools/list', Authorization='Bearer secret-token')[0] == 200
+
+
+def test_with_a_password_only_the_previews_the_tools_made_are_answered(client):
+    client.application.config.update(LABELBURG_PASSWORD='secret', SECRET_KEY='test key')
+    status, answer = call(client, 'tools/call', {'name': 'preview_label', 'arguments': {'lines': ['x'], 'label_size': '62'}},
+                          Authorization='Bearer secret')
+    address = _address(answer['result']).removeprefix('http://localhost')
+    # The chat loads it without the password
+    image = client.get(address)
+    assert image.status_code == 200 and image.data == base64.b64decode(answer['result']['content'][1]['data'])
+    unsigned = address.split('&s=')[0]
+    for other in (unsigned, unsigned + '&s=' + '0' * 32, unsigned.replace('?r=', '?r=x') + address[len(unsigned):]):
+        response = client.get(other)
+        assert response.status_code == 401 and response.headers['WWW-Authenticate'] == 'Bearer', other
+    # Another password, other addresses
+    client.application.config['LABELBURG_PASSWORD'] = 'another'
+    assert client.get(address).status_code == 401
+
+
+
+@pytest.mark.parametrize('secrets', [{'LABELBURG_PASSWORD': 'secret'}, {'MCP_TOKEN': 'secret'}])
+def test_five_wrong_tokens_refuse_the_address_as_for_the_password(client, secrets):
+    client.application.config.update(SECRET_KEY='test key', **secrets)
+    for _ in range(4):
+        assert call(client, 'tools/list', Authorization='Bearer wrong')[0] == 401
+    response = client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}, headers={**HEADERS, 'Authorization': 'Bearer wrong'})
+    assert response.status_code == 429 and response.headers['Retry-After'] == '60'
+    assert response.get_json() == {'success': False, 'message': 'Too many tries. Try again in a minute.'}
+    assert call(client, 'tools/list', Authorization='Bearer secret')[0] == 429
+    # Counted with the sign-in of the label designer where it is its password
+    assert client.get('/labeldesigner/api/repository/list', headers={'Authorization': 'Bearer secret'}).status_code == (
+        429 if 'LABELBURG_PASSWORD' in secrets else 200)
+
+
+def test_wrong_tokens_refuse_only_the_endpoint(client):
+    client.application.config.update(SECRET_KEY='test key', LABELBURG_PASSWORD='password', MCP_TOKEN='token')
+    # e.g. a client still sending an old token
+    for _ in range(5):
+        call(client, 'tools/list', Authorization='Bearer old token')
+    assert call(client, 'tools/list', Authorization='Bearer token')[0] == 429
+    assert client.post('/signin', data={'password': 'password'}).status_code == 303
+
+
+def test_wrong_passwords_refuse_only_the_password(client):
+    client.application.config.update(SECRET_KEY='test key', LABELBURG_PASSWORD='password', MCP_TOKEN='token')
+    for _ in range(5):
+        client.post('/signin', data={'password': 'wrong'})
+    assert client.post('/signin', data={'password': 'password'}).status_code == 429
+    assert call(client, 'tools/list', Authorization='Bearer token')[0] == 200

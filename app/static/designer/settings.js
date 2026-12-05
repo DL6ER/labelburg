@@ -699,15 +699,19 @@ async function drawHistory(before = '') {
 
 function connections() {
     const root = location.origin + C.base, site = location.origin + C.base.replace(/\/labeldesigner$/, '');
+    // With LABELBURG_PASSWORD, programs that take no header send it in the
+    // address, as HTTP Basic
+    const signed = C.password ? `${location.protocol}//labelburg:<password>@${location.host}${C.base}` : root;
     const grocy = S.saved.find(s => s.title.toLowerCase() === 'grocy');
     const asn = `office/015-paperless-asn-17x54${S.lang === 'de' ? '-de' : ''}.json`;
     const mcp = `${site}/mcp`;
     return [
         {
             name: 'MCP for direct AI connections', icon: 'robot', doc: 'docs/mcp.md',
-            what: `AI assistants see the printers and the saved labels and print. ${C.mcp_token ? 'They need the token set as MCP_TOKEN.' : 'It has no login, keep it in your home network.'}`,
+            what: `AI assistants see the printers and the saved labels and print. ${C.mcp_token ? 'They need the token set as MCP_TOKEN.'
+                : C.password ? 'They need the password of this server.' : 'It has no login, keep it in your home network.'}`,
             lead: 'Assistants in the cloud, e.g. claude.ai or ChatGPT, cannot reach a server in your home network.',
-            rows: [['Address', mcp], ...(C.mcp_token ? [['Header', 'Authorization: Bearer <token>']] : [])],
+            rows: [['Address', mcp], ...(C.mcp_token ? [['Header', 'Authorization: Bearer <token>']] : C.password ? [['Header', 'Authorization: Bearer <password>']] : [])],
             // The setup of each client, as its documentation gives it for a
             // server reached over HTTP (see docs/mcp.md)
             clients: [
@@ -725,20 +729,20 @@ function connections() {
         {
             name: 'Homebox', doc: 'docs/homebox.md',
             what: 'Homebox gets the labels of items and locations from here, made for the tape in your printer, and prints them with its print button.',
-            rows: [['HBOX_LABEL_MAKER_LABEL_SERVICE_URL', `${root}/api/homebox`],
-                ['HBOX_LABEL_MAKER_PRINT_COMMAND', `wget -q -O - --header=Content-Type:image/png --post-file={{.FileName}} ${root}/api/homebox`]],
+            rows: [['HBOX_LABEL_MAKER_LABEL_SERVICE_URL', `${signed}/api/homebox`],
+                ['HBOX_LABEL_MAKER_PRINT_COMMAND', `wget -q -O - ${C.password ? '--auth-no-challenge ' : ''}--header=Content-Type:image/png --post-file={{.FileName}} ${signed}/api/homebox`]],
         },
         {
             name: 'Grocy', doc: 'docs/grocy.md',
             what: 'Grocy prints labels of products, stock entries, chores, recipes and batteries with your saved label "Grocy".',
-            rows: [['GROCY_LABEL_PRINTER_WEBHOOK', `${root}/api/repository/print?name=${encodeURIComponent(grocy ? grocy.name : 'Grocy.json')}`]],
+            rows: [['GROCY_LABEL_PRINTER_WEBHOOK', `${signed}/api/repository/print?name=${encodeURIComponent(grocy ? grocy.name : 'Grocy.json')}`]],
             note: grocy ? '' : 'Save a label as "Grocy" first, the template "Grocy" is a good start.',
             open: grocy ? null : S.demoList.find(d => d.title === 'Grocy' && d.language === S.lang) || S.demoList.find(d => d.title === 'Grocy'),
         },
         {
             name: 'Paperless-ngx', doc: 'docs/paperless.md',
             what: 'Labels with the next archive serial number (ASN), to stick on paper before it is scanned. Each label gets the next free number.',
-            rows: [['Print three ASN labels', `curl -X POST '${root}/api/demos/print?id=${asn}&print_count=3'`]],
+            rows: [['Print three ASN labels', `curl -X POST${C.password ? ' -H "Authorization: Bearer <password>"' : ''} '${root}/api/demos/print?id=${asn}&print_count=3'`]],
             note: 'With PAPERLESS_URL and PAPERLESS_TOKEN set for this server the numbers continue where those in Paperless end.',
         },
         {
@@ -805,6 +809,9 @@ DRAW.about = (box, report) => {
             <div class="set-stack"><div class="seg" role="group" aria-label="Appearance">${[['', 'Like the system', 'screen'], ['light', 'Light', 'sun'], ['dark', 'Dark', 'moon']].map(([v, n, i]) =>
                 `<button type="button" data-theme="${esc(v)}"${v === theme ? ' class="on" aria-pressed="true"' : ' aria-pressed="false"'}>${ic(i)}${esc(n)}</button>`).join('')}</div>
                 <small class="muted">Kept in this browser.</small></div>
+            ${C.password ? `<span class="k">Password</span>
+            <div class="set-stack"><form method="post" action="${esc(C.signout)}"><button class="btn soft sm" type="submit" id="setSignOut">Sign out</button></form>
+                <small class="muted">This browser asks for it again.</small></div>` : ''}
             <span class="k">Version</span>
             <div class="set-stack"><span class="set-val" id="setVersion">${version}</span>${b.date ? `<small class="muted">Built ${esc(b.date)}</small>` : ''}</div>
             <span class="k">Source code</span>

@@ -42,6 +42,9 @@ def test_references_resolve():
     collect(spec)
     assert refs
     for ref in refs:
+        if ref.startswith('#/components/responses/'):
+            assert ref.split('/')[-1] in spec['components']['responses'], ref
+            continue
         assert ref.startswith('#/components/schemas/') and ref.split('/')[-1] in schemas, ref
 
 
@@ -109,3 +112,20 @@ def test_a_busy_printer_names_both_reasons_of_the_refusal():
 def test_the_languages_of_dates_are_documented():
     spec = json.load(open(SPEC))
     assert spec['components']['schemas']['LabelSettings']['properties']['date_language']['enum'] == ['', *sorted(dates.LANGUAGES)]
+
+
+def test_every_request_but_the_webhook_may_be_refused_without_the_password():
+    # LABELBURG_PASSWORD is optional: no security is one of the choices
+    spec = json.load(open(SPEC))
+    assert spec['security'] == [{}, {'password': []}, {'passwordBasic': []}]
+    schemes = spec['components']['securitySchemes']
+    assert (schemes['password']['scheme'], schemes['passwordBasic']['scheme']) == ('bearer', 'basic')
+    for path, operations in spec['paths'].items():
+        for method, operation in operations.items():
+            if path == '/labeldesigner/api/webhook/print':
+                assert operation['security'] == [{'webhookPassword': []}]
+                continue
+            assert 'security' not in operation, (method, path)
+            assert operation['responses']['401'] == {'$ref': '#/components/responses/PasswordRequired'}, (method, path)
+            assert operation['responses']['429'] == {'$ref': '#/components/responses/TooManyTries'}, (method, path)
+

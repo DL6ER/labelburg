@@ -3,6 +3,7 @@ the saved labels and to print. The tools call the API of the app, so that
 they share its checks and its messages. It needs the mcp package, see
 requirements-mcp.txt and docs/mcp.md."""
 import base64
+import hashlib
 import hmac
 import json
 import logging
@@ -13,6 +14,7 @@ from importlib.util import find_spec
 
 from werkzeug.wrappers import Response
 
+from app import password
 from . import sheets, tape
 from .drivers.backends import _same_serial
 from .drivers.ipp import catalog
@@ -155,11 +157,17 @@ def label_size_for(model: str | None, label_size: str) -> str:
     return found[0]
 
 
-def preview_address(base_url: str, spec: dict) -> str:
+def preview_address(base_url: str, spec: dict, key: bytes | None = None) -> str:
     """The address of the image of the preview spec below base_url, the
-    address of the app with the path of a reverse proxy."""
+    address of the app with the path of a reverse proxy. Signed with key,
+    which LABELBURG_PASSWORD asks for."""
     encoded = base64.urlsafe_b64encode(json.dumps(spec, separators=(',', ':')).encode()).decode().rstrip('=')
-    return f'{base_url.rstrip("/")}{PREVIEW}?r={encoded}'
+    signed = f'&s={_signature(key, encoded)}' if key else ''
+    return f'{base_url.rstrip("/")}{PREVIEW}?r={encoded}{signed}'
+
+
+def _signature(key: bytes, encoded: str) -> str:
+    return hmac.new(key, encoded.encode(), hashlib.sha256).hexdigest()[:32]
 
 
 def _decoded(encoded: str) -> dict:
@@ -190,7 +198,8 @@ class Tools:
         from mcp.server.mcpserver.exceptions import ToolError
         trusted = self.app.config.get('TRUSTED_HOSTS')
         client = self.app.test_client()
-        response = client.open(API + path, method=method, base_url=f'http://{trusted[0] if trusted else "localhost"}', **kwargs)
+        response = client.open(API + path, method=method, base_url=f'http://{trusted[0] if trusted else "localhost"}',
+                               environ_base={'labelburg.internal': password.INTERNAL}, **kwargs)
         if response.mimetype == 'application/json':
             result = response.get_json()
             if response.status_code >= 400 or result.get('success') is False:
@@ -508,7 +517,7 @@ def _server(app):
         if request is None:
             return [text, *(Image(data=image, format='png') for image in images)]
         text = '\n'.join([text, 'Where you cannot show the images, put these Markdown images as they are into your answer:',
-                          *(f'![Label]({preview_address(str(request.base_url), spec)})' for spec in specs)])
+                          *(f'![Label]({preview_address(str(request.base_url), spec, password.link_key(app))})' for spec in specs)])
         # Home Assistant hands each result to its model as JSON text, image
         # data included, so it gets the addresses only
         if request.headers.get('user-agent', '').startswith('HomeAssistant/'):
@@ -640,29 +649,40 @@ class Endpoint:
             return self.wsgi_app(environ, start_response)
         if environ['PATH_INFO'] == PREVIEW:
             return self._preview(environ, start_response)
-        if not self._authorized(environ):
+        authorized = self._authorized(environ)
+        if authorized is None:
+            return password.refusal(429, password.TOO_MANY)(environ, start_response)
+        if not authorized:
             return Response('A valid bearer token is required', 401, {'WWW-Authenticate': 'Bearer'})(environ, start_response)
         with self._lock:
             if self._mcp is None:
                 self._mcp = self._start()
         return self._mcp(environ, start_response)
 
-    def _authorized(self, environ) -> bool:
-        """Whether a request may use the tools: always without MCP_TOKEN,
-        else with it as its bearer token. The previews need none, their
-        address holds what they show and the chat of an assistant loads
-        them as images."""
-        token = self.app.config.get('MCP_TOKEN')
-        if not token:
+    def _authorized(self, environ) -> bool | None:
+        """Whether a request sends MCP_TOKEN, else LABELBURG_PASSWORD, as its
+        bearer token where either is set; None where its address is refused."""
+        token, word = password.mcp_token(self.app), password.password(self.app)
+        if not (token or word):
             return True
-        given = environ.get('HTTP_AUTHORIZATION', '')
-        return hmac.compare_digest(given.encode('utf-8', 'surrogateescape'), f'Bearer {token}'.encode('utf-8'))
+        sent = password.sent(environ.get('HTTP_AUTHORIZATION', ''), basic=False)
+        if sent is None:
+            return False
+        # Wrong tokens refuse only the endpoint, wrong passwords also the sign-in
+        if token:
+            return password.attempt(self.app, environ.get('REMOTE_ADDR'), sent, token, of='MCP_TOKEN')
+        return password.attempt(self.app, environ.get('REMOTE_ADDR'), sent, word)
 
     def _preview(self, environ, start_response):
         from urllib.parse import parse_qs
         from mcp.server.mcpserver.exceptions import ToolError
+        query = parse_qs(environ.get('QUERY_STRING', ''))
+        encoded, key = query.get('r', [''])[0], password.link_key(self.app)
+        # With LABELBURG_PASSWORD only the addresses the tools made
+        if key and not hmac.compare_digest(query.get('s', [''])[0].encode(), _signature(key, encoded).encode()):
+            return Response('A valid signature is required', 401, {'WWW-Authenticate': 'Bearer'})(environ, start_response)
         try:
-            spec = _decoded(parse_qs(environ.get('QUERY_STRING', '')).get('r', [''])[0])
+            spec = _decoded(encoded)
             response = Response(Tools(self.app).preview(spec), mimetype='image/png')
         except (ValueError, ToolError) as e:
             response = Response(str(e), 400)

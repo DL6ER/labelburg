@@ -47,9 +47,9 @@ class Config(object):
     # added in the Settings of the label designer: 'local' only at addresses
     # of the local network, 'any' also elsewhere, 'off' not at all, printers
     # added before are then not used. Anyone who reaches the label designer
-    # can add them, there is no login. The same holds for network printers
-    # requests name by their address that are neither configured, added nor
-    # found by the search.
+    # can add them, with LABELBURG_PASSWORD set anyone who knows it. The same
+    # holds for network printers requests name by their address that are
+    # neither configured, added nor found by the search.
     ADD_PRINTERS = 'local'
 
     # Number of reverse proxies in front of the server whose X-Forwarded-For,
@@ -117,6 +117,16 @@ class Config(object):
     # offered, e.g. a few chosen ones linked into it.
     FONT_FOLDER = ''
     SYSTEM_FONTS = True
+
+    # A password for the label designer and the API, none when empty. Browsers
+    # sign in, programs send it as "Authorization: Bearer <password>" or by
+    # HTTP Basic with any user name. Not asked for by the webhook, which has
+    # WEBHOOK_PASSWORD, nor by the MCP endpoint where MCP_TOKEN is set.
+    LABELBURG_PASSWORD = ''
+
+    # Signs the cookies of a sign-in. Left unset, a key is made once and kept
+    # in the file .secret_key in the folder of the labels.
+    SECRET_KEY = None
 
     # Webhook print endpoint password. The webhook is disabled when empty.
     # Generate a secure password with:
