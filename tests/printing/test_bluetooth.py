@@ -169,12 +169,16 @@ def test_adapters_on_with_classic_bluetooth_are_read_again_once_one_is_gone(mana
     assert classic_adapters_on(devices.looked) == [adapter(0)]
 
 
+def refused(*args):
+    raise PermissionError(errno.EPERM, 'Operation not permitted')
+
+
 def test_adapters_that_cannot_be_read_are_told_once_while_they_stay_so(management, monkeypatch, caplog):
     # None on at first, then read again after each look, e.g. once the
     # container lost the right to
     fake = management(controllers=())
     assert classic_adapters_on() == []
-    monkeypatch.setattr(bluetooth.socket, 'socket', lambda *args: (_ for _ in ()).throw(PermissionError(errno.EPERM, 'Operation not permitted')))
+    monkeypatch.setattr(bluetooth.socket, 'socket', refused)
     with caplog.at_level(logging.INFO, logger=bluetooth.__name__):
         for _ in range(3):
             assert classic_adapters_on(looked=time.monotonic() + 1) == []
@@ -184,10 +188,21 @@ def test_adapters_that_cannot_be_read_are_told_once_while_they_stay_so(managemen
     # Readable again, then not
     monkeypatch.setattr(bluetooth.socket, 'socket', fake)
     assert classic_adapters_on(looked=time.monotonic() + 1) == []
-    monkeypatch.setattr(bluetooth.socket, 'socket', lambda *args: (_ for _ in ()).throw(PermissionError(errno.EPERM, 'Operation not permitted')))
+    monkeypatch.setattr(bluetooth.socket, 'socket', refused)
     with caplog.at_level(logging.INFO, logger=bluetooth.__name__):
         assert classic_adapters_on(looked=time.monotonic() + 1) == []
     assert caplog.text.count('cannot be read') == 2
+
+
+def test_adapters_that_cannot_be_read_by_two_threads_at_once_are_told_once(monkeypatch, caplog):
+    monkeypatch.setattr(bluetooth.socket, 'socket', refused)
+    with caplog.at_level(logging.INFO, logger=bluetooth.__name__):
+        reading = [threading.Thread(target=classic_adapters_on) for _ in range(2)]
+        for thread in reading:
+            thread.start()
+        for thread in reading:
+            thread.join(2)
+    assert not any(thread.is_alive() for thread in reading) and caplog.text.count('cannot be read') == 1
 
 
 class Silent(Management):
@@ -198,7 +213,6 @@ class Silent(Management):
 
 
 def test_adapters_that_tell_nothing_meanwhile_are_still_told_once_as_unreadable(monkeypatch, caplog):
-    refused = lambda *args: (_ for _ in ()).throw(PermissionError(errno.EPERM, 'Operation not permitted'))
     silent = Silent()
     monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: ([], [], []))
     monkeypatch.setattr(bluetooth, 'ADAPTERS_WAIT', 0.01)
@@ -207,6 +221,57 @@ def test_adapters_that_tell_nothing_meanwhile_are_still_told_once_as_unreadable(
             monkeypatch.setattr(bluetooth.socket, 'socket', socket_)
             assert classic_adapters_on(looked=time.monotonic() + 1) == []
     assert caplog.text.count('cannot be read') == 1
+
+
+class LookedMeanwhile(Management):
+    """The label designer looks for printers while the adapters are read."""
+
+    def send(self, data):
+        if struct.unpack_from('<H', data)[0] == 0x0004:
+            self.looked = time.monotonic()
+        return super().send(data)
+
+
+def test_adapters_read_while_the_label_designer_looked_are_read_again(monkeypatch):
+    fake = LookedMeanwhile(settings={0: ON | bluetooth.BR_EDR})
+    monkeypatch.setattr(bluetooth.socket, 'socket', fake)
+    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: (r if fake.incoming else [], [], []))
+    assert classic_adapters_on() == classic_adapters_on(fake.looked) == [adapter(0)]
+    assert len([op for op, _, _ in fake.sent if op == 0x0003]) == 2
+
+
+class ReadLaterMeanwhile(Management):
+    """Another thread reads the adapters while these are read, and is done first."""
+
+    def send(self, data):
+        if struct.unpack_from('<H', data)[0] == 0x0004:
+            bluetooth._read = self.later = (time.monotonic(), time.monotonic() + 60, {})
+        return super().send(data)
+
+
+def test_adapters_read_are_not_kept_over_those_another_thread_began_reading_later(monkeypatch):
+    fake = ReadLaterMeanwhile(settings={0: ON | bluetooth.BR_EDR})
+    monkeypatch.setattr(bluetooth.socket, 'socket', fake)
+    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: (r if fake.incoming else [], [], []))
+    assert classic_adapters_on() == [adapter(0)] and bluetooth._read is fake.later
+
+
+class ForgottenMeanwhile(Management):
+    """An adapter is gone while these are read."""
+
+    def send(self, data):
+        if struct.unpack_from('<H', data)[0] == 0x0004:
+            bluetooth.forget_adapters()
+        return super().send(data)
+
+
+def test_adapters_read_while_they_were_forgotten_are_not_kept(monkeypatch):
+    fake = ForgottenMeanwhile(settings={0: ON | bluetooth.BR_EDR})
+    monkeypatch.setattr(bluetooth.socket, 'socket', fake)
+    monkeypatch.setattr(bluetooth.select, 'select', lambda r, w, x, t=None: (r if fake.incoming else [], [], []))
+    # Told, but read again by the next one
+    assert classic_adapters_on() == [adapter(0)] and classic_adapters_on() == [adapter(0)]
+    assert len([op for op, _, _ in fake.sent if op == 0x0003]) == 2
 
 
 class SlowAdapter(Management):
@@ -236,8 +301,6 @@ def test_adapters_one_of_which_did_not_tell_what_it_is_are_read_again_soon(monke
 
 
 def test_adapters_on_with_classic_bluetooth_are_none_where_they_cannot_be_read(monkeypatch):
-    def refused(*args):
-        raise PermissionError(errno.EPERM, 'Operation not permitted')
     monkeypatch.setattr(bluetooth.socket, 'socket', refused)
     assert classic_adapters_on() == []
 

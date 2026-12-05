@@ -61,8 +61,10 @@ _read: tuple[float, float, dict[int, tuple[str, int]]] | None = None
 ADAPTERS_KEPT = 60.0
 # Seconds they are kept where an adapter did not tell what it is in time
 PARTLY_KEPT = 10.0
-# Whether the log already tells that they cannot be read, see _powered()
+# Whether the log already tells that they cannot be read, see _keep()
 _told_unreadable = False
+# One thread at a time keeps or forgets them
+_keeping = threading.Lock()
 
 
 def _command(op: int, index: int, params: bytes = b'') -> bytes:
@@ -136,32 +138,57 @@ def classic_adapters(looked: float = 0.0) -> list[str]:
 
 
 def forget_adapters():
-    """An adapter is gone: they are read again."""
+    """An adapter is gone or none reached a printer: they are read again,
+    also where a read began before, see _keep()."""
     global _read
-    _read = None
+    with _keeping:
+        now = time.monotonic()
+        _read = (now, now, {})
 
 
 def _powered(looked: float) -> dict[int, tuple[str, int]]:
-    global _read, _told_unreadable
-    now, read = time.monotonic(), _read
-    if read is not None and now < read[1] and read[0] >= looked:
+    read = _read
+    if read is not None and time.monotonic() < read[1] and read[0] >= looked:
         return read[2]
+    started = time.monotonic()
     try:
         with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as sock:
             sock.bind((HCI_DEV_NONE, HCI_CHANNEL_CONTROL))
-            return _powered_adapters(sock)
+            return _read_adapters(sock, started)
     except OSError as e:
-        # Told once while they stay unreadable
-        logger.log(logging.DEBUG if _told_unreadable else logging.INFO, 'The Bluetooth adapters cannot be read: %s', e)
-        _told_unreadable, _read = True, (now, now + ADAPTERS_KEPT, {})
+        _keep(started, {}, None, e)
         return {}
 
 
-def _powered_adapters(sock) -> dict[int, tuple[str, int]]:
-    """The adapters that are on, by index in the order the kernel takes
-    them in: their address and settings, kept for _powered() where all told
-    them."""
+def _read_adapters(sock, started: float | None = None) -> dict[int, tuple[str, int]]:
+    """_powered_adapters(), kept, of a read that began at started, now if None."""
+    started = time.monotonic() if started is None else started
+    powered, complete = _powered_adapters(sock)
+    _keep(started, powered, complete)
+    return powered
+
+
+def _keep(started: float, powered: dict[int, tuple[str, int]], complete: bool | None, error: OSError | None = None):
+    """Keep the adapters of a read that began at started, see _powered_adapters(),
+    unless they were forgotten or another thread began reading since."""
     global _read, _told_unreadable
+    told = None
+    with _keeping:
+        if error is not None:
+            # Told once while they stay unreadable
+            told, _told_unreadable = logging.DEBUG if _told_unreadable else logging.INFO, True
+        elif complete is not None:
+            _told_unreadable = False
+        if _read is None or _read[0] <= started:
+            _read = (started, started + (ADAPTERS_KEPT if complete or error else PARTLY_KEPT), powered)
+    if told is not None:
+        logger.log(told, 'The Bluetooth adapters cannot be read: %s', error)
+
+
+def _powered_adapters(sock) -> tuple[dict[int, tuple[str, int]], bool | None]:
+    """The adapters that are on, by index in the order the kernel takes
+    them in: their address and settings. Whether each told what it is, None
+    where none answered."""
     sock.send(_command(READ_INDEX_LIST, HCI_DEV_NONE))
     adapters, unasked, order = {}, None, []
     deadline = time.monotonic() + ADAPTERS_WAIT
@@ -189,12 +216,7 @@ def _powered_adapters(sock) -> dict[int, tuple[str, int]]:
                     adapters[at] = (_address(params[3:9]), settings)
         except struct.error:
             continue
-    powered = {index: adapters[index] for index in order if index in adapters}
-    if unasked is not None:
-        _told_unreadable = False
-    now = time.monotonic()
-    _read = (now, now + (ADAPTERS_KEPT if unasked == set() else PARTLY_KEPT), powered)
-    return powered
+    return {index: adapters[index] for index in order if index in adapters}, None if unasked is None else not unasked
 
 
 def _device(params: bytes, classic: bool = False) -> dict:
@@ -236,7 +258,7 @@ def _discover(timeout: float, classic: bool) -> tuple[list[dict], bool]:
     try:
         with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as sock:
             sock.bind((HCI_DEV_NONE, HCI_CHANNEL_CONTROL))
-            adapters = {index: address for index, (address, settings) in _powered_adapters(sock).items() if settings & LOW_ENERGY}
+            adapters = {index: address for index, (address, settings) in _read_adapters(sock).items() if settings & LOW_ENERGY}
             for at in adapters:
                 kinds[at] = (LE | CLASSIC) if classic else LE
                 sock.send(_command(START_DISCOVERY, at, bytes([kinds[at]])))

@@ -32,6 +32,8 @@ RFCOMM_CHANNEL = 1
 NOT_PAIRED = (errno.EACCES, getattr(errno, 'EBADE', errno.EACCES))
 # How Linux tells that the adapter bound to is removed or off
 ADAPTER_GONE = (errno.EHOSTUNREACH, errno.ENETDOWN, errno.ENODEV, errno.EADDRNOTAVAIL)
+# How a printer on classic Bluetooth that was reached refuses or drops a connection
+PRINTER_ANSWERS = (errno.ECONNREFUSED, errno.ECONNRESET)
 # The adapter that last reached each printer on classic Bluetooth, by address
 _paged_through: dict[str, str] = {}
 # Seconds a connection set up giving way takes to stop, see connect()
@@ -57,14 +59,14 @@ def connect(s: socket.socket, address: tuple, classic: bool = False):
     is, and stops as soon as devices.wanted() says so. On Bluetooth LE
     closing s ends it, on classic Bluetooth cancel_paging()."""
     if not devices.gives_way():
-        try:
-            with devices.bluetooth_turn:
+        with devices.bluetooth_turn:
+            try:
                 s.connect(address)
-        except TimeoutError:
-            # Its adapter pages on otherwise, e.g. while another one is tried
-            if classic:
-                cancel_paging(address[0])
-            raise
+            except TimeoutError:
+                # Its adapter pages on otherwise, also once the next one has the turn
+                if classic:
+                    cancel_paging(address[0])
+                raise
         return
     timeout = s.gettimeout()
     with devices.bluetooth_turn.if_free():
@@ -163,7 +165,11 @@ def rfcomm(device: str, channel: int) -> socket.socket:
         if adapter != socket.BDADDR_ANY:
             _paged_through[mac] = adapter
         return s
-    raise _first_told(errors)
+    told = _first_told(errors)
+    # None reached it: e.g. one switched on again meanwhile
+    if _told_rank(told) > 1:
+        bluetooth.forget_adapters()
+    raise told
 
 
 def _paging_order(mac: str, adapters: list[str]) -> list[str]:
@@ -184,17 +190,26 @@ def _forget_adapter(mac: str, adapter: str):
 
 
 def _first_told(errors: list[OSError]) -> OSError:
-    """What paging told, the most telling first: an adapter that reached the
-    printer but is not paired, any other answer of it, that it is switched
-    off, a timeout, then gone adapters."""
-    for told in (lambda e: isinstance(e, backends.NotPaired), lambda e: e.errno not in (errno.EHOSTDOWN, None, *ADAPTER_GONE),
-                 lambda e: e.errno == errno.EHOSTDOWN, lambda e: e.errno not in ADAPTER_GONE):
-        for error in errors:
-            if told(error):
-                return error
+    """What paging told, the most telling first, see _told_rank()."""
+    error = min(errors, key=_told_rank)
+    if error.errno not in ADAPTER_GONE:
+        return error
     gone = OSError(errno.EHOSTUNREACH, 'No Bluetooth adapter reaches the printer')
-    gone.__cause__ = errors[-1]
+    gone.__cause__ = error
     return gone
+
+
+def _told_rank(error: OSError) -> int:
+    """An adapter that reached the printer but is not paired, an answer of the
+    printer, that it is switched off, anything else, e.g. a timeout, then
+    gone adapters."""
+    if isinstance(error, backends.NotPaired):
+        return 0
+    if error.errno in PRINTER_ANSWERS:
+        return 1
+    if error.errno == errno.EHOSTDOWN:
+        return 2
+    return 4 if error.errno in ADAPTER_GONE else 3
 
 
 def _rfcomm_through(adapter: str, address: tuple[str, int]) -> socket.socket:
