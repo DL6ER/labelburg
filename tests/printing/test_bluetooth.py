@@ -278,6 +278,25 @@ def test_status_query_that_waited_for_a_detection_lists_a_printer_found_on_bluet
     assert told == {'first': [], 'second': [(f'bt://{B1}', 'Niimbot/B1')]}
 
 
+def test_printer_found_on_bluetooth_as_a_detection_began_is_listed_by_the_next_status_query(detecting, monkeypatch):
+    # The search ended after the detection took the printers found, which lists none
+    client, searches, release = detecting
+    monkeypatch.setattr(printer, '_bluetooth_searched', time.monotonic())
+    found, ended = printer._bluetooth_printers, []
+
+    def taken():
+        printers = found()
+        if not ended:
+            ended.append(1)
+            with printer._bluetooth_lock:
+                printer._bluetooth[f'bt://{B1}'] = 'Niimbot/B1'
+                monkeypatch.setattr(printer, '_bluetooth_found', time.monotonic())
+        return printers
+    monkeypatch.setattr(printer, '_bluetooth_printers', taken)
+    assert _listed(client)[0] == []
+    assert _listed(client)[0] == [(f'bt://{B1}', 'Niimbot/B1')]
+
+
 def test_bluetooth_is_searched_again_only_when_looking_for_printers(detecting, monkeypatch):
     client, searches, release = detecting
     monkeypatch.setattr(printer, 'BLUETOOTH_INTERVAL', 0)

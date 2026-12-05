@@ -426,7 +426,7 @@ def _red_support(model: str) -> bool:
 
 _last_scan_ts = 0
 # When the last detection began, on the clock of devices.retried: a look for
-# printers made since is told by the next status query
+# printers or a search on Bluetooth that ended since is told by the next status query
 _scan_began = 0.0
 # When the last search on Bluetooth ended, on the same clock
 _bluetooth_found = 0.0
@@ -625,11 +625,12 @@ def get_ptr_status(config: Config, added=()):
             # printers, or detects again where a look for printers came after it began
             seen = _scan_began
             with _detecting:
+                # Before the printers found on Bluetooth: a search ending meanwhile is listed next time
+                began = time.monotonic()
                 on_bluetooth = _bluetooth_printers()
                 now = time.time()
                 # Refresh cache every 10 seconds, after a look for printers and a search on Bluetooth
                 if (_scan_began == seen and now - _last_scan_ts > 10) or max(devices.retried, _bluetooth_found) > _scan_began:
-                    began = time.monotonic()
                     logger.debug('Auto-detecting printers: scanning local USB and network')
                     found_list = []
                     # usblp's devices on Linux, then the printers PyUSB finds
