@@ -16,7 +16,7 @@ from werkzeug.datastructures import FileStorage
 
 from app import create_app
 from config import Config
-from app.labeldesigner import print_queue
+from app.labeldesigner import print_queue, printer
 from app.labeldesigner.drivers import devices, transports
 from app.labeldesigner.routes import restore_print_queue
 
@@ -278,6 +278,5 @@ class Arriving:
 def search_ended(timeout: float = 5):
     """Waits for a search on Bluetooth a test left running, see
     printer._bluetooth_thread."""
-    from app.labeldesigner import printer
     if printer._bluetooth_thread is not None:
         printer._bluetooth_thread.join(timeout)

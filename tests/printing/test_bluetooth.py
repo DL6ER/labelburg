@@ -205,7 +205,6 @@ def detecting(tmp_path, monkeypatch):
     monkeypatch.setattr(printer.bluetooth, 'discover', discover)
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
-    monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
     monkeypatch.setattr(devices, 'looked', 0.0)
@@ -222,7 +221,7 @@ def _listed(client):
 
 
 def _searched(client):
-    printer._bluetooth_thread.join(5)
+    search_ended()
     printer._last_scan_ts = 0
 
 
@@ -260,7 +259,7 @@ def test_status_query_that_waited_for_a_detection_lists_a_printer_found_on_bluet
     second.start()
     assert arriving.came.acquire(timeout=5) and arriving.came.acquire(timeout=5)
     release.set()
-    printer._bluetooth_thread.join(5)
+    search_ended()
     go_on.set()
     first.join(5)
     second.join(5)
@@ -304,7 +303,7 @@ def test_printer_found_on_bluetooth_before_a_detection_took_them_is_not_detected
 
 
 def test_a_search_on_bluetooth_a_test_left_running_is_waited_for(monkeypatch):
-    # By no_known_printers once the test ended, see search_ended()
+    # search_ended() waits until it ended, as no_known_printers does after each test
     go_on, ended = threading.Event(), threading.Event()
 
     def search():
@@ -313,9 +312,15 @@ def test_a_search_on_bluetooth_a_test_left_running_is_waited_for(monkeypatch):
     thread = threading.Thread(target=search, daemon=True)
     monkeypatch.setattr(printer, '_bluetooth_thread', thread)
     thread.start()
-    threading.Timer(0.2, go_on.set).start()
-    search_ended()
-    assert ended.is_set()
+    timer = threading.Timer(0.2, go_on.set)
+    timer.start()
+    try:
+        search_ended()
+        assert ended.is_set()
+    finally:
+        timer.cancel()
+        go_on.set()
+        thread.join(5)
 
 
 def test_bluetooth_is_searched_again_only_when_looking_for_printers(detecting, monkeypatch):

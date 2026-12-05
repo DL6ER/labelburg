@@ -17,7 +17,7 @@ from app.labeldesigner import bluetooth, drivers, printer, refusals, routes
 from app.labeldesigner.drivers import devices, escpos, niimbot, progress, transports, tspl
 from app.labeldesigner.drivers.escpos import protocol as escpos_protocol
 from app.labeldesigner.drivers.tspl import protocol as tspl_protocol
-from tests.helpers import closed, closing_soon, make_client, outcome
+from tests.helpers import closed, closing_soon, make_client, outcome, search_ended
 from tests.printing.test_bluetooth import Management, event, found
 from tests.printing.test_escpos import QUIET, Usblp as EscposUsblp
 from tests.printing.test_transports import PRINTER_CLASS, class_of_device
@@ -379,7 +379,6 @@ def nearby(tmp_path, monkeypatch):
     monkeypatch.setattr(printer, 'BLUETOOTH_INTERVAL', 0)
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
-    monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     monkeypatch.setattr(devices, 'found_usb_printers', lambda: ([], []))
     monkeypatch.setattr(devices, 'looked', 0.0)
@@ -398,7 +397,7 @@ def nearby(tmp_path, monkeypatch):
 def listed(client, look=False):
     """The printers the detection lists once its search on Bluetooth ended."""
     client.get(STATUS + ('?look=1' if look else ''))
-    printer._bluetooth_thread.join(5)
+    search_ended()
     printer._last_scan_ts = 0
     return [(p['path'], p['model'], p['errors']) for p in client.get(STATUS).get_json()['printers'] if p['path'] != 'simulation']
 
@@ -469,7 +468,6 @@ def searches(tmp_path, monkeypatch):
     monkeypatch.setattr(printer.bluetooth, 'discover', discover)
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
-    monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(devices, 'looked', 0.0)
     client = make_client(tmp_path)
     client.application.config['PRINTER_PRINTER'] = '?'
@@ -488,7 +486,7 @@ def looked_for_while_searching(client, release) -> list:
 
 def errors_once_searched(client, release) -> list:
     release.set()
-    printer._bluetooth_thread.join(5)
+    search_ended()
     return [p['errors'] for p in client.get(STATUS).get_json()['printers'] if p['path'] == DEVICE]
 
 
@@ -654,7 +652,6 @@ def test_b1_found_on_bluetooth_prints_without_a_model_named(tmp_path, monkeypatc
     monkeypatch.setattr(printer.bluetooth, 'discover', lambda timeout, classic=False: [b1])
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
-    monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(niimbot.DRIVER, 'status', lambda device, model, unconfirmed=False: {
         'errors': [], 'path': device, 'model': model, 'status_type': 'Reply to status request'})
     printed = []

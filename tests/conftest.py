@@ -82,6 +82,7 @@ def printer_output(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def no_known_printers(monkeypatch):
     # What one test found stays out of the next
+    monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(printer, '_cached_printers', [])
     monkeypatch.setattr(printer, '_found', {})
     monkeypatch.setattr(printer, '_cached_hints', [])
@@ -111,8 +112,10 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(bluetooth, '_refused', {})
     monkeypatch.setattr(bluetooth, '_counted', None)
     yield
-    # Also a search on Bluetooth it left running, before monkeypatch forgets it
+    # A search on Bluetooth the test started ended with it, before monkeypatch forgets it
+    search = printer._bluetooth_thread
     search_ended()
+    assert search is None or not search.is_alive(), 'A search on Bluetooth outlived the test'
 
 
 @pytest.fixture(autouse=True)

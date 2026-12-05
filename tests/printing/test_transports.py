@@ -21,7 +21,7 @@ from app.labeldesigner import bluetooth, drivers, printer, printer_settings, ref
 from app.labeldesigner.drivers import backends, devices, niimbot, transports
 from app.labeldesigner.drivers.base import Driver
 from app.labeldesigner.drivers.brother import commands as brother_commands, models as brother_models, raster as brother_raster, usb as brother_usb
-from tests.helpers import EXAMPLE_FORMDATA, closed, closing_soon, connecting_meanwhile, make_client, outcome
+from tests.helpers import closed, closing_soon, connecting_meanwhile, EXAMPLE_FORMDATA, make_client, outcome, search_ended
 from tests.printing.test_bluetooth import Management, event, found
 from tests.printing.test_niimbot import FakePrinter, Rfcomm, RfcommSocket
 from tests.printing.test_niimbot_ble import NIIMBOT, LePrinter
@@ -1794,14 +1794,13 @@ def searches(tmp_path, monkeypatch):
     monkeypatch.setattr(printer.bluetooth, 'discover', discover)
     monkeypatch.setattr(printer, '_bluetooth', {})
     monkeypatch.setattr(printer, '_bluetooth_searched', None)
-    monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(devices, 'looked', 0.0)
     client = make_client(tmp_path)
     client.application.config['PRINTER_PRINTER'] = '?'
 
     def search(look=False):
         client.get('/labeldesigner/api/printer_status' + ('?look=1' if look else ''))
-        printer._bluetooth_thread.join(5)
+        search_ended()
         return kinds[-1]
     return search, kinds
 
