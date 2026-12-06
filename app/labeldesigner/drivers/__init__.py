@@ -81,6 +81,26 @@ def told_model(device_id: str) -> str | None:
     return next((model for driver in DRIVERS if (model := driver.model_in(device_id))), None)
 
 
+def _kept(driver: Driver, named: str, told: Told) -> str:
+    """The model of a printer of the driver asked for as named whose address
+    or device ID names told: named where told is the same printer of another
+    resolution, shown alike, and names none, else the model told."""
+    alike = driver.shown_as.get(named, named) == driver.shown_as.get(told.model, told.model)
+    return named if alike and not told.resolution else told.model
+
+
+def told_as(model: str | None, device_id: str) -> str | None:
+    """The model a device ID names, see told_model(), but model where that
+    is the same printer of another resolution and the device ID names none,
+    as resolve() keeps it, e.g. TD-2350D-300 for MDL:TD-2350D."""
+    told = told_model(device_id)
+    named = canonical(model) if model else None
+    driver = _BY_MODEL.get(named)
+    if told and driver is not None and told in driver.models and (claimed := driver.told(device_id)):
+        return _kept(driver, named, claimed)
+    return told
+
+
 def described_model(description: str) -> str | None:
     """The model an SNMP system description names, None if it is no printer
     of a driver."""
@@ -121,8 +141,7 @@ def resolve(device: str, model: str, assumed: bool = False) -> tuple[Driver, str
     named = canonical(model)
     chosen = None if assumed else _BY_MODEL.get(named)
     if chosen and (told := _claim(chosen, device, device_id)):
-        alike = chosen.shown_as.get(named, named) == chosen.shown_as.get(told.model, told.model)
-        return chosen, named if alike and not told.resolution else told.model
+        return chosen, _kept(chosen, named, told)
     for driver in DRIVERS:
         told = _claim(driver, device, device_id)
         if told and (told.command_set or chosen is None):

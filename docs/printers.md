@@ -10,6 +10,8 @@ Every printer Labelburg prints on, with its labels and how it connects. How to s
 | Brother | QL-500, QL-550, QL-560\*, QL-570, QL-580N, QL-600, QL-650TD, QL-700\*, QL-710W, QL-720NW | up to 62 mm wide |
 | Brother | QL-800, QL-810W\*, QL-820NWB | up to 62 mm wide, also black/red |
 | Brother | QL-1050, QL-1060N, QL-1100\*, QL-1110NWB, QL-1115NWB | up to 103 mm wide, e.g. 4 x 6 in shipping labels |
+| Brother | TD-2020, TD-2120N, TD-2125N, TD-2125NWB, TD-2130N, TD-2135N, TD-2135NWB, TD-2310D, TD-2320D, TD-2320DSA, TD-2350D, TD-2350DSA (USB or network) | 57 and 58 mm wide rolls and die-cut labels from 30 x 30 to 60 x 60 mm, torn off, on the TD-2310D to TD-2350DSA also cut with the cutter unit |
+| Brother | TD-4210D, TD-4215D, TD-4410D, TD-4415D, TD-4420DN, TD-4425DN, TD-4455DNWB, TD-4520DN, TD-4525DN, TD-4550DNWB, TD-4555DNWB (USB or network) | 58 to 102 mm wide rolls and die-cut labels up to 4 x 6 in, torn off or cut with the cutter unit |
 | Brother | VC-500W\* | 9 to 50 mm wide ZINK tape in full color, about 40 s per label |
 | DYMO | LabelWriter 450, 450 Turbo, 450 Twin Turbo, 450 Duo (label side), 4XL, SE450 (USB) | DYMO die-cut thermal labels, e.g. 28 x 89 mm address and 54 x 101 mm shipping labels, also 4 x 6 in on the 4XL, torn off |
 | Epson | ESC/POS receipt printers (USB, network or Bluetooth), e.g., the TM-T20II\* and TM-T20III\*, also the TM-P20, TM-P20II, TM-P60II, TM-P80, TM-P80II, TM-m10, TM-m30, TM-m30II, TM-m30III and TM-m50 on Bluetooth, and those of other makers that report ESC/POS, shown with the name they report, but not the dot-matrix TM-U models | 80 and 58 mm receipt paper, cut, or torn off on printers without a cutter such as the TM-P20, with as much blank paper before each receipt as the cutter is away from the head |
@@ -31,3 +33,5 @@ Labelburg finds printers plugged in with USB by itself, most network printers to
 Office printers print on sheets of labels, A4 ones like Avery L7160 or Herma 4226 and US Letter ones like Avery 5160, or on plain paper with thin lines to cut along. Add one in the Settings as "Office printer" and choose the number on the pack of your sheets. A print can start at any label of a sheet, and Labelburg remembers where the last one ended.
 
 The PT-D410, PT-D460BT, PT-D610BT, PT-E310BT and PT-E560BT, for which Brother publishes no command reference, get the jobs [ptouch-print](https://github.com/probonopd/ptouch-print) sends them. They are known on USB by their product IDs `0x20df`, `0x20e0`, `0x20e1`, `0x2201` and `0x2203`, take labels of at most 300 mm (PT-D) or 999 mm (PT-E) and are not told to cut: the automatic cutter of the PT-D610BT and PT-E560BT cuts after each label, the others are cut by hand.
+
+A TD-2310D to TD-2350DSA that does not tell whether it prints at 300 dpi, neither on the network nor in its status, is taken as the one of 203 dpi. For one of 300 dpi, name its model in `PRINTERS`, e.g., `TD-2350D-300=tcp://192.168.1.94`, see [Setup](setup.md).

@@ -8,7 +8,7 @@ import pytest
 
 from app.labeldesigner import bluetooth, print_queue, print_store, printer
 from app.labeldesigner.drivers import base, devices, transports, usbip
-from app.labeldesigner.drivers.brother import usb
+from app.labeldesigner.drivers.brother import network as brother_network, usb
 from app.labeldesigner.drivers import escpos as escpos_driver
 from app.labeldesigner.drivers.escpos import protocol as escpos
 
@@ -96,6 +96,7 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(printer, '_last_states', {})
     monkeypatch.setattr(printer, '_status_queries', {})
     monkeypatch.setattr(devices, 'status_cache', {})
+    monkeypatch.setattr(brother_network, '_told_models', {})
     monkeypatch.setattr(devices, 'saving_energy', frozenset())
     monkeypatch.setattr(base, '_last_answers', {})
     monkeypatch.setattr(transports, '_kept', {})

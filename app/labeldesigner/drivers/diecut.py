@@ -53,16 +53,27 @@ def labels(prefix: str, dpi: int, head_dots: int, models: tuple, sizes: tuple) -
         return Label(f'{prefix}{width}x{length}', (width, length), FormFactor.DIE_CUT, total,
                      (min(total[0], head_dots), total[1]), 0, models=tuple(models), gap=GAP)
     made = tuple(label(width, length) for width, length in sizes)
-    _PAPERS.update((size.identifier, size.tape_size) for size in made)
+    note_papers(made)
     return made
 
 
-def label_for(label_size: str, labels: tuple, model: str) -> str:
+def note_papers(made: tuple[Label, ...]):
+    """Note the paper of label sizes made otherwise than by labels(), see
+    label_for()."""
+    _PAPERS.update((size.identifier, size.tape_size) for size in made)
+
+
+def label_for(label_size: str, labels: tuple, model: str, papers: dict[str, tuple[int, int]] | None = None) -> str:
     """The label size of labels that a printer of the model prints a label
     made for label_size on: the same paper, also of another driver's die-cut
-    labels, e.g. tspl102x152 for zpl102x152, else label_size."""
-    paper = _PAPERS.get(label_size)
-    return next((label.identifier for label in labels if label.tape_size == paper and model in label.models), label_size)
+    labels, e.g. tspl102x152 for zpl102x152, else label_size. papers: the
+    paper of sizes only the driver asking takes as such, where it is not
+    their tape size."""
+    papers = papers or {}
+    paper = papers.get(label_size) or _PAPERS.get(label_size)
+    return next((label.identifier for label in labels
+                 if (papers.get(label.identifier) or _PAPERS.get(label.identifier, label.tape_size)) == paper
+                 and model in label.models), label_size)
 
 
 def measured(length: int, dpi: int = 203) -> int | None:

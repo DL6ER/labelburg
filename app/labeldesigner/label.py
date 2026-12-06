@@ -505,6 +505,8 @@ class SimpleLabel:
         self._shared_layouts = layouts
         # An endless label of a given length is laid out like a die-cut one
         self._fixed_length = fixed_length
+        # See lengthen()
+        self._min_length = 0
         self._layouts: dict = {}
         self._text_key = ''
         self._text_scale = 1.0
@@ -923,7 +925,32 @@ class SimpleLabel:
             img = flag_strip(img, self._flag_wrap, self._flag_dpi, along)
             # Its parts are on both labels
             self.parts += [dict(part, box=flag_box(part['box'], half, self._flag_wrap, along)) for part in self.parts]
+        # The whole flag, as printing lengthens it: its wrap stays in its middle
+        if self._min_length and self._label_type == LabelType.ENDLESS_LABEL:
+            img = self._lengthened(img)
         return img.rotate(180) if self.turned else img
+
+    def lengthen(self, dots: int):
+        """Makes an endless label at least dots long along the tape, its
+        content in the middle, e.g. as the cutter of a TD printer cuts it
+        off, see printer.cut_shortest()."""
+        self._min_length = dots
+
+    def _lengthened(self, img: Image.Image) -> Image.Image:
+        """img at least min_length long along the tape, it and its parts in
+        the middle."""
+        along = 0 if self._label_orientation == LabelOrientation.ROTATED else 1
+        missing = self._min_length - img.size[along]
+        if missing <= 0:
+            return img
+        size, offset = list(img.size), [0, 0]
+        size[along], offset[along] = self._min_length, missing // 2
+        lengthened = Image.new(img.mode, tuple(size), 'white')
+        lengthened.paste(img, tuple(offset))
+        dx, dy = offset
+        self.parts = [dict(part, box=[part['box'][0] + dx, part['box'][1] + dy, part['box'][2] + dx, part['box'][3] + dy])
+                      for part in self.parts]
+        return lengthened
 
     def _generate_label(self, drawn: bool = True):
         """The label drawn. Not drawn, it is laid out and refused as drawing
