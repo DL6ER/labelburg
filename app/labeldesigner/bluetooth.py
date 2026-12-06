@@ -21,8 +21,9 @@ READ_INDEX_LIST, READ_INFO, START_DISCOVERY, STOP_DISCOVERY, CONFIRM_NAME = 0x00
 COMMAND_COMPLETE, COMMAND_STATUS, DEVICE_FOUND, DISCOVERING = 0x0001, 0x0002, 0x0012, 0x0013
 # Public and random LE addresses, and classic Bluetooth (BR/EDR)
 LE, CLASSIC = 0x06, 0x01
-# The advertising field of the class of device
+# The advertising fields of the class of device and of manufacturer data
 CLASS_OF_DEVICE = 0x0d
+MANUFACTURER = 0xff
 # Searching both, the kernel searches LE for 5.12 s, then classic Bluetooth
 # for as long
 CLASSIC_SEARCH = 11.0
@@ -37,6 +38,13 @@ POWERED, LOW_ENERGY, BR_EDR = 1 << 0, 1 << 9, 1 << 7
 # The adapter that heard each device best at the last search that found it,
 # by the device's address
 heard_by: dict[str, str] = {}
+# Whether each printer on Bluetooth LE has a random address, by its address,
+# see random_address(); not other devices, many change their random address
+_random: dict[str, bool] = {}
+# Those a connection guessed, and whether a printer whose kind of address no
+# search told is tried with a random one next, see guess_random()
+_guessed: set[str] = set()
+_random_next: dict[str, bool] = {}
 # Seconds a device on Bluetooth LE no search heard is searched for
 FIND_WAIT = 3.0
 # Seconds a connection waits at most for a search of Bluetooth LE that runs,
@@ -94,13 +102,18 @@ def adapter_for(address: str) -> str:
 def adapter_reaching(address: str, looked: float = 0.0, wait: float = SEARCH_WAIT) -> str:
     """adapter_for() a device on Bluetooth LE, searched for first where more
     than one adapter is on, once until a look at looked. Waits wait seconds at
-    most for a search that runs, whose result may tell it."""
+    most for a search that runs, whose result may tell it. Notes its kind of
+    address where the search heard it, see note_random()."""
     address = address.upper()
     if _to_search(address, looked) and _adapters(looked) > 1 and _searching.acquire(timeout=wait if wait > 0 else -1, blocking=wait > 0):
         try:
             if _to_search(address, looked):
                 began = time.monotonic()
-                if _discover(FIND_WAIT, False)[1]:
+                found, ran = _discover(FIND_WAIT, False)
+                for device in found:
+                    if device['address'] == address and device['le']:
+                        note_random(address, device['random'])
+                if ran:
                     _sought[address] = began
                 else:
                     _refused[address] = began + REFUSED_AGAIN
@@ -114,10 +127,48 @@ def _to_search(address: str, looked: float) -> bool:
             and time.monotonic() >= _refused.get(address, float('-inf')))
 
 
+def random_address(address: str) -> bool | None:
+    """Whether a printer on Bluetooth LE has a random address, as a search
+    or a connection found, see note_random(), None if neither did."""
+    return _random.get(address.upper())
+
+
+def note_random(address: str, random: bool, guessed: bool = False):
+    """Note whether a printer on Bluetooth LE has a random address, e.g. as
+    a search listed it, guessed where a connection reached it so."""
+    address = address.upper()
+    _random[address] = random
+    (_guessed.add if guessed else _guessed.discard)(address)
+    _random_next.pop(address, None)
+
+
+def guess_random(address: str) -> bool:
+    """Whether to try a printer whose kind of address no search told with a
+    random one, else with its public one: the other kind after each try that
+    reached no printer, see missed()."""
+    return _random_next.get(address.upper(), False)
+
+
+def missed(address: str, random: bool):
+    """A try at the random or public address of a printer reached none."""
+    _random_next[address.upper()] = not random
+
+
 def forget(address: str):
     """A device not reached through the adapter that heard it, e.g. one
     removed since: it is searched for again."""
     heard_by.pop(address.upper(), None)
+
+
+def removed(address: str):
+    """A printer removed, e.g. from the settings: forget() it, and guess its
+    kind of address afresh where a connection guessed it."""
+    address = address.upper()
+    forget(address)
+    _random_next.pop(address, None)
+    if address in _guessed:
+        _guessed.discard(address)
+        _random.pop(address, None)
 
 
 def search_seconds(timeout: float, classic: bool) -> float:
@@ -220,15 +271,16 @@ def _powered_adapters(sock) -> tuple[dict[int, tuple[str, int]], bool | None]:
 
 
 def _device(params: bytes, classic: bool = False) -> dict:
-    """A device of a Device Found event: its address, its name and the
-    128-bit UUIDs of its services, as far as it advertises them. With
-    classic, also whether it is on classic Bluetooth and its class of
-    device, None where it tells none."""
+    """A device of a Device Found event: its address, whether that is a
+    random one, its name, the 128-bit UUIDs of its services and its
+    manufacturer data, each with its company ID, as far as it advertises
+    them. With classic, also whether it is on classic Bluetooth and its
+    class of device, None where it tells none."""
     fields = _fields(params[14:14 + struct.unpack_from('<H', params, 12)[0]])
     name = (fields.get(0x09) or fields.get(0x08) or [b''])[0].decode('utf-8', 'replace').strip('\x00 ')
     services = [block[i:i + 16] for block in fields.get(0x06, []) + fields.get(0x07, []) for i in range(0, len(block) - 15, 16)]
-    device = {'address': _address(params), 'name': name,
-              'le': params[6] in (1, 2), 'services': services}
+    device = {'address': _address(params), 'random': params[6] == 2, 'name': name,
+              'le': params[6] in (1, 2), 'services': services, 'manufacturer': fields.get(MANUFACTURER, [])}
     if classic:
         told = (fields.get(CLASS_OF_DEVICE) or [b''])[0]
         device.update(classic=params[6] == 0, device_class=int.from_bytes(told, 'little') if len(told) == 3 else None)
@@ -293,6 +345,8 @@ def _discover(timeout: float, classic: bool) -> tuple[list[dict], bool]:
                         known = found.setdefault(device['address'], device)
                         known['name'] = device['name'] or known['name']
                         known['services'] = known['services'] + [s for s in device['services'] if s not in known['services']]
+                        known['manufacturer'] = known['manufacturer'] + [d for d in device['manufacturer'] if d not in known['manufacturer']]
+                        known['random'] = known['random'] or device['random']
                         if classic:
                             # A device on both is found on each
                             known['le'], known['classic'] = known['le'] or device['le'], known['classic'] or device['classic']

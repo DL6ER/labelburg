@@ -266,7 +266,7 @@ def note_answer(device_specifier: str, error: Exception | None = None, followed:
         if error is not None and started is not None and started < max(retried, _forgotten.get(key, 0.0)):
             return
         # One that saves energy is asked again on a look and a print anyway
-        if code in NOT_FOUND or isinstance(error, NotPaired) or (followed and code in DROPPED) \
+        if code in NOT_FOUND or isinstance(error, (NotPaired, Refused)) or (followed and code in DROPPED) \
                 or error is not None and key in saving_energy:
             asked = time.monotonic()
             if code in DROPPED and key not in _unanswered:
@@ -659,6 +659,20 @@ NO_LE = 'Printers on Bluetooth LE need Python 3.14 or newer'
 
 class NoBluetoothLe(OSError):
     """Python before 3.14 has no L2CAP addresses of Bluetooth LE."""
+
+
+# The reasons of Refused, which their drivers add, see not_sent_messages()
+refused_reasons: list[str] = []
+
+
+class Refused(OSError):
+    """A printer that answered as no printer of its model does, e.g. one of
+    another protocol: told by reason, one of refused_reasons, and asked
+    again as one that did not answer, see note_answer()."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
 NOT_SENT = 'Could not send the label to the printer'
 NOT_SENT_LOGGED = f'{NOT_SENT}, the log of the server names the reason'
 OTHER_PRINTER_ONLY = 'Give this printer the model Other/IPP'
@@ -684,6 +698,8 @@ def unanswered_reason(error: Exception) -> str:
         return NOT_PAIRED
     if isinstance(error, NoBluetoothLe):
         return NO_LE
+    if isinstance(error, Refused):
+        return error.reason
     if isinstance(error, reach.NotAllowed):
         return reach.NOT_ALLOWED
     if isinstance(error, OtherPrinterOnly):
@@ -708,7 +724,8 @@ def not_sent(error: Exception) -> str:
 
 def not_sent_messages() -> tuple[str, ...]:
     """Every text not_sent() gives, for the fixed messages of refusals.py."""
-    reasons = dict.fromkeys([text for _, text in _UNANSWERED] + [NO_LIBUSB, NO_LE, NOT_PAIRED, reach.NOT_ALLOWED, OTHER_PRINTER_ONLY, ipp.RAW_PORT, ipp.NOT_ON_IPP])
+    reasons = dict.fromkeys([text for _, text in _UNANSWERED] + [NO_LIBUSB, NO_LE, NOT_PAIRED, reach.NOT_ALLOWED, OTHER_PRINTER_ONLY, ipp.RAW_PORT, ipp.NOT_ON_IPP]
+                            + refused_reasons)
     return (*(f'{NOT_SENT}: {reason}' for reason in reasons), NOT_SENT_LOGGED)
 
 
@@ -733,7 +750,8 @@ def log_unanswered(device_specifier: str, error: Exception):
 def failed_printer_state(device_specifier: str, error: Exception, model: str = 'Unknown') -> dict:
     """Status of a printer that did not answer the status query: model,
     media and name from its last answer, if there was one, else the name of
-    its device ID, and the error."""
+    its device ID, and the error; of one that refused it, see Refused, as of
+    one that answered with that error."""
     known = status_cache.get(lock_key(device_specifier), {})
     state = {
         'path': device_specifier,
@@ -745,7 +763,7 @@ def failed_printer_state(device_specifier: str, error: Exception, model: str = '
         'red_roll': known.get('red_roll'),
         'colors': known.get('colors') or {},
         'errors': [unanswered(error)],
-        'status_type': FAILED_STATUS_TYPE,
+        'status_type': status_type([error.reason]) if isinstance(error, Refused) else FAILED_STATUS_TYPE,
         'phase_type': 'Unknown',
     }
     name = known.get('device_name')

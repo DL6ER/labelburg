@@ -418,6 +418,73 @@ def test_the_printers_mtu_request_is_answered(b1, le):
     assert any(pdu[0] == 0x03 for pdu in le.sent)
 
 
+class Unpaired(LePrinter):
+    """A printer that answers the search for its characteristics with an
+    error of the attribute protocol: 0x05 (insufficient authentication) or
+    0x0f (insufficient encryption), as one does that wants to be paired,
+    until its link is encrypted where it is paired. The security asked for,
+    as (level, option, value) of setsockopt()."""
+
+    def __init__(self, code, paired=False, refused=None):
+        super().__init__(FakePrinter())
+        self.code, self.paired, self.security, self.secured = code, paired, [], False
+        # The errno the kernel refuses more security with, e.g. EINVAL
+        self.refused = refused
+
+    def setsockopt(self, level, option, value):
+        self.security.append((level, option, value))
+        if self.refused:
+            raise OSError(self.refused, os.strerror(self.refused))
+        self.secured = self.paired
+
+    def send(self, pdu):
+        if pdu[0] != 0x08 or self.secured:
+            return super().send(pdu)
+        self.sent.append(pdu)
+        self.incoming.append(bytes([0x01, 0x08]) + pdu[1:3] + bytes([self.code]))
+        return len(pdu)
+
+
+# Medium security of the kernel, encrypted: SOL_BLUETOOTH, BT_SECURITY,
+# struct bt_security
+ENCRYPTED = (274, 4, bytes([2, 0]))
+
+
+@pytest.mark.parametrize('code', [0x05, 0x0c, 0x0f])
+def test_b1_that_wants_to_be_paired_is_told_so(b1, monkeypatch, code):
+    # Insufficient authentication, key size or encryption: asked once more
+    # on an encrypted link first
+    peer = Unpaired(code)
+    monkeypatch.setattr(protocol.socket, 'socket', peer)
+    assert b1.get(STATUS).get_json()['printers'][0]['errors'] == ['Pair the printer with this computer first']
+    assert peer.security == [ENCRYPTED]
+
+
+def test_b1_whose_link_is_as_secure_as_the_kernel_makes_it_is_told_to_be_paired(b1, monkeypatch):
+    # The kernel refuses more security, e.g. with EINVAL: not a socket error
+    peer = Unpaired(0x05, paired=True, refused=errno.EINVAL)
+    monkeypatch.setattr(protocol.socket, 'socket', peer)
+    assert b1.get(STATUS).get_json()['printers'][0]['errors'] == ['Pair the printer with this computer first']
+    assert peer.security == [ENCRYPTED]
+
+
+def test_b1_refusing_its_authorization_is_not_told_to_be_paired(b1, monkeypatch):
+    # Pairing does not end insufficient authorization (0x08)
+    peer = Unpaired(0x08, paired=True)
+    monkeypatch.setattr(protocol.socket, 'socket', peer)
+    assert b1.get(STATUS).get_json()['printers'][0]['errors'] != ['Pair the printer with this computer first']
+    assert peer.security == []
+
+
+@pytest.mark.parametrize('code', [0x05, 0x0f])
+def test_b1_paired_since_is_reached_on_an_encrypted_link(b1, monkeypatch, code):
+    # The kernel encrypts it with the keys of the pairing once asked to
+    peer = Unpaired(code, paired=True)
+    monkeypatch.setattr(protocol.socket, 'socket', peer)
+    assert b1.get(STATUS).get_json()['printers'][0]['errors'] == []
+    assert peer.security == [ENCRYPTED]
+
+
 def test_the_niimbot_characteristic_is_found_where_the_printer_has_it(b1, monkeypatch):
     peer = LePrinter(FakePrinter(), value=0x0031)
     monkeypatch.setattr(protocol.socket, 'socket', peer)

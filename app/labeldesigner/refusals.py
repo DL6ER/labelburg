@@ -113,6 +113,7 @@ MESSAGES = (
     IMAGE_MODE_REFUSED,
     UNKNOWN_MODEL,
     *devices.not_sent_messages(),
+    *devices.refused_reasons,
     devices.OTHER_PRINTER_ONLY,
     ipp.NOT_ON_IPP,
     PRINTER_BUSY,
