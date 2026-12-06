@@ -16,7 +16,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlparse, urlsplit
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
@@ -54,6 +54,9 @@ REFUSED = 'Wrong or missing password'
 # Bytes of a password sent at most, a longer one is wrong, unless the one
 # set is longer
 MAX_SENT = 1024
+# Rounds of the key derivations of the sign-in, the preview links and what a
+# password sent is compared by
+DIGEST_ROUNDS = 10_000
 TOO_MANY = 'Too many tries. Try again in a minute.'
 _now = time.monotonic
 
@@ -80,7 +83,8 @@ class _State:
         self.key = None
         self.worked = None
         self.counting = threading.Lock()
-        # Of each secret by its name: itself, its hash and the most bytes sent
+        # Of each secret by its name: itself, what it is compared by and the
+        # most bytes sent
         self.secrets: dict[str, tuple[str, bytes, int]] = {}
         # By the secret and the client address
         self.wrong: OrderedDict[tuple[str, str], tuple[int, float]] = OrderedDict()
@@ -123,7 +127,12 @@ def _worked(app, word: str) -> _Worked:
     state = _state(app)
     worked = state.worked
     if worked is None or worked.word != word:
-        worked = state.worked = _Worked(secret_key(app), word)
+        key = secret_key(app)
+        # Made by one request, the others take it
+        with state.lock:
+            worked = state.worked
+            if worked is None or worked.word != word:
+                worked = state.worked = _Worked(key, word)
     return worked
 
 
@@ -185,7 +194,8 @@ def _bytes(word: str) -> bytes:
 
 
 def _digest(key: bytes, purpose: bytes, word: str) -> bytes:
-    return hmac.new(key, purpose + b'\0' + _bytes(word), hashlib.sha256).digest()
+    # A key derivation, made once for each key and password
+    return hashlib.pbkdf2_hmac('sha256', _bytes(word), key + b'\0' + purpose, DIGEST_ROUNDS)
 
 
 def link_key(app) -> bytes | None:
@@ -235,31 +245,38 @@ def sent(header: str, basic: bool = True, bare: bool = False) -> bytes | None:
     return None
 
 
-def _hashed(value: bytes, longest: int) -> bytes | None:
-    """The hash value is compared by, None for one longer than longest,
-    which is wrong without hashing it."""
-    return hashlib.sha256(value).digest() if len(value) <= longest else None
+def _comparable(key: bytes, value: bytes) -> bytes:
+    # Of the same length whatever was sent, so that a comparison tells
+    # nothing of the length, keyed with the key of this server
+    return hashlib.pbkdf2_hmac('sha256', value, key, DIGEST_ROUNDS)
 
 
-def _hashed_secret(state: _State, of: str, secret: str) -> tuple[bytes, int]:
-    """The hash of the secret named of and the most bytes a value sent for
-    it may have, worked out once for each secret."""
+def _within(key: bytes, value: bytes, longest: int) -> bytes | None:
+    """What value is compared by, None for one longer than longest, which is
+    wrong without comparing it."""
+    return _comparable(key, value) if len(value) <= longest else None
+
+
+def _secret(state: _State, key: bytes, of: str, secret: str) -> tuple[bytes, int]:
+    """What the secret named of is compared by and the most bytes a value
+    sent for it may have, worked out once for each secret."""
     kept = state.secrets.get(of)
     if kept is None or kept[0] != secret:
         raw = _bytes(secret)
-        kept = state.secrets[of] = (secret, hashlib.sha256(raw).digest(), max(MAX_SENT, len(raw)))
+        kept = state.secrets[of] = (secret, _comparable(key, raw), max(MAX_SENT, len(raw)))
     return kept[1], kept[2]
 
 
 def _matches(given: bytes | None, secret: bytes) -> bool:
-    # Hashes are compared, they have the same length
     return given is not None and hmac.compare_digest(given, secret)
 
 
-def same(given: bytes, secret: str) -> bool:
-    """Whether given is secret, compared as the password is but not counted."""
-    raw = _bytes(secret)
-    return _matches(_hashed(given, max(MAX_SENT, len(raw))), hashlib.sha256(raw).digest())
+def same(given: bytes, secret: str, of: str) -> bool:
+    """Whether given is secret, the one named of, compared as the password
+    is but not counted."""
+    state, key = _state(current_app), secret_key(current_app)
+    secret, longest = _secret(state, key, of, secret)
+    return _matches(_within(key, given, longest), secret)
 
 
 def _client(address: str | None) -> str:
@@ -272,13 +289,23 @@ def _client(address: str | None) -> str:
     return str(ip.ipv4_mapped or ip) if ip.version == 6 else str(ip)
 
 
+def _refused(state: _State, address: tuple[str, str]) -> bool:
+    count, last = state.wrong.get(address, (0, 0.0))
+    return count >= TRIES and _now() - last < LOCKOUT
+
+
 def attempt(app, address: str | None, given: bytes, secret: str, of: str = 'password') -> bool | None:
     """Whether given is secret, the one named of. None where the client
     address is refused for too many wrong ones of it, also with this one;
     the right one starts anew. Each secret is counted on its own."""
     state, address = _state(app), (of, _client(address))
-    secret, longest = _hashed_secret(state, of, secret)
-    given = _hashed(given, longest)
+    # A refused client is refused before anything is derived of what it sent
+    with state.counting:
+        if _refused(state, address):
+            return None
+    key = secret_key(app)
+    secret, longest = _secret(state, key, of, secret)
+    given = _within(key, given, longest)
     # Checked, compared and counted at once: guesses sent in parallel are
     # counted before any of them is answered
     with state.counting:
@@ -366,13 +393,16 @@ def signin():
         abort(404)
     worked = _worked(current_app, word)
     target = local_target(request.values.get('next'))
+    back = url_for('labeldesigner.index')
+    if target and not urlparse(target).netloc:
+        back = target
     if request.method == 'GET':
         if _signed_in(worked):
-            return redirect(target or url_for('labeldesigner.index'), 303)
+            return redirect(back, 303)
         return render_template('signin.html', target=target or '', told=None)
     right = attempt(current_app, request.remote_addr, request.form.get('password', '').encode('utf-8'), word)
     if right:
-        response = redirect(target or url_for('labeldesigner.index'), 303)
+        response = redirect(back, 303)
         response.set_cookie(value=worked.signer.dumps(worked.signin), max_age=MAX_AGE, **_cookie(worked))
         return response
     if right is None:

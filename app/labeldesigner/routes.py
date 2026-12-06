@@ -4095,7 +4095,7 @@ def webhook_print():
     given = request.form.get('password', '') or jdata.get('password', '')
     provided = (password_sent(request.headers.get('Authorization', ''), basic=False, bare=True)
                 or (given.encode('utf-8') if isinstance(given, str) else b''))
-    if not provided or not same(provided, webhook_password):
+    if not provided or not same(provided, webhook_password, 'WEBHOOK_PASSWORD'):
         return _fail('Unauthorized', 401)
 
     # Collect images from request: multipart file uploads first, otherwise

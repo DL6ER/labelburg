@@ -344,17 +344,14 @@ def test_guesses_sent_at_once_are_counted_before_they_are_answered(client, monke
     assert answers.count(False) == 4 and answers.count(None) == 16
 
 
-def test_a_long_password_sent_is_wrong_without_hashing_it_while_others_wait(client, monkeypatch):
-    hashed = []
-    sha256 = password.hashlib.sha256
-
-    def counted(value=b''):
-        hashed.append(len(value))
-        return sha256(value)
-    monkeypatch.setattr(password.hashlib, 'sha256', counted)
+def test_a_long_password_sent_is_wrong_without_comparing_it(client, monkeypatch):
+    compared = []
+    comparable = password._comparable
+    monkeypatch.setattr(password, '_comparable', lambda key, value: compared.append(len(value)) or comparable(key, value))
     assert client.post('/signin', data={'password': 'x' * 5_000_000}).status_code == 401
     assert client.get(URL, headers={'Authorization': 'Bearer ' + 'x' * 1025}).status_code == 401
-    assert max(hashed) < 1025
+    assert client.get(URL, headers={'Authorization': 'Bearer ' + 'x' * 1024}).status_code == 401
+    assert max(compared) == 1024
     # Up to 1024 bytes are taken
     client.application.config['LABELBURG_PASSWORD'] = 'x' * 1024
     assert client.get(URL, headers={'Authorization': 'Bearer ' + 'x' * 1024}).status_code == 200
@@ -374,24 +371,32 @@ def test_a_token_set_longer_than_1024_bytes_is_taken(client):
     assert response.status_code == 200
 
 
-def test_the_hash_of_the_password_set_is_worked_out_once(client, monkeypatch):
-    hashed = []
-    sha256 = password.hashlib.sha256
-    monkeypatch.setattr(password.hashlib, 'sha256', lambda value=b'': hashed.append(value) or sha256(value))
+def test_the_password_set_is_worked_out_once(client):
+    client.get(URL, headers=RIGHT)
+    kept = password._state(client.application).secrets['password']
     for _ in range(3):
         client.get(URL, headers=WRONG)
         client.get(URL, headers=RIGHT)
-    assert hashed.count(b'secret') == 4
+    assert password._state(client.application).secrets['password'] is kept
     client.application.config['LABELBURG_PASSWORD'] = 'another'
-    client.get(URL, headers=WRONG)
-    client.get(URL, headers={'Authorization': 'Bearer another'})
-    assert hashed.count(b'another') == 2
+    assert client.get(URL, headers={'Authorization': 'Bearer another'}).status_code == 200
+    assert password._state(client.application).secrets['password'][0] == 'another'
 
 
-def test_what_is_sent_is_hashed_before_others_wait(client, monkeypatch):
+def test_a_refused_client_is_refused_before_what_it_sent_is_derived(client, clock, monkeypatch):
+    for _ in range(5):
+        client.get(URL, headers=WRONG)
+    derived = []
+    comparable = password._comparable
+    monkeypatch.setattr(password, '_comparable', lambda key, value: derived.append(value) or comparable(key, value))
+    assert client.get(URL, headers=RIGHT).status_code == 429
+    assert derived == []
+
+
+def test_what_is_sent_is_measured_before_others_wait(client, monkeypatch):
     held = []
-    hashed = password._hashed
-    monkeypatch.setattr(password, '_hashed', lambda *args: held.append(password._state(client.application).counting.locked()) or hashed(*args))
+    within = password._within
+    monkeypatch.setattr(password, '_within', lambda *args: held.append(password._state(client.application).counting.locked()) or within(*args))
     client.get(URL, headers=WRONG)
     client.get(URL, headers=RIGHT)
     assert held == [False, False]
@@ -560,10 +565,19 @@ def test_secret_key_is_taken_where_set(tmp_path):
     assert other.get('/labeldesigner/api/repository/list').status_code == 401
 
 
-def test_a_folder_that_cannot_be_written_keeps_the_key_in_memory(tmp_path, caplog):
+def _not_written(path):
+    raise PermissionError(13, 'Permission denied', path)
+
+
+@pytest.mark.parametrize('refused', ['folder', 'lock'])
+def test_a_folder_that_cannot_be_written_keeps_the_key_in_memory(tmp_path, caplog, monkeypatch, refused):
+    if refused == 'folder' and getattr(os, 'geteuid', lambda: -1)() == 0:
+        pytest.skip('root writes into a folder that refuses others')
     folder = tmp_path / 'read-only'
     folder.mkdir()
-    folder.chmod(0o500)
+    if refused == 'lock':
+        monkeypatch.setattr(password, '_locked', _not_written)
+    folder.chmod(0o500 if refused == 'folder' else 0o700)
     try:
         client = create_app(type('ReadOnly', (Config,), {'LABEL_REPOSITORY_DIR': str(folder), 'LABELBURG_PASSWORD': 'secret'})).test_client()
         signed_in(client)
@@ -662,11 +676,16 @@ def test_processes_making_the_key_at_once_keep_one(tmp_path, kept):
     assert len(set(keys)) == 1 and keys[0] == (folder / password.KEY_FILE).read_bytes()
 
 
-def test_a_short_key_in_a_folder_that_cannot_be_written_is_no_error(tmp_path, caplog):
+@pytest.mark.parametrize('refused', ['folder', 'lock'])
+def test_a_short_key_in_a_folder_that_cannot_be_written_is_no_error(tmp_path, caplog, monkeypatch, refused):
+    if refused == 'folder' and getattr(os, 'geteuid', lambda: -1)() == 0:
+        pytest.skip('root writes into a folder that refuses others')
     folder = tmp_path / 'read-only'
     folder.mkdir()
     (folder / password.KEY_FILE).write_bytes(b'too short')
-    folder.chmod(0o500)
+    if refused == 'lock':
+        monkeypatch.setattr(password, '_locked', _not_written)
+    folder.chmod(0o500 if refused == 'folder' else 0o700)
     try:
         client = create_app(_labels(folder)).test_client()
         signed_in(client)
