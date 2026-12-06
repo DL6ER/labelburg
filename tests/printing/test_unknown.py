@@ -523,6 +523,13 @@ def test_a_driver_reaching_a_device_as_a_serial_port_claims_it(detected, pyusb, 
     assert detected()['unknown'] == []
 
 
+def test_a_serial_port_other_devices_have_too_is_neither_asked_nor_hinted(detected, pyusb):  # noqa: F811
+    # Jieli's 4c4a:4155 of a Phomemo M02 or T02, also of other devices, e.g. a 3D printer: printed on only where configured
+    pyusb.append(_untouched(Device(0x4155, vendor=0x4c4a, classes=(2, 10))))
+    told = detected()
+    assert (told['unknown'], told['hints']) == ([], [])
+
+
 def test_no_other_devices_are_looked_for_without_libusb(detected, monkeypatch):
     def no_libusb():
         raise backends.NoLibusb('No backend available')

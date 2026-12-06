@@ -112,6 +112,38 @@ def test_serial_port_that_does_not_answer_times_out(pty):
         link.close()
 
 
+def test_serial_port_writes_within_the_timeout_given_with_the_write(pty, monkeypatch):
+    # The printer end reads nothing, the port takes no more once its buffer is full. A status query
+    # is written within its own short wait, a large label within a long one
+    monkeypatch.setattr(transports.SerialLink, 'write_timeout', 0.05)
+    device, _ = pty
+    link = transports.SerialLink(device)
+    try:
+        for given, least, most in ((0.5, 0.45, 2), (None, 0.0, 0.4)):
+            # The timeout of the reads is none of them
+            link.settimeout(5)
+            started = time.monotonic()
+            with pytest.raises(socket.timeout):
+                link.sendall(bytes(1 << 20), given)
+            assert least <= time.monotonic() - started < most
+    finally:
+        link.close()
+
+
+def test_printer_through_usblp_is_written_to_within_the_timeout_given(tmp_path):
+    # A FIFO nobody reads in place of /dev/usb/lp0: it takes no more once its buffer is full
+    path = tmp_path / 'lp0'
+    os.mkfifo(path)
+    printer_ = backends.KernelPrinter(str(path))
+    try:
+        started = time.monotonic()
+        with pytest.raises(socket.timeout):
+            printer_.write(bytes(1 << 20), 0.2)
+        assert time.monotonic() - started < 2
+    finally:
+        printer_.dispose()
+
+
 def test_serial_port_turns_dtr_and_rts_on(pty, monkeypatch):
     import fcntl
     asked, ioctl = [], fcntl.ioctl
@@ -217,6 +249,36 @@ def test_printer_a_driver_lists_is_reached_through_its_serial_interface(pyusb, m
     printer_.dispose()
     # The kernel's serial driver holds both interfaces
     assert device.calls == [('detach', 0), ('detach', 1), 'configure', 'dispose', ('attach', 0), ('attach', 1)]
+
+
+def test_printer_on_usb_is_written_to_within_the_timeout_given_with_the_write(pyusb, monkeypatch):
+    # A status query within its own short wait, a large label, e.g. one of a Phomemo M421, within a long one;
+    # its own 15 s where none is given, whatever timeout its reads have
+    monkeypatch.setattr(niimbot.DRIVER, 'usb_serial_ids', ((0x3513, 0x0001),))
+    device = SerialDevice(0x0001)
+    pyusb.append(device)
+    link = transports.UsbLink('usb://0x3513:0x0001')
+    try:
+        link.settimeout(30)
+        link.sendall(b'plain')
+        link.sendall(b'label', 30)
+        link.sendall(b'query', 0.5)
+    finally:
+        link.close()
+    assert device.data.endpoints[1].written == [(b'plain', 15000), (b'label', 30000), (b'query', 500)]
+
+
+def test_printer_on_usb_waits_at_least_1_ms_for_a_write(pyusb, monkeypatch):
+    # PyUSB waits without end for a timeout of 0 ms
+    monkeypatch.setattr(niimbot.DRIVER, 'usb_serial_ids', ((0x3513, 0x0001),))
+    device = SerialDevice(0x0001)
+    pyusb.append(device)
+    link = transports.UsbLink('usb://0x3513:0x0001')
+    try:
+        link.sendall(b'query', 0.0004)
+    finally:
+        link.close()
+    assert device.data.endpoints[1].written == [(b'query', 1)]
 
 
 def test_serial_port_on_usb_next_to_other_interfaces(pyusb, monkeypatch):

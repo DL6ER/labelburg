@@ -203,6 +203,8 @@ class SharedPrinter:
         self._pending, self._answers = {}, {}
         self._seqnum = 0
         self._reading = None
+        # A request whose write timed out, still submitted, see write()
+        self._left = None
         self._unread = b''
         self._error = None
         self._closed = False
@@ -360,20 +362,44 @@ class SharedPrinter:
             data, self._unread = self._unread[:length], self._unread[length:]
             return data
 
-    def write(self, data: bytes, timeout: float):
+    def write(self, data: bytes, timeout: float, request: bool = False):
         """Write data, raising TimeoutError if the printer did not take it
-        within timeout seconds."""
+        within timeout seconds. A request of one transfer, e.g. for the
+        status, stays submitted then: the printer may take it whole later,
+        the next write waits for it first."""
         deadline = time.monotonic() + timeout
         with self._write_lock:
+            if self._left is not None:
+                answer = self._wait(self._left, max(0.0, deadline - time.monotonic()))
+                # Answered, also with an error: no later write waits for it
+                if answer is not None:
+                    self._left = None
+                    if answer[0]:
+                        # The printer may hold a part of it: the connection is
+                        # given up, the host resets the printer as it closes;
+                        # _transfer_error() gives it up for a printer gone
+                        error = self._transfer_error(answer[0], 'Writing to the printer')
+                        if answer[0] not in GONE:
+                            self._fail(error)
+                        raise error
+                self._written(answer, request)
             for start in range(0, len(data), WRITE_SIZE):
                 piece = data[start:start + WRITE_SIZE]
-                answer = self._wait(self._submit(self._out, OUT, len(piece), piece), max(0.0, deadline - time.monotonic()))
-                if answer is None:
-                    # The host still has the data, the connection cannot be used further
-                    self._fail(TimeoutError(errno.ETIMEDOUT, 'The printer did not take the data in time'))
-                    raise TimeoutError('The printer did not take the data in time')
-                if answer[0]:
-                    raise self._transfer_error(answer[0], 'Writing to the printer')
+                seqnum = self._submit(self._out, OUT, len(piece), piece)
+                answer = self._wait(seqnum, max(0.0, deadline - time.monotonic()))
+                if answer is None and request and len(data) <= WRITE_SIZE:
+                    self._left = seqnum
+                self._written(answer, request and self._left == seqnum)
+
+    def _written(self, answer: tuple[int, bytes] | None, request: bool):
+        """Raise where a transfer was not answered in time or failed."""
+        if answer is None:
+            if not request:
+                # The host still has the data, the connection cannot be used further
+                self._fail(TimeoutError(errno.ETIMEDOUT, 'The printer did not take the data in time'))
+            raise TimeoutError('The printer did not take the data in time')
+        if answer[0]:
+            raise self._transfer_error(answer[0], 'Writing to the printer')
 
     def _transfer_error(self, status: int, what: str) -> OSError:
         if status in GONE:

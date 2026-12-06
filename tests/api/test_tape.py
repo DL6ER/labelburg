@@ -294,9 +294,10 @@ def test_status_tells_the_label_sizes_each_printer_takes(client, monkeypatch):
     assert '62' in ql['takes'] and 'pt12' not in ql['takes']
     # A model no label size names takes every size that has printers, each
     # paper once: not as the size of a model shown as another one, and no
-    # sheets of labels of office printers
+    # sheets of labels of office printers, nor the paper of the M02 Pro, the
+    # one of the M02 at 300 dpi
     every = [s for s in tape.SIZES if tape.TAKEN_BY[s] and not s.startswith(('zpl300-', 'tspl300-', 'dymo203-', 'ipp', 'sheet-'))
-             and not s.endswith('-180')]
+             and not s.endswith('-180') and s != 'phomemo-m02pro']
     assert [s for s in unknown['takes'] if not s.startswith('niimbot')] == [s for s in every if not s.startswith('niimbot')]
     # Nor again as the Niimbot label of another printhead
     niimbot = [label_name(tape.SIZES[s]) for s in unknown['takes'] if s.startswith('niimbot')]

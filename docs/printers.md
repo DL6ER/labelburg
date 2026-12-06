@@ -16,6 +16,10 @@ Every printer Labelburg prints on, with its labels and how it connects. How to s
 | Nelko | P21\* (Bluetooth) | 14 x 40 mm die-cut thermal labels, the size read from the roll, torn off |
 | Niimbot | D110_M\*, D101, D11, D11-H, D11S, D110, H1S, N1 (Bluetooth), B18 (Bluetooth, newer ones only) | 12 to 15 mm wide die-cut labels, torn off, on the D110_M printed on 12 x 40 mm only |
 | Niimbot | B1\* (USB, Bluetooth), B1 Pro, B21, B21 C2B, B21 L2B, B21 Pro, B21S, B21S C2B, M2-H (Bluetooth), B3S (Bluetooth, newer ones only) | 40 and 50 mm wide die-cut labels, torn off, on the B1 also rolls of several small labels to a page |
+| Phomemo | M110, M120, M220 (USB, Bluetooth) | 20 to 50 mm wide die-cut thermal labels, on the M220 also 70 mm wide, and 50 mm wide continuous labels, torn off |
+| Phomemo | M421 (Bluetooth) | 40 to 70 mm wide die-cut thermal labels and 4 x 6 in shipping labels, torn off |
+| Phomemo | D30, D35, Q30 (Bluetooth) | 12 to 15 mm wide die-cut thermal labels, also 14 mm round ones, torn off |
+| Phomemo | M02, M02 Pro, T02 (USB, Bluetooth) | 50 mm wide thermal paper, torn off |
 | PUQU | Q00\*, Q1 and AQ20 (Bluetooth LE), the Q00 also sold as the [Reekon P1 Tagger](https://reekon.tools/products/p1-tagger-construction-printer) (P1L\*) | 50 x 30, 50 x 80, 40 x 30 and 40 x 50 mm die-cut thermal labels, torn off |
 | TSC | TSPL printers (USB, network or Bluetooth): TSC printers and shipping label printers like the Rollo X1038, Marklife X4, Phomemo PM-241-BT and VEVOR Y428BT | common metric and inch die-cut labels up to 104 mm wide, e.g. 4 x 6 in or A6, also with black marks on the back or on a continuous roll, torn off |
 | Zebra | ZPL printers (USB or network), e.g., the GK420t\*, also the Datamax E-4204B\*, the 4BARCODE 4B-2054A (Arkscan 2054A) and the HP KE103, but not high-resolution models | common metric and inch die-cut labels up to 104 mm wide, e.g. 4 x 6 in or A6, torn off |

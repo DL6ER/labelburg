@@ -46,6 +46,7 @@ Your labels are saved in the folder `labels`. To update, run `docker compose pul
 | Epson and others | ESC/POS receipt printers, e.g., TM-T20II, TM-T20III, TM-P20, TM-P20II, TM-P60II, TM-P80, TM-P80II, TM-m10, TM-m30, TM-m30II, TM-m30III, TM-m50 |
 | Nelko | P21 |
 | Niimbot | B1, B1 Pro, B18, B21, B21 C2B, B21 L2B, B21 Pro, B21S, B21S C2B, B3S, D11, D11-H, D11S, D101, D110, D110_M, H1S, M2-H, N1 |
+| Phomemo | D30, D35, M02, M02 Pro, M110, M120, M220, M421, Q30, T02 |
 | PUQU | Q00, Q1, AQ20, Reekon P1 Tagger (P1L) |
 | TSC and others | TSPL label printers, e.g., Rollo X1038, Marklife X4, Phomemo PM-241-BT, VEVOR Y428BT |
 | Zebra and others | ZPL label printers, e.g., GK420t, Datamax E-4204B, 4BARCODE 4B-2054A (Arkscan 2054A), HP KE103 |

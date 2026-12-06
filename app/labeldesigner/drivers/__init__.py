@@ -7,6 +7,7 @@ from .brother import DRIVER as BROTHER
 from .vc500w import DRIVER as VC500W
 from .puqu import DRIVER as PUQU
 from .niimbot import DRIVER as NIIMBOT
+from .phomemo import DRIVER as PHOMEMO
 from .escpos import DRIVER as ESCPOS
 from .tspl import DRIVER as TSPL
 from .nelko import DRIVER as NELKO
@@ -16,7 +17,7 @@ from .ipp import DRIVER as IPP
 
 # In the order the label designer lists their models and label sizes, and
 # asks them which printer a device ID names: one naming TSPL and ZPL is TSPL
-DRIVERS: tuple[Driver, ...] = (BROTHER, VC500W, PUQU, NIIMBOT, NELKO, ESCPOS, TSPL, ZPL, DYMO, IPP)
+DRIVERS: tuple[Driver, ...] = (BROTHER, VC500W, PUQU, NIIMBOT, NELKO, PHOMEMO, ESCPOS, TSPL, ZPL, DYMO, IPP)
 
 MODELS = tuple(model for driver in DRIVERS for model in driver.models)
 LABELS = tuple(label for driver in DRIVERS for label in driver.labels)
@@ -122,7 +123,7 @@ def resolve(device: str, model: str, assumed: bool = False) -> tuple[Driver, str
     chosen = None if assumed else _BY_MODEL.get(named)
     if chosen and (told := _claim(chosen, device, device_id)):
         alike = chosen.shown_as.get(named, named) == chosen.shown_as.get(told.model, told.model)
-        return chosen, named if alike and not told.resolution else told.model
+        return chosen, named if alike and not told.resolution else chosen.kept_model(named, told.model)
     for driver in DRIVERS:
         told = _claim(driver, device, device_id)
         if told and (told.command_set or chosen is None):

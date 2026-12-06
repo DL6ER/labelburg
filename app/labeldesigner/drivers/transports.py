@@ -279,8 +279,8 @@ class RfcommPrinter(backends.Printer):
         self.device = device_specifier
         self.s = kept_rfcomm(device_specifier, channel)
 
-    def _write(self, data: bytes):
-        self.s.settimeout(self.write_timeout)
+    def _write(self, data: bytes, timeout: float | None = None, request: bool = False):
+        self.s.settimeout(self.write_timeout if timeout is None else timeout)
         self.s.sendall(data)
 
     def _read(self, length: int) -> bytes:
@@ -370,8 +370,16 @@ class UsbLink:
     def settimeout(self, timeout: float):
         self.timeout = timeout
 
-    def sendall(self, data: bytes):
-        self.printer.write(data)
+    def sendall(self, data: bytes, timeout: float | None = None, request: bool = False):
+        """Write data within timeout seconds, the printer's own write
+        timeout if None, whatever timeout its reads have; request, see
+        backends.Printer.write()."""
+        if timeout is None:
+            self.printer.write(data)
+        elif request:
+            self.printer.write(data, timeout, request=True)
+        else:
+            self.printer.write(data, timeout)
 
     def recv(self, size: int) -> bytes:
         deadline = time.monotonic() + self.timeout
@@ -396,7 +404,7 @@ class SerialLink:
     one on USB, read and written like a socket: raw at 115200 baud 8N1,
     with DTR and RTS on."""
 
-    # Seconds a write may take, whatever an answer may take
+    # Seconds a write may take where none is given, whatever an answer may take
     write_timeout = 15.
 
     def __init__(self, device: str):
@@ -425,8 +433,9 @@ class SerialLink:
     def settimeout(self, timeout: float):
         self.timeout = timeout
 
-    def sendall(self, data: bytes):
-        deadline = time.monotonic() + self.write_timeout
+    def sendall(self, data: bytes, timeout: float | None = None, request: bool = False):
+        # A request is written as any data: a part sent before the timeout stays in the queue of the port
+        deadline = time.monotonic() + (self.write_timeout if timeout is None else timeout)
         while data:
             if not select.select([], [self.fd], [], max(0.0, deadline - time.monotonic()))[1]:
                 raise socket.timeout('not sent')
@@ -461,20 +470,27 @@ def usb_link(device: str):
 # niimbluelib talks to a Niimbot B1. No pairing is needed.
 ATT_CID = 4
 ATT_MTU = 247
+# The errors of a printer that wants to be paired: insufficient
+# authentication, encryption key size and encryption
+NOT_PAIRED_ATT = (0x05, 0x0c, 0x0f)
+# Asked for on its link then: medium security of the kernel, encrypted with
+# the keys of a pairing (SOL_BLUETOOTH, BT_SECURITY, struct bt_security)
+SOL_BLUETOOTH, BT_SECURITY, ENCRYPTED = 274, 4, bytes([2, 0])
 CLIENT_CONFIGURATION = 0x2902
 
 
 class LeLink:
     """A printer on Bluetooth LE, read and written like a socket: what is
     sent is written to the characteristic, what is received are the
-    notifications of notify, the same characteristic if None. Raises error
-    where the printer has no such characteristic, no_answer where it closes
-    the connection."""
+    notifications of notify, the same characteristic if None. Raises
+    missing where the printer has no such characteristic, error if None,
+    error for another error of the attribute protocol, no_answer where it
+    closes the connection."""
 
-    def __init__(self, device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer):
+    def __init__(self, device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer, missing=None):
         self.mac, _ = bt_address(device, 0)
         self.device, self.characteristic, self.notify = device, characteristic, notify
-        self.error, self.no_answer, self.timeout = error, no_answer, None
+        self.error, self.no_answer, self.missing, self.timeout = error, no_answer, missing or error, None
         if not hasattr(socket, 'BDADDR_LE_PUBLIC'):
             raise devices.NoBluetoothLe('Python before 3.14 opens no L2CAP connection of Bluetooth LE')
         # Dropped, e.g. by a printer switched off; in use; last used; when
@@ -495,7 +511,7 @@ class LeLink:
             if self.notify is not None and self.notify != self.characteristic:
                 self.notified, end = self._characteristic(self.notify)
             self._ask(0x12, struct.pack('<HH', self._configuration(self.notified, end), 1))
-        except (OSError, self.error, self.no_answer):
+        except (OSError, self.error, self.no_answer, self.missing):
             self.s.close()
             raise
 
@@ -533,6 +549,7 @@ class LeLink:
         """The answer to an attribute request, None if the printer has no
         such attribute. Its own request for the MTU is answered meanwhile."""
         self._send(bytes([op]) + data)
+        encrypted = False
         while True:
             pdu = self._recv()
             if not pdu:
@@ -542,6 +559,19 @@ class LeLink:
             if pdu[0] == 0x01:
                 if pdu[4:5] == b'\x0a':
                     return None
+                if pdu[4] in NOT_PAIRED_ATT and not encrypted:
+                    encrypted = True
+                    try:
+                        # Once more on an encrypted link, e.g. of a printer paired since
+                        self.s.setsockopt(SOL_BLUETOOTH, BT_SECURITY, ENCRYPTED)
+                    except OSError:
+                        # e.g. EINVAL, as secure as the kernel makes it: told as below
+                        pass
+                    else:
+                        self._send(bytes([op]) + data)
+                        continue
+                if pdu[4] in NOT_PAIRED_ATT:
+                    raise backends.NotPaired(errno.EACCES, f'attribute error 0x{pdu[4]:02x} on 0x{op:02x}, not paired')
                 raise self.error(f'attribute error 0x{pdu[4]:02x} on 0x{op:02x}')
             self._other(pdu)
 
@@ -588,7 +618,7 @@ class LeLink:
                     value = at
                 start = handle + 1
         if value is None:
-            raise self.error(f'no characteristic {uuid[::-1].hex()} on Bluetooth LE')
+            raise self.missing(f'no characteristic {uuid[::-1].hex()} on Bluetooth LE')
         return value, 0xffff
 
     def _configuration(self, value: int, end: int) -> int:
@@ -604,7 +634,7 @@ class LeLink:
                 if size == 4 and struct.unpack_from('<H', answer, i + 2)[0] == CLIENT_CONFIGURATION:
                     return handle
                 start = handle + 1
-        raise self.error('no notifications of the characteristic')
+        raise self.missing('no notifications of the characteristic')
 
     def settimeout(self, timeout: float):
         self.timeout = timeout
@@ -665,14 +695,25 @@ class Job:
     def __init__(self):
         self.links: list[LeLink | RfcommLink] = []
         self.opened: list[LeLink | RfcommLink] = []
+        # Whether it went out before the printer answered, see unanswered()
+        self.unanswered = False
 
     def dropped(self) -> bool:
         """Whether one dropped before the printer answered anything on it for
         this job, e.g. as it was switched off and on again before the job and
         the kernel told so only once the job went out, nor on one opened
-        since."""
-        return (any(link.broken and not link.answered for link in self.links)
+        since. Never for a job that went out unanswered."""
+        return (not self.unanswered and any(link.broken and not link.answered for link in self.links)
                 and not any(link.answered for link in self.opened))
+
+
+def unanswered():
+    """Tell the job sent meanwhile, see sending(), that it goes out before
+    the printer answered anything for it, e.g. to one that answers no
+    status request: it may print a part of it before its connection drops."""
+    sent = getattr(_job, 'sent', None)
+    if sent is not None:
+        sent.unanswered = True
 
 
 @contextlib.contextmanager
@@ -760,9 +801,9 @@ def _kept_link(device: str, opened, reused=None):
     return s
 
 
-def kept_le(device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer) -> LeLink:
+def kept_le(device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer, missing=None) -> LeLink:
     """The kept connection to a printer on Bluetooth LE, see LeLink."""
-    return _kept_link(device, lambda: LeLink(device, characteristic, notify, error=error, no_answer=no_answer))
+    return _kept_link(device, lambda: LeLink(device, characteristic, notify, error=error, no_answer=no_answer, missing=missing))
 
 
 def kept_rfcomm(device: str, channel: int) -> RfcommLink:
