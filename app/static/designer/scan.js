@@ -2,7 +2,7 @@
 // (it types like a keyboard) is sent to the server, which fills the blanks
 // of the label with it and prints it.
 
-import { $, $$, esc, icon, S, own, load, storeQuiet, toast, savedItem, itemDesign, blanksOf, drawThumb, loadSaved, post, openLayer, closeLayer, layerOpen, followJob, UNREACHABLE, SOURCE } from './core.js';
+import { $, $$, esc, icon, S, own, load, storeQuiet, toast, savedItem, itemDesign, blanksOf, drawThumb, loadSaved, post, openLayer, closeLayer, layerOpen, followJob, UNREACHABLE, SOURCE, previewImg } from './core.js';
 import { camera, cameraBlocked } from './camera.js';
 
 // ms: a scanner types faster than FAST between characters; after Enter or
@@ -281,7 +281,7 @@ function drawResult() {
     if (shown === sending) state = `<p class="scan-state">${esc(shown.previewOnly ? 'Showing' : 'Printing')}${esc(queue.length ? ', the next scans wait their turn' : '...')}</p>`;
     else if (shown.message) state = `<p class="scan-state warn">${icon('warn')}<span>${esc(shown.message)}</span></p>
         ${shown.hint ? `<p class="scan-hint">${esc(shown.hint)}</p>` : ''}`;
-    else state = `${shown.image ? `<div class="scan-shot"><img alt="The label" src="data:image/png;base64,${esc(shown.image)}"></div>` : ''}
+    else state = `${shown.image ? `<div class="scan-shot">${previewImg(`data:image/png;base64,${shown.image}`, shown.labelSize, ' alt="The label"')}</div>` : ''}
         ${shown.pending ? `<p class="scan-state">${esc(`Printing: ${titleOf(shown.name)}`)}</p>`
             : `<p class="scan-state ok">${icon('check')}<span>${esc(shown.printed ? `Printed: ${titleOf(shown.name)}` : 'Shown, not printed')}</span></p>`}
         ${shown.filled.length ? `<p class="scan-filled muted">${esc(`Filled: ${shown.filled.join(', ')}`)}</p>` : ''}`;
@@ -326,7 +326,7 @@ async function send() {
                 scan.hint = typeof data.hint === 'string' ? data.hint : '';
             }
             else {
-                Object.assign(scan, { printed: !!data.printed, image: data.image || '', filled: Object.keys(data.filled || {}) });
+                Object.assign(scan, { printed: !!data.printed, image: data.image || '', labelSize: data.label_size || '', filled: Object.keys(data.filled || {}) });
                 if (data.printed && data.job && data.state !== 'printed') follow(scan, data);
             }
         } catch (e) {

@@ -2,7 +2,7 @@
 // job printing, those waiting behind it, a line held by a job that did not
 // print. Read while it has jobs or this browser waits for one of its own.
 
-import { $, API, S, QUEUE, esc, icon, jobText, lineBusy, followsLine, post, toast, queueBack, printerLabel, UNREACHABLE } from './core.js';
+import { $, API, S, QUEUE, esc, icon, jobText, lineBusy, followsLine, post, toast, queueBack, printerLabel, UNREACHABLE, previewImg } from './core.js';
 
 // --- As markup, for this panel and the list of every printer -------------------
 
@@ -16,7 +16,7 @@ export const heldText = line => `Not printed: ${line.held.replace(/\.$/, '')}. $
 // words, how it was sent on hover
 export function jobRow(job) {
     const from = !job.from ? '' : job.from_detail ? `, from <span title="${esc(job.from_detail)}">${esc(job.from)}</span>` : `, from ${esc(job.from)}`;
-    return `<div class="q-row"><span class="q-img">${job.preview ? `<img alt="" src="${esc(job.preview)}">` : ''}</span>
+    return `<div class="q-row"><span class="q-img">${job.preview ? previewImg(job.preview, job.label_size, ' alt=""') : ''}</span>
         <span class="grow"><b>${esc(job.title)}</b><small>${esc(labels(job.labels))}${from}</small></span>
         <button class="iconbtn" type="button" data-remove="${esc(job.id)}" title="Remove from the queue" aria-label="Remove from the queue">${icon('x')}</button></div>`;
 }
@@ -160,7 +160,7 @@ const printerOf = path => S.printers.find(p => p.path === path);
 const lineName = path => { const p = printerOf(path); return p ? printerLabel(p) : path.replace('file://', ''); };
 function cardHTML(l) {
     const held = !!l.held, state = held ? 'Stopped' : l.printing ? 'Printing' : 'Waiting';
-    const printing = l.printing && `<div class="q-row"><span class="q-img">${l.printing.preview ? `<img alt="" src="${esc(l.printing.preview)}">` : ''}</span>
+    const printing = l.printing && `<div class="q-row"><span class="q-img">${l.printing.preview ? previewImg(l.printing.preview, l.printing.label_size, ' alt=""') : ''}</span>
         <span class="grow"><b>${esc(printingText(l.printing))}</b></span></div>`;
     return `<section class="set-card q-card" data-queue="${esc(l.printer)}">
         <div class="set-card-h"><span class="d ${held ? 'bad' : ''}"></span><b class="grow">${esc(lineName(l.printer))}</b><small class="muted">${state}</small></div>

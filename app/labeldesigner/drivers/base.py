@@ -164,6 +164,11 @@ class Driver:
         """What a label size shows: 'black', 'red' or 'color'."""
         return 'black'
 
+    def saturation(self, label) -> float:
+        """How much more saturated the colors of a label size print than the
+        label is made, 1 where printing keeps them."""
+        return 1.0
+
     def dpi(self, high_res: bool) -> int:
         """The resolution labels are made with."""
         raise NotImplementedError

@@ -6,6 +6,7 @@ import math
 from flask import current_app
 
 from .drivers.labels import Label
+from .label import printed_matrix
 
 from . import drivers, sheets
 from .drivers import LABELS, MODELS
@@ -39,6 +40,18 @@ def label_palette(label: Label) -> str:
     """The colors a label can show: 'color' on the tapes of the VC-500W,
     'red' (black and red) on black/red/white labels, 'black' on all others."""
     return drivers.for_label(label.identifier).palette(label)
+
+
+def label_saturation(label: Label) -> float:
+    """How much more saturated the colors of a label print than it is made:
+    more on the tapes of the VC-500W, which saturates them for its paper, 1
+    on all others."""
+    return drivers.for_label(label.identifier).saturation(label)
+
+
+# How the colors of the label sizes print where printing changes them, as
+# the values of an SVG feColorMatrix, for the status and the label designer
+PRINTED_COLORS = {label.identifier: printed_matrix(factor) for label in LABELS if (factor := label_saturation(label)) != 1}
 
 
 def label_dpi(label_size: str, high_res: bool) -> int:

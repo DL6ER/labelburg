@@ -18,6 +18,8 @@ from app import create_app
 from config import Config
 from app.labeldesigner import print_queue, printer
 from app.labeldesigner.drivers import devices, transports
+from app.labeldesigner.label import saturate
+from app.labeldesigner.drivers.vc500w import image as vc_image
 from app.labeldesigner.routes import restore_print_queue
 
 
@@ -87,6 +89,11 @@ def make_client(tmp_path, empty_repo: bool = False, model: Union[str, None] = No
 
 
 TEXT = json.dumps([{'font': 'DejaVu Sans,Book', 'text': 'Test', 'size': '40', 'align': 'center'}])
+
+
+def _on_paper(color: tuple) -> tuple:
+    """A color as the VC-500W prints it, saturated for its paper."""
+    return saturate(Image.new('RGB', (1, 1), color), vc_image.SATURATION).getpixel((0, 0))
 
 
 def _upload(image: Image.Image, filename: str) -> FileStorage:

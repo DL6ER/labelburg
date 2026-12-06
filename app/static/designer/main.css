@@ -336,7 +336,6 @@ input.anum::placeholder { color: var(--select); opacity: 1; font-weight: 600; }
 .float .seg button { padding: 4px 9px; }
 .float .fsel .ic:first-of-type { color: var(--muted); }
 .tb.wide { display: inline-flex; gap: 5px; padding: 0 9px; font-variant-numeric: tabular-nums; }
-.tnote { font-size: 12.5px; color: var(--muted); padding: 0 6px; }
 .cin { width: 250px; min-height: 30px; resize: none; border: 1px solid var(--line); border-radius: 8px; padding: 4px 9px; font-size: 13px; line-height: 20px; background: var(--surface-2); white-space: pre; overflow: hidden; outline: none; }
 .cin:focus { background: var(--surface); border-color: var(--select); box-shadow: 0 0 0 3px var(--select-soft); }
 .cin::placeholder { color: var(--muted); }

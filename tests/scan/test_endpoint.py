@@ -49,6 +49,18 @@ def _lines(label):
     return [line['text'] for line in label.text]
 
 
+@pytest.mark.parametrize('preview_only', [True, False])
+def test_scan_tells_the_tape_the_label_is_placed_on(printed, preview_only):
+    # Saved without a size, it is made for the tape of the VC-500W, the
+    # station shows its colors as that prints them
+    assert printed.post('/labeldesigner/api/settings', data={'printer': 'simulation', 'demo_model': 'VC-500W'}).status_code == 200
+    unsized = {key: value for key, value in BOX.items() if key != 'label_size'}
+    assert printed.post(SAVE_URL, json={**unsized, 'name': 'Anywhere'}).status_code == 200
+    response = _scan(printed, name='Anywhere.json', code='A-17', preview_only=preview_only)
+    assert response.status_code == 200
+    assert response.get_json()['label_size'] == 'vc9'
+
+
 def test_scan_prints_the_label_with_the_code(printed):
     response = _scan(printed, name='Box.json', code='A-17')
     assert response.status_code == 200

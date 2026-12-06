@@ -113,9 +113,10 @@ class _Simulator:
 
 class Drawn(NamedTuple):
     """The first label of a queue as PrinterQueue.check() drew it: its image
-    as the printer gets it, as the label designer shows it (upright, a page
-    of several labels laid out as sheets.page_view() does), and the label
-    with its templates filled in."""
+    as made for the printer, which may change its colors, e.g., the VC-500W
+    saturates them, as the label designer shows it (upright, a page of
+    several labels laid out as sheets.page_view() does), and the label with
+    its templates filled in."""
     image: Image.Image
     shown: Image.Image
     label: object

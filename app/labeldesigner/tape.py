@@ -6,7 +6,7 @@ from PIL import Image, ImageColor
 
 from . import drivers, sheets
 from .drivers.labels import FormFactor
-from .label_names import LABELS, MARGIN_SIDES, SIZES, configured_margins, label_name, label_printers, label_size_problem
+from .label_names import LABELS, MARGIN_SIDES, PRINTED_COLORS, SIZES, configured_margins, label_name, label_printers, label_size_problem
 
 TAKEN_BY = {label.identifier: label_printers(label) for label in LABELS}
 # The models some label size names
@@ -302,6 +302,7 @@ def describe(tape: Tape) -> dict:
         'id': tape.id, 'known': tape.known, 'assumed': tape.assumed, 'manual': tape.manual,
         'unknown': tape.unknown, 'red_unknown': tape.red_unknown, 'candidates': list(tape.candidates), 'roll': tape.roll,
         'fits': [s for s in SIZES if fits(s, tape)], 'moves': moving, 'place': place,
+        'printed_colors': PRINTED_COLORS.get(tape.id),
     }
 
 

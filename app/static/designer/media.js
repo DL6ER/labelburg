@@ -4,7 +4,7 @@
 
 import {
     $, $$, esc, icon, latest, toast, S, C, isColorTape, redTape, withImage, withCode, labelFiles, setWide, dpiOf, dotsToMm, mmToDots,
-    preview, imageKey, templateOf, collated, listJoin, onTape
+    preview, imageKey, templateOf, collated, listJoin, onTape, imageColors, setImageColors
 } from './core.js';
 import { swatchHTML, openColors } from './colors.js';
 
@@ -588,6 +588,7 @@ function codeMenu(el) {
 // --- The image ------------------------------------------------------------------------------
 
 const MODES = [['black_and_white', 'B/W', 'Black and white'], ['grayscale', 'Gray', 'Grayscale'], ['red_and_black', 'Red', 'Red and black'], ['colored', 'Color', 'Full color']];
+const COLORS = [['natural', 'Natural', 'Colors as in the photo'], ['vivid', 'Vivid', 'Brighter colors'], ['strong', 'Strong', 'Stronger contrast, for light drawings']];
 
 function imageBar(bar) {
     const d = S.edit.design;
@@ -606,9 +607,8 @@ function imageBar(bar) {
     const more = d.image_crop === '1' || rot % 90 !== 0 || d.image_text_gap !== '' || (d.pdf_pages || '') !== ''
         || (bw && !color && +d.image_bw_threshold !== +C.defaults.image_bw_threshold);
     const colors = color
-        ? `<span class="tnote" title="Images print in full color on this tape">Full color</span>
-           <button type="button" class="tb${d.image_contrast === '1' ? ' on' : ''}" data-contrast aria-pressed="${d.image_contrast === '1'}" title="Stronger contrast, for light drawings" aria-label="Stronger contrast">${icon('contrast')}</button>`
-        : `<span class="seg" title="Colors">${MODES.map(([v, n, title]) => `<button type="button" data-imode="${esc(v)}" class="${d.image_mode === v ? 'on' : ''}" title="${esc(needsRed(v) ? 'Needs black and red tape' : title)}"${needsRed(v) ? ' disabled' : ''}>${esc(n)}</button>`).join('')}</span>`;
+        ? `<span class="seg" title="Colors">${COLORS.map(([v, n, title]) => `<button type="button" data-icolors="${esc(v)}" class="${imageColors(d) === v ? 'on' : ''}" aria-pressed="${imageColors(d) === v}" title="${esc(title)}">${esc(n)}</button>`).join('')}</span>`
+        : `<span class="seg" title="Colors">${MODES.map(([v, n, title]) => `<button type="button" data-imode="${esc(v)}" class="${d.image_mode === v ? 'on' : ''}" aria-pressed="${d.image_mode === v}" title="${esc(needsRed(v) ? 'Needs black and red tape' : title)}"${needsRed(v) ? ' disabled' : ''}>${esc(n)}</button>`).join('')}</span>`;
     bar.innerHTML = `${colors}
         <span class="sep"></span>
         <span class="seg" title="Size"><button type="button" data-fit="1" class="${fit ? 'on' : ''}" title="The image fits the label">Fit</button><button type="button" data-fit="0" class="${fit ? '' : 'on'}" title="Scaled in %">%</button></span>
@@ -620,8 +620,7 @@ function imageBar(bar) {
         <button type="button" class="tb${more ? ' dot' : ''}" data-more aria-expanded="${!!menu}" title="More for the image" aria-label="More for the image">${icon('more')}</button>
         ${stepperHTML()}`;
     $$('[data-imode]', bar).forEach(b => b.onclick = () => ed.apply(x => { x.image_mode = b.dataset.imode; }));
-    const contrast = $('[data-contrast]', bar);
-    if (contrast) contrast.onclick = () => ed.apply(x => { x.image_contrast = x.image_contrast === '1' ? '0' : '1'; });
+    $$('[data-icolors]', bar).forEach(b => b.onclick = () => ed.apply(x => setImageColors(x, b.dataset.icolors)));
     $$('[data-fit]', bar).forEach(b => b.onclick = async () => {
         const x = S.edit.design;
         if (b.dataset.fit === x.image_fit) return;

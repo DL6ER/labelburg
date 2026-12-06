@@ -7,7 +7,8 @@ import {
     $, $$, esc, icon, clone, debounce, toast, storeQuiet, S, C, L, sizeName, placed, fitsTape, allTags, hasTag, tagsOf,
     savedItem, demoItem, itemDesign, thumbUrl, drawThumb, preview, defaults, blanksOf, fieldType, blankChoices, valuesNow,
     printJob, entryName, saveLabel, loadSaved, postJSON, post, openLayer, closeLayer, templateOf, dateFormat, baseDesign, setWide, originOf, savedNow,
-    sheetNote, untold, loadPrinted, keptSub, printKeptAgain, announceKept, keptLabel, IMAGE_GONE, blankRequest, isPaper, takesSheets, maxCopies, onTape
+    sheetNote, untold, loadPrinted, keptSub, printKeptAgain, announceKept, keptLabel, IMAGE_GONE, blankRequest, isPaper, takesSheets, maxCopies, onTape,
+    previewImg, showPreview
 } from './core.js';
 import { perCopyOf } from './media.js';
 import { paperLine, openSheet, sheetShown, chosenSheet } from './sheet.js';
@@ -190,8 +191,8 @@ function drawGrid() {
     if (!grid) return;
     if ($('#tplNav [data-cat="typed"]') ? !G.typedCat : G.typedCat) { drawTemplates(); return; }
     const items = shownItems = gridItems(), typed = typedLines().length > 0;
-    const shot = (it, i) => it.kind === 'printed' ? (it.entry.preview ? `<img loading="lazy" alt="" src="${esc(it.entry.preview)}">` : '')
-        : it.kind === 'demo' && !typed ? `<img loading="lazy" alt="" src="${esc(thumbUrl(it))}">` : `<img alt="" data-thumb="${esc(i)}">`;
+    const shot = (it, i) => it.kind === 'printed' ? (it.entry.preview ? previewImg(it.entry.preview, it.entry.label_size, ' loading="lazy" alt=""') : '')
+        : it.kind === 'demo' && !typed ? previewImg(thumbUrl(it), it.size, ' loading="lazy" alt=""') : `<img alt="" data-thumb="${esc(i)}">`;
     grid.innerHTML = items.length ? items.map((it, i) => `<button type="button" class="thumb${G.sel && G.sel.kind === it.kind && G.sel.id === it.id ? ' sel' : ''}" data-i="${esc(i)}"><span class="bed">${shot(it, i)}</span>
         <b>${esc(it.title)}</b><small>${esc(it.kind === 'saved' ? savedSub(it) : placed(it.size) ? 'Made for ' + sizeName(it.size) : it.sub || '')}</small></button>`).join('')
         : `<p class="muted pad">${G.typedCat ? 'No template matches the text.' : G.cat === 'saved' ? 'Labels you save show up here.' : G.cat === 'printed' ? 'Labels you print show up here.' : 'No labels here.'}</p>`;
@@ -234,7 +235,7 @@ function showPrinted(item) {
     const box = selectItem(item), h = item.entry;
     if (!box) return;
     box.innerHTML = `<div class="dialog-h"><h3>${esc(h.title)}</h3><span class="sp"></span><button class="iconbtn" type="button" data-unsel aria-label="Close">${icon('x', '')}</button></div>
-        <div class="tpl-shot">${h.preview ? `<img alt="Preview" id="tplShot" src="${esc(h.preview)}">` : ''}</div>
+        <div class="tpl-shot">${h.preview ? previewImg(h.preview, h.label_size, ' alt="Preview" id="tplShot"') : ''}</div>
         <p class="muted">${esc(item.sub)}</p>
         <div class="tpl-print">${copiesHTML(h.copies || 1)}<button class="btn primary" type="button" id="tplPrint"${h.again ? '' : ` disabled title="${esc(IMAGE_GONE)}"`}>${icon('refresh')}Print again</button></div>`;
     $('[data-unsel]', box).onclick = hideDetail;
@@ -290,7 +291,7 @@ async function showDetail(item, values = null) {
     const shotDone = (p, mine) => {
         const img = $('#tplShot'), note = $('#tplSheet');
         if (!img || G.sel !== item || mine !== asked) return;
-        img.src = p.url;
+        showPreview(img, p.url, p.labelSize);
         const paper = isPaper(p.labelSize) && takesSheets();
         lastSheet = p.sheet;
         note.innerHTML = paper ? paperLine(p.sheet, p.labelSize) : sheetNote(p.sheet);
@@ -412,7 +413,7 @@ function linksPanel(item, design) {
         <button class="btn soft sm" type="button" id="tplPrintSticker">${icon('printer')}Print the QR sticker</button>
         <p class="muted small">With a barcode scanner or the camera, each code scanned is filled into this label and printed.</p>
         <button class="btn soft sm" type="button" id="tplScan">${icon('barcode')}Scan to print</button></div>`;
-    preview(sticker, {}).then(p => { const img = $('#tplSticker'); if (img) img.src = p.url; }, () => { });
+    preview(sticker, {}).then(p => { const img = $('#tplSticker'); if (img) showPreview(img, p.url, p.labelSize); }, () => { });
     $('#tplCopy').onclick = async () => {
         try { await navigator.clipboard.writeText($('#tplLink').value); toast('Link copied'); } catch (e) { $('#tplLink').select(); toast('Press Ctrl C to copy'); }
     };

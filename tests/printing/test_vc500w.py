@@ -19,7 +19,7 @@ import pytest
 from PIL import Image, ImageOps
 
 from app import create_app
-from app.labeldesigner import drivers, printer
+from app.labeldesigner import drivers, print_store, printer
 from app.labeldesigner.label import LabelOrientation
 from app.labeldesigner.label_names import LABELS
 from app.labeldesigner.drivers import devices, progress
@@ -28,7 +28,7 @@ from app.labeldesigner.drivers.brother import usb
 from app.labeldesigner.drivers.vc500w import image as vc_image
 from app.labeldesigner.drivers.vc500w import protocol as vc500w
 from app.labeldesigner.drivers.vc500w import status as vc_status
-from tests.helpers import Answering, make_client, outcome, within
+from tests.helpers import Answering, _on_paper, make_client, outcome, within
 from tests.printing.usbip_host import VC500W_ID, FakeHost, SharedDevice
 
 CONFIG = b'''<?xml version="1.0" encoding="UTF-8"?>
@@ -527,7 +527,7 @@ def _image(width, height):
 
 
 def _printed(image, orientation, label_size='vc25', mode='quality'):
-    return vc_image.label_image(_Label(image, orientation), label_size, mode)
+    return vc_image.label_image(_Label(image, orientation), label_size, mode, vc_image.SATURATION)
 
 
 def _is(pixel, color):
@@ -672,14 +672,18 @@ def test_short_labels_stay_short(tmp_path, orientation):
     assert along < 313
 
 
-@pytest.fixture
-def client(fake, tmp_path):
+def _client(fake, tmp_path):
     client = make_client(tmp_path)
     client.application.config['PRINTER_PRINTER'] = (f'vc500w://127.0.0.1:{fake.port}' if fake.target == '127.0.0.1'
                                                      else fake.target if fake.target.startswith('usbip://')
                                                      else f'file://{fake.path}')
     client.application.config['PRINTER_MODEL'] = 'VC-500W'
     return client
+
+
+@pytest.fixture
+def client(fake, tmp_path):
+    return _client(fake, tmp_path)
 
 
 def test_status_through_the_label_designer(client):
@@ -1008,6 +1012,67 @@ def test_images_print_with_stronger_contrast(client, fake, tmp_path, route):
     plain, strong = printed(0), printed(1)
     assert max(plain) - min(plain) <= 2 and max(strong) - min(strong) <= 2
     assert strong[0] < plain[0] - 30
+
+
+@pytest.mark.parametrize('route', ['print', 'repository', 'webhook'])
+def test_images_print_in_their_own_colors(client, fake, tmp_path, route):
+    # A skin tone saturated with the label is too red, natural colors give it back
+    skin = (224, 172, 140)
+    png = io.BytesIO()
+    Image.new('RGB', (300, 200), skin).save(png, 'PNG')
+    data = base64.b64encode(png.getvalue()).decode('ascii')
+    client.application.config['LABEL_REPOSITORY_DIR'] = str(tmp_path)
+    client.application.config['WEBHOOK_PASSWORD'] = 'secret'
+
+    def printed(colors):
+        label = {'label_size': 'vc25', 'model': 'VC-500W', 'print_type': 'image', 'image_fit': '1', **({'image_colors': colors} if colors else {})}
+        if route == 'print':
+            response = client.post('/labeldesigner/api/print', data={**label, 'text': '[]', 'image': (io.BytesIO(png.getvalue()), 'face.png')})
+        elif route == 'repository':
+            body = {**label, 'name': 'Face', 'text': [], 'image_data': data, 'image_mime': 'image/png', 'image_name': 'face.png'}
+            assert client.post('/labeldesigner/api/repository/save', json=body).status_code == 200
+            response = client.post('/labeldesigner/api/repository/print', json={'name': 'Face.json'})
+        else:
+            response = client.post('/labeldesigner/api/webhook/print', json={**label, 'password': 'secret', 'images': [data]})
+        assert outcome(client, response) == ('printed', '')
+        image = _sent(fake)[-1]
+        return image.getpixel((image.width // 2, image.height // 2))
+
+    natural, vivid, left_out = printed('natural'), printed('vivid'), printed(None)
+    assert max(abs(a - b) for a, b in zip(natural, skin)) <= 2
+    assert vivid == left_out == _on_paper(skin)
+
+
+def _face() -> Image.Image:
+    """A skin tone with a patch of blue, smaller than a copy kept of it."""
+    image = Image.new('RGB', (120, 80), (224, 172, 140))
+    image.paste((70, 110, 200), (0, 0, 30, 20))
+    return image
+
+
+@pytest.mark.parametrize('route', ['print', 'webhook'])
+def test_natural_colors_print_again_as_before(fake, tmp_path, monkeypatch, route):
+    # The job keeps the picture as given, printed again it is made weaker once
+    monkeypatch.setattr(print_store, 'ENABLED', True)
+    client = _client(fake, tmp_path)
+    try:
+        client.application.config['WEBHOOK_PASSWORD'] = 'secret'
+        png = io.BytesIO()
+        _face().save(png, 'PNG')
+        label = {'label_size': 'vc25', 'model': 'VC-500W', 'print_type': 'image', 'image_fit': '1', 'image_colors': 'natural'}
+        if route == 'print':
+            response = client.post('/labeldesigner/api/print', data={**label, 'text': '[]', 'image': (io.BytesIO(png.getvalue()), 'face.png')})
+        else:
+            images = [base64.b64encode(png.getvalue()).decode('ascii')]
+            response = client.post('/labeldesigner/api/webhook/print', json={**label, 'password': 'secret', 'images': images})
+        assert outcome(client, response) == ('printed', '')
+        image = _sent(fake)[-1]
+        assert max(abs(a - b) for a, b in zip(image.getpixel((image.width // 2, image.height // 2)), (224, 172, 140))) <= 2
+        again = client.post(f"/labeldesigner/api/history/{response.get_json()['job']}/print", data={})
+        assert outcome(client, again) == ('printed', '')
+        assert len(fake.images) == 2 and fake.images[1] == fake.images[0]
+    finally:
+        print_store.close()
 
 
 def test_printer_error_through_the_label_designer(client, fake):
