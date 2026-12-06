@@ -111,8 +111,8 @@ def management(monkeypatch):
 
 def test_devices_on_bluetooth_le_are_found_with_their_names_and_services(management):
     fake = management([found(B1, services=[NIIMBOT]), found(B1, name='B1-TEST0001'), found(OTHER, kind=2)])
-    assert bluetooth.discover(1) == [{'address': B1, 'name': 'B1-TEST0001', 'le': True, 'services': [NIIMBOT]},
-                                     {'address': OTHER, 'name': '', 'le': True, 'services': []}]
+    assert bluetooth.discover(1) == [{'address': B1, 'random': False, 'name': 'B1-TEST0001', 'le': True, 'services': [NIIMBOT], 'manufacturer': []},
+                                     {'address': OTHER, 'random': True, 'name': '', 'le': True, 'services': [], 'manufacturer': []}]
     # Only LE, public and random addresses, and stopped again
     assert [(op, params) for op, _, params in fake.sent] == [(0x0003, b''), (0x0004, b''), (0x0023, b'\x06'), (0x0024, b'\x06')]
 
@@ -318,6 +318,13 @@ def test_a_malformed_advertisement_of_another_device_still_finds_the_b1(manageme
     # data, an event too short for its header
     management([found(OTHER, raw=b'\x02\x01\x06\x02'), event(0x0012, 0, b'\x01\x02\x03'), found(B1, name='B1-TEST0001')])
     assert {device['address']: device['name'] for device in bluetooth.discover(1)} == {OTHER: '', B1: 'B1-TEST0001'}
+
+
+def test_devices_are_found_with_their_manufacturer_data(management):
+    # With the company ID in front, as advertised
+    data = bytes.fromhex('0102030459')
+    management([found(B1, name='MX06', raw=bytes([len(data) + 1, 0xff]) + data), found(B1, name='MX06')])
+    assert bluetooth.discover(1)[0]['manufacturer'] == [data]
 
 
 @pytest.mark.parametrize('kwargs', [{'start_status': 0x14}, {'controllers': ()}])
@@ -528,6 +535,38 @@ def test_no_bluetooth_search_without_automatic_detection(detecting):
     client.application.config['PRINTER_PRINTER'] = 'simulation'
     client.get('/labeldesigner/api/printer_status?look=1')
     assert searches == []
+
+
+def test_the_search_lists_a_b1_and_a_cat_printer_but_not_one_of_another_protocol(management, monkeypatch):
+    gb01, mx06 = '00:00:5E:00:53:03', '00:00:5E:00:53:04'
+    other = bytes.fromhex('0102030459')
+    management([found(B1, name='B1-TEST0001', services=[NIIMBOT]), found(gb01, kind=2, name='GB01'),
+                found(mx06, name='MX06', raw=bytes([len(other) + 1, 0xff]) + other)])
+    monkeypatch.setattr(printer, '_bluetooth', {})
+    printer._search_bluetooth()
+    assert printer._bluetooth == {f'bt://{B1}': 'Niimbot/B1', f'bt://{gb01}': 'Cat/GB01'}
+    # Each is connected with the address it was found with
+    assert (bluetooth.random_address(B1), bluetooth.random_address(gb01)) == (False, True)
+
+
+def test_the_kind_of_address_is_kept_of_the_printers_a_search_lists_only(management, monkeypatch):
+    # Phones and beacons change their random addresses: they are not kept
+    gb01 = '00:00:5E:00:53:03'
+    management([found(B1, name='B1-TEST0001'), found(gb01, kind=2, name='GB01'), found(OTHER, kind=2)])
+    monkeypatch.setattr(printer, '_bluetooth', {})
+    printer._search_bluetooth()
+    assert [bluetooth.random_address(address) for address in (B1, gb01.lower(), OTHER)] == [False, True, None]
+    bluetooth.discover(1)
+    assert bluetooth.random_address(OTHER) is None
+
+
+def test_the_search_for_a_printer_no_search_heard_tells_its_kind_of_address(management, monkeypatch):
+    # e.g. a cat printer named in PRINTERS, on a computer with two adapters,
+    # not that of the others it hears
+    monkeypatch.setattr(bluetooth, '_adapters', adapters_on)
+    management([found(OTHER, kind=2, index=1), found(B1, kind=2, index=1)], controllers=(1, 0))
+    assert bluetooth.adapter_reaching(OTHER) == adapter(1)
+    assert (bluetooth.random_address(OTHER), bluetooth.random_address(B1)) == (True, None)
 
 
 def test_a_look_as_the_list_of_printers_opens_is_one_a_minute_for_all(tmp_path, monkeypatch):

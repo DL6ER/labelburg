@@ -8,7 +8,7 @@ import re
 
 from PIL import Image
 
-from .. import bitmap, devices, progress
+from .. import bitmap, devices, diecut, progress
 from ..base import Driver, Told, network_status, shown
 from ..labels import FormFactor, Label
 from . import protocol
@@ -87,11 +87,8 @@ _told: dict[str, tuple[str | None, bool | None]] = {}
 def label_rows(label, label_size: str) -> tuple[Image.Image, list[bytes], int]:
     """A label as the printer prints it: rows of packed dots across the
     paper, the first one comes out first, and the bytes of each row."""
-    img = label.generate()
     across = next(size.dots_printable[0] for size in LABELS if size.identifier == label_size)
-    if img.width != across:
-        img = img.rotate(90, expand=True)
-    img = bitmap.black_and_white(img, label)
+    img = bitmap.black_and_white(diecut.oriented(label.generate(), across, top_first=True), label)
     rows, width = bitmap.packed_rows(img)
     return img, rows, width
 

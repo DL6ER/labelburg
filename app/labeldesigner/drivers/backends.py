@@ -35,8 +35,9 @@ class NoLibusb(OSError):
 
 
 class NotPaired(OSError):
-    """A printer on classic Bluetooth that refused the connection: it is not
-    paired with this computer, or no longer."""
+    """A printer on classic Bluetooth that refused the connection, or one on
+    Bluetooth LE that refused its attributes: it is not paired with this
+    computer, or no longer."""
 
 
 def discard(read):
