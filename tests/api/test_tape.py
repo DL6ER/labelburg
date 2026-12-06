@@ -293,10 +293,11 @@ def test_status_tells_the_label_sizes_each_printer_takes(client, monkeypatch):
     ql, unknown = client.get('/labeldesigner/api/printer_status').get_json()['printers']
     assert '62' in ql['takes'] and 'pt12' not in ql['takes']
     # A model no label size names takes every size that has printers, each
-    # paper once: not as the size of a model shown as another one, and no
-    # sheets of labels of office printers
+    # paper once: not as the size of a model shown as another one, nor of
+    # another LabelManager, and no sheets of labels of office printers
+    later = ('d1-12-280', 'd1-12-420p', 'd1-12-pc2', 'd1-6-280', 'd1-6-420p', 'd1-9-280', 'd1-9-420p', 'd1-9-pc2')
     every = [s for s in tape.SIZES if tape.TAKEN_BY[s] and not s.startswith(('zpl300-', 'tspl300-', 'dymo203-', 'ipp', 'sheet-'))
-             and not s.endswith('-180')]
+             and not s.endswith('-180') and s not in later]
     assert [s for s in unknown['takes'] if not s.startswith('niimbot')] == [s for s in every if not s.startswith('niimbot')]
     # Nor again as the Niimbot label of another printhead
     niimbot = [label_name(tape.SIZES[s]) for s in unknown['takes'] if s.startswith('niimbot')]
