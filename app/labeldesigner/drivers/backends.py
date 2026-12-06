@@ -6,11 +6,13 @@ and on classic Bluetooth (bt://<MAC>, see transports.RfcommPrinter)."""
 
 import ctypes.util
 import errno
+import fcntl
 import glob
 import logging
 import os
 import re
 import select
+import socket
 import struct
 import sys
 import time
@@ -58,12 +60,20 @@ def discard(read):
 
 
 class Printer:
-    """A connection to a printer: write, read up to length bytes, b'' when
-    there is nothing to read, and dispose."""
+    """A connection to a printer: write, within timeout seconds where given
+    and the printer can, read up to length bytes, b'' when there is nothing
+    to read, and dispose."""
 
-    def write(self, data: bytes):
+    def write(self, data: bytes, timeout: float | None = None, request: bool = False):
+        """request: a short request, e.g. for the status, that the printer
+        may still take whole after the timeout, see usbip.SharedPrinter."""
         logger.debug('Writing %d bytes.', len(data))
-        self._write(data)
+        if timeout is None:
+            self._write(data)
+        elif request:
+            self._write(data, timeout, request=True)
+        else:
+            self._write(data, timeout)
 
     def read(self, length: int = 32) -> bytes:
         data = self._read(length)
@@ -95,8 +105,25 @@ class KernelPrinter(Printer):
     def __init__(self, device_specifier: str):
         self.dev = os.open(device_specifier.removeprefix('file://'), os.O_RDWR)
 
-    def _write(self, data: bytes):
-        os.write(self.dev, data)
+    def _write(self, data: bytes, timeout: float | None = None, request: bool = False):
+        if timeout is None:
+            os.write(self.dev, data)
+            return
+        # Written as far as the kernel takes it within timeout
+        deadline = time.monotonic() + timeout
+        flags = fcntl.fcntl(self.dev, fcntl.F_GETFL)
+        fcntl.fcntl(self.dev, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        try:
+            view = memoryview(data)
+            while view:
+                if not select.select([], [self.dev], [], max(0.0, deadline - time.monotonic()))[1]:
+                    raise socket.timeout('not sent')
+                try:
+                    view = view[os.write(self.dev, view):]
+                except BlockingIOError:
+                    pass
+        finally:
+            fcntl.fcntl(self.dev, fcntl.F_SETFL, flags)
 
     def _read(self, length: int) -> bytes:
         start = time.time()
@@ -182,8 +209,9 @@ class UsbPrinter(Printer):
         """The interface it prints through, None if the device has none."""
         return self._usb.util.find_descriptor(config, bInterfaceClass=self.interface_class)
 
-    def _write(self, data: bytes):
-        self.write_dev.write(data, int(self.write_timeout))
+    def _write(self, data: bytes, timeout: float | None = None, request: bool = False):
+        # At least 1 ms: PyUSB waits without end for 0
+        self.write_dev.write(data, int(self.write_timeout) if timeout is None else max(1, int(timeout * 1000)))
 
     def _read(self, length: int) -> bytes:
         data = self._read_once(length)
@@ -319,14 +347,21 @@ class UsbipPrinter(Printer):
     def __init__(self, device_specifier: str):
         self.dev = usbip.connect(device_specifier)
 
-    def _write(self, data: bytes):
-        self.dev.write(data, self.write_timeout)
+    def _write(self, data: bytes, timeout: float | None = None, request: bool = False):
+        self.dev.write(data, self.write_timeout if timeout is None else timeout, request)
 
     def _read(self, length: int) -> bytes:
         return self.dev.read(length, self.read_timeout)
 
     def _dispose(self):
         usbip.release(self.dev)
+
+
+def is_usb_timeout(error: Exception) -> bool:
+    """Whether error is PyUSB's timeout of a transfer, an OSError that is no
+    TimeoutError."""
+    core = sys.modules.get('usb.core')
+    return core is not None and isinstance(error, core.USBTimeoutError)
 
 
 def _has_interface(usb, device, interface_class: int) -> bool:

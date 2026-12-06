@@ -68,7 +68,7 @@ class SharedDevice:
 
 class FakeHost:
     """Shares its devices on localhost. With 'silent', the printer takes no
-    data and writes are never answered. 'extra' is sent after what the
+    data and writes are answered only by answer_held(). 'extra' is sent after what the
     printer sends, more than was asked for. 'latency' delays each answer, as
     a host behind a slow link, 'read_latency' only those to reads of the
     printer, as a host slow on its USB side, and 'reply_size' ends a read
@@ -77,6 +77,8 @@ class FakeHost:
     def __init__(self, *shared):
         self.devices = list(shared)
         self.silent = False
+        # The writes not answered while silent, as (connection, seqnum)
+        self.held = []
         self.extra = b''
         self.latency, self.read_latency, self.reply_size = 0.0, 0.0, None
         self.server = socket.create_server(('127.0.0.1', 0))
@@ -147,11 +149,19 @@ class FakeHost:
                 self._send(connection, _answer(seqnum, -32))
             elif direction == usbip.OUT:
                 if self.silent:
+                    self.held.append((connection, seqnum))
                     continue
                 device._host_end.sendall(data)
                 self._send(connection, _answer(seqnum, 0, length=len(data)))
             else:
                 reading = (seqnum, length)
+
+    def answer_held(self, status):
+        """Answer the writes held while silent with status, e.g. an error of
+        the transfer."""
+        for connection, seqnum in self.held:
+            self._send(connection, _answer(seqnum, status))
+        self.held.clear()
 
     def _send(self, connection, answer, later=0.0):
         time.sleep(self.latency + later)

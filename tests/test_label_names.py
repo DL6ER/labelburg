@@ -108,7 +108,7 @@ def test_label_designer_gets_what_each_printer_offers(tmp_path):
     assert models['PUQU/Q00']['cutter'] is False and models['PUQU/Q00']['leaves_turned'] is True
     assert (models['PUQU/Q00']['manual_cutter'], models['QL-500']['cutter'], models['QL-500']['manual_cutter']) == (False, False, True)
     assert {model for model, caps in models.items() if not caps['cutter']} == {
-        'QL-500', 'PUQU/Q00', 'PUQU/Q1', 'PUQU/AQ20', *drivers.NIIMBOT.models, 'Nelko/P21', 'TSC/TSPL', 'TSC/TSPL-300', 'Zebra/ZPL', 'Zebra/ZPL-300',
+        'QL-500', 'PUQU/Q00', 'PUQU/Q1', 'PUQU/AQ20', *drivers.NIIMBOT.models, 'Nelko/P21', *drivers.PHOMEMO.models, 'TSC/TSPL', 'TSC/TSPL-300', 'Zebra/ZPL', 'Zebra/ZPL-300',
         'DYMO/LabelWriter-450', 'DYMO/LabelWriter-450-Twin-Turbo', 'DYMO/LabelWriter-4XL', 'DYMO/LabelWriter-SE450',
         'DYMO/LabelManager-PnP', 'DYMO/LabelManager-280', 'DYMO/LabelManager-420P', 'DYMO/LabelManager-PC-II',
         'Other/IPP', 'Other/IPP-203', 'Other/Office', 'PT-D410', 'PT-D460BT', 'PT-E310BT', 'TD-2020', 'TD-2120N', 'TD-2125N',

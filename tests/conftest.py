@@ -11,6 +11,7 @@ from app.labeldesigner.drivers import base, devices, transports, usbip
 from app.labeldesigner.drivers.brother import network as brother_network, usb
 from app.labeldesigner.drivers import escpos as escpos_driver
 from app.labeldesigner.drivers.escpos import protocol as escpos
+from app.labeldesigner.drivers.phomemo import protocol as phomemo
 
 from tests.helpers import search_ended
 from tests.isolation import isolate
@@ -105,6 +106,7 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(devices, '_unreached', {})
     monkeypatch.setattr(devices, 'classic_search', threading.Event())
     monkeypatch.setattr(escpos_driver, '_told', {})
+    monkeypatch.setattr(phomemo, '_held_since', {})
     monkeypatch.setattr(devices, '_unanswered', {})
     monkeypatch.setattr(devices, '_looked_for', {})
     monkeypatch.setattr(devices, 'looked', 0.0)

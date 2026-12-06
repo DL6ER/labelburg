@@ -279,8 +279,8 @@ class RfcommPrinter(backends.Printer):
         self.device = device_specifier
         self.s = kept_rfcomm(device_specifier, channel)
 
-    def _write(self, data: bytes):
-        self.s.settimeout(self.write_timeout)
+    def _write(self, data: bytes, timeout: float | None = None, request: bool = False):
+        self.s.settimeout(self.write_timeout if timeout is None else timeout)
         self.s.sendall(data)
 
     def _read(self, length: int) -> bytes:
@@ -370,8 +370,16 @@ class UsbLink:
     def settimeout(self, timeout: float):
         self.timeout = timeout
 
-    def sendall(self, data: bytes):
-        self.printer.write(data)
+    def sendall(self, data: bytes, timeout: float | None = None, request: bool = False):
+        """Write data within timeout seconds, the printer's own write
+        timeout if None, whatever timeout its reads have; request, see
+        backends.Printer.write()."""
+        if timeout is None:
+            self.printer.write(data)
+        elif request:
+            self.printer.write(data, timeout, request=True)
+        else:
+            self.printer.write(data, timeout)
 
     def recv(self, size: int) -> bytes:
         deadline = time.monotonic() + self.timeout
@@ -396,7 +404,7 @@ class SerialLink:
     one on USB, read and written like a socket: raw at 115200 baud 8N1,
     with DTR and RTS on."""
 
-    # Seconds a write may take, whatever an answer may take
+    # Seconds a write may take where none is given, whatever an answer may take
     write_timeout = 15.
 
     def __init__(self, device: str):
@@ -425,8 +433,9 @@ class SerialLink:
     def settimeout(self, timeout: float):
         self.timeout = timeout
 
-    def sendall(self, data: bytes):
-        deadline = time.monotonic() + self.write_timeout
+    def sendall(self, data: bytes, timeout: float | None = None, request: bool = False):
+        # A request is written as any data: a part sent before the timeout stays in the queue of the port
+        deadline = time.monotonic() + (self.write_timeout if timeout is None else timeout)
         while data:
             if not select.select([], [self.fd], [], max(0.0, deadline - time.monotonic()))[1]:
                 raise socket.timeout('not sent')
@@ -730,14 +739,25 @@ class Job:
     def __init__(self):
         self.links: list[LeLink | RfcommLink] = []
         self.opened: list[LeLink | RfcommLink] = []
+        # Whether it went out before the printer answered, see unanswered()
+        self.unanswered = False
 
     def dropped(self) -> bool:
         """Whether one dropped before the printer answered anything on it for
         this job, e.g. as it was switched off and on again before the job and
         the kernel told so only once the job went out, nor on one opened
-        since."""
-        return (any(link.broken and not link.answered for link in self.links)
+        since. Never for a job that went out unanswered."""
+        return (not self.unanswered and any(link.broken and not link.answered for link in self.links)
                 and not any(link.answered for link in self.opened))
+
+
+def unanswered():
+    """Tell the job sent meanwhile, see sending(), that it goes out before
+    the printer answered anything for it, e.g. to one that answers no
+    status request: it may print a part of it before its connection drops."""
+    sent = getattr(_job, 'sent', None)
+    if sent is not None:
+        sent.unanswered = True
 
 
 @contextlib.contextmanager

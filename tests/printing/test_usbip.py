@@ -309,6 +309,71 @@ def test_printer_that_takes_no_data(host, monkeypatch):
     assert host.devices[0].imports == 2
 
 
+def test_status_request_the_printer_does_not_take_in_time_keeps_the_connection(host):
+    # One transfer the host keeps: the printer may take it whole later
+    FakeQL(host.devices[0])
+    printer_ = usbip.connect(host.address())
+    host.silent = True
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            printer_.write(b'\x1f\x11\x11', 0.2, request=True)
+        assert usbip.connected(host.address())
+    # Data written after it waits for it, and gives the connection up as before
+    with pytest.raises(TimeoutError):
+        printer_.write(b'job', 0.2)
+    assert not usbip.connected(host.address())
+
+
+def _left_over(late: int, failed: list):
+    """A shared printer whose request 7 timed out, answered late with status
+    late; the next write is transfer 8, failed tells the connections given
+    up."""
+    printer_ = object.__new__(usbip.SharedPrinter)
+    printer_._write_lock, printer_._left, printer_._out = threading.Lock(), 7, 2
+    answers = {7: (late, b''), 8: (0, b'')}
+    printer_._wait = lambda seqnum, timeout: answers.pop(seqnum, None)
+    printer_._submit = lambda endpoint, direction, length, data: 8
+    printer_._fail = failed.append
+    return printer_, answers
+
+
+def test_late_error_of_a_request_given_up_gives_up_the_connection():
+    # The printer may hold a part of it: the host resets it as the connection closes
+    failed = []
+    printer_, answers = _left_over(-71, failed)
+    with pytest.raises(OSError):
+        printer_.write(b'job', 0.2)
+    assert printer_._left is None and len(failed) == 1 and 8 in answers
+
+
+def test_late_answer_of_a_request_telling_the_printer_gone_fails_the_next_write():
+    failed = []
+    printer_, answers = _left_over(-19, failed)
+    with pytest.raises(OSError):
+        printer_.write(b'job', 0.2)
+    assert printer_._left is None and len(failed) == 1 and 8 in answers
+
+
+def test_job_after_a_late_error_of_a_request_goes_out_on_a_new_connection(host):
+    FakeQL(host.devices[0])
+    printer_ = usbip.connect(host.address())
+    host.silent = True
+    with pytest.raises(TimeoutError):
+        printer_.write(b'\x1f\x11\x11', 0.2, request=True)
+    host.silent = False
+    host.answer_held(-71)
+    with pytest.raises(OSError):
+        printer_.write(b'job', 1)
+    assert not usbip.connected(host.address())
+    # The host lets the printer go only once it noticed the closed connection
+    deadline = time.monotonic() + 5
+    while host.devices[0].used and time.monotonic() < deadline:
+        time.sleep(0.01)
+    again = usbip.connect(host.address())
+    again.write(b'job', 1)
+    assert again is not printer_ and host.devices[0].imports == 2
+
+
 def test_answer_between_queries_is_kept(host):
     # One read stays submitted: what the printer sends meanwhile is not lost
     shared = usbip.connect(host.address())

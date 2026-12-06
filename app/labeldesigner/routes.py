@@ -3510,11 +3510,16 @@ def _known_printers() -> tuple[list, str, str]:
 
 def _named_device(requested: str, printers: list, configured: str) -> str:
     """The device a request names by its device or by the name of one of
-    printers, refused where it is neither listed nor taken by a driver."""
+    printers, refused where it is neither listed nor taken by a driver. A
+    serial port on USB of a product a driver lists, see
+    Driver.usb_serial_ids, is printed on only where listed: other devices
+    have its IDs too."""
     named = {n.casefold(): d for _, d, n in reversed(printers) if n}
     device = named.get(requested.casefold(), requested)
-    if device not in (configured, 'simulation', '?', *(d for _, d, _ in printers)) and \
-            not any(pattern.fullmatch(device) for pattern in DEVICE_PATTERNS):
+    if device in (configured, 'simulation', '?', *(d for _, d, _ in printers)):
+        return device
+    serial = device.startswith('usb://') and any(devices.usb_ids(device) in driver.usb_serial_ids for driver in drivers.DRIVERS)
+    if serial or not any(pattern.fullmatch(device) for pattern in DEVICE_PATTERNS):
         raise ValueError(f"Unsupported printer: {device}")
     return device
 

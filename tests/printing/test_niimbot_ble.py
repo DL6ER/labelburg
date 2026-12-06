@@ -485,6 +485,20 @@ def test_b1_paired_since_is_reached_on_an_encrypted_link(b1, monkeypatch, code):
     assert peer.security == [ENCRYPTED]
 
 
+class Missing(Exception):
+    pass
+
+
+class Other(Exception):
+    pass
+
+
+def test_device_without_the_characteristic_raises_what_the_driver_names_for_it(le):
+    le.declarations.pop()
+    with pytest.raises(Missing):
+        transports.kept_le(DEVICE, NIIMBOT, error=Other, no_answer=Other, missing=Missing)
+
+
 def test_the_niimbot_characteristic_is_found_where_the_printer_has_it(b1, monkeypatch):
     peer = LePrinter(FakePrinter(), value=0x0031)
     monkeypatch.setattr(protocol.socket, 'socket', peer)

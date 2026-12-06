@@ -7,6 +7,7 @@ from .brother import DRIVER as BROTHER
 from .vc500w import DRIVER as VC500W
 from .puqu import DRIVER as PUQU
 from .niimbot import DRIVER as NIIMBOT
+from .phomemo import DRIVER as PHOMEMO
 from .escpos import DRIVER as ESCPOS
 from .cat import DRIVER as CAT
 from .tspl import DRIVER as TSPL
@@ -18,7 +19,7 @@ from .ipp import DRIVER as IPP
 
 # In the order the label designer lists their models and label sizes, and
 # asks them which printer a device ID names: one naming TSPL and ZPL is TSPL
-DRIVERS: tuple[Driver, ...] = (BROTHER, VC500W, PUQU, NIIMBOT, NELKO, ESCPOS, CAT, TSPL, ZPL, DYMO, LABELMANAGER, IPP)
+DRIVERS: tuple[Driver, ...] = (BROTHER, VC500W, PUQU, NIIMBOT, NELKO, PHOMEMO, ESCPOS, CAT, TSPL, ZPL, DYMO, LABELMANAGER, IPP)
 
 MODELS = tuple(model for driver in DRIVERS for model in driver.models)
 LABELS = tuple(label for driver in DRIVERS for label in driver.labels)
@@ -86,9 +87,9 @@ def told_model(device_id: str) -> str | None:
 def _kept(driver: Driver, named: str, told: Told) -> str:
     """The model of a printer of the driver asked for as named whose address
     or device ID names told: named where told is the same printer of another
-    resolution, shown alike, and names none, else the model told."""
+    resolution, shown alike, and names none, else as the driver keeps it."""
     alike = driver.shown_as.get(named, named) == driver.shown_as.get(told.model, told.model)
-    return named if alike and not told.resolution else told.model
+    return named if alike and not told.resolution else driver.kept_model(named, told.model)
 
 
 def told_as(model: str | None, device_id: str) -> str | None:

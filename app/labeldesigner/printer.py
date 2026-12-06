@@ -497,6 +497,9 @@ def _sort_usb(spec: str, device_id: str, asked: dict, other: list, hints: list):
         return
     if found in drivers.MODELS:
         asked[spec] = driver, found
+    elif any(ids in other_driver.usb_serial_ids for other_driver in drivers.DRIVERS):
+        # Other devices have its IDs too, see Driver.usb_serial_ids: printed on only where configured
+        logger.debug('Not asking %s, a serial port printed on only where configured', spec)
     elif unknown.asks_brother(device_id, ids):
         asked[spec] = None
     elif unknown.label_printer(fields, ids):
