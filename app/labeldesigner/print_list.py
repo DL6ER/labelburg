@@ -4,11 +4,7 @@ a count at its end prints it that many times."""
 
 import csv
 import io
-import re
 
-# A count at the end of a cell after a word, e.g. "Basil x 20", "Basil x20"
-# or "Basil X 20"
-COUNT = re.compile(r'(?s)(.*\S)\s+[xX]\s*(\d+)\s*')
 # More digits make more labels than any job takes
 COUNT_DIGITS = 9
 
@@ -40,15 +36,33 @@ def _rows(text: str) -> list[list[str]]:
     return lines
 
 
+def _count_of(cell: str) -> tuple[str, str] | None:
+    """The text before a count at the end of cell and the count's digits,
+    e.g. "Basil x 20", "Basil x20" or "Basil X 20", else None."""
+    rest = cell.rstrip()
+    end = len(rest)
+    while end and rest[end - 1].isdecimal():
+        end -= 1
+    if end == len(rest):
+        return None
+    number, rest = rest[end:], rest[:end].rstrip()
+    if rest[-1:] not in ('x', 'X'):
+        return None
+    name = rest[:-1]
+    if not name[-1:].isspace() or name.isspace():
+        return None
+    return name.rstrip(), number
+
+
 def _counted(cells: list[str], most: int) -> tuple[list[str], int]:
     """The cells of a line without its count and the count, else 1. Only a
     count in the last cell after a word without digits counts: "M3 x 10",
     "Box 2 x 3" or a cell of "x 5" alone are names, printed once."""
-    counted = COUNT.fullmatch(cells[-1])
-    digits = counted.group(2).lstrip('0') if counted else ''
-    if not digits or any(char.isdigit() for char in counted.group(1).split()[-1]):
+    counted = _count_of(cells[-1])
+    digits = counted[1].lstrip('0') if counted else ''
+    if not digits or any(char.isdigit() for char in counted[0].split()[-1]):
         return cells, 1
-    return cells[:-1] + [counted.group(1)], int(digits) if len(digits) <= COUNT_DIGITS else most + 1
+    return cells[:-1] + [counted[0]], int(digits) if len(digits) <= COUNT_DIGITS else most + 1
 
 
 def parse(text, most: int) -> list[tuple[list[str], int]]:

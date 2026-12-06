@@ -112,6 +112,12 @@ def test_lines_and_their_counts(text, parsed):
     assert print_list.parse(text, 100) == parsed
 
 
+def test_a_count_in_other_digits_counts_too():
+    # Typed with an IME, e.g. full-width or Arabic-Indic digits
+    assert print_list.parse('Basil x \uff13\nThyme x\u0663', 100) == [(['Basil'], 3), (['Thyme'], 3)]
+    assert print_list.parse('a' + ' ' * 200_000 + 'x 2', 100) == [(['a'], 2)]
+
+
 @pytest.mark.parametrize('text', ['Basil x 101', 'Basil x 60\nThyme x 41', '\n'.join(['Basil'] * 101), 'Basil x 99999999999999999999'])
 def test_more_labels_than_a_job_takes_are_refused(text):
     with pytest.raises(ValueError) as refusal:
