@@ -530,6 +530,16 @@ export function formFor(design, copies = 1, forPrint = false, values = null, mar
 // e.g. after a timeout, keeps its name
 export const UNREACHABLE = 'The label designer could not be reached';
 export const reached = request => request.catch(e => { throw ['AbortError', 'TimeoutError'].includes(e.name) ? e : new Error(UNREACHABLE); });
+// Signed out on the server, e.g. as LABELBURG_PASSWORD changed: the page
+// goes on to the sign-in page, which leads back here, and its requests stay
+// unanswered rather than failing
+const fetchSignedIn = window.fetch.bind(window);
+window.fetch = async (...args) => {
+    const r = await fetchSignedIn(...args);
+    if (r.status !== 401 || r.headers.get('WWW-Authenticate') !== 'Bearer') return r;
+    location.assign(`${C.signin}?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`);
+    return new Promise(() => { });
+};
 export async function post(path, body, signal = undefined) {
     if (body instanceof FormData && ![...body.values()].some(v => v instanceof Blob)) body = new URLSearchParams(body);
     return reached(fetch(API + path, { method: 'POST', body, signal, headers: { 'X-Requested-With': 'XMLHttpRequest' } }));

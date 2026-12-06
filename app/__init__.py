@@ -130,6 +130,7 @@ ENV_OVERRIDES = {
     'MCP_TOKEN': str,
     'MAX_CONTENT_LENGTH': _positive_int,
     'WEBHOOK_PASSWORD': str,
+    'LABELBURG_PASSWORD': str,
     'PROXY_COUNT': _non_negative_int,
     'FONT_FOLDER': str,
     'SYSTEM_FONTS': _bool,
@@ -178,6 +179,11 @@ def create_app(config_class=Config) -> Flask:
     from app.errors import bp as errors_bp
     app.register_blueprint(errors_bp)
 
+    # With LABELBURG_PASSWORD set, the sign-in page and the check of each
+    # request
+    from app import password
+    password.install(app)
+
     # The MCP endpoint /mcp, with the mcp package installed. Behind the
     # proxy fix, which gives it the host names the clients asked for.
     from app.labeldesigner import mcp_tools
@@ -215,6 +221,12 @@ def init_fonts(app: Flask):
 def get_fonts() -> fonts.Fonts:
     """Return the fonts of the current application."""
     return current_app.extensions['fonts']
+
+
+def labels_folder(app: Flask) -> str:
+    """The folder of the labels, which also keeps what the server keeps of
+    its own, e.g. the printer settings."""
+    return app.config.get('LABEL_REPOSITORY_DIR') or os.path.join(app.root_path, 'labels')
 
 
 def parse_args(app, argv=None):

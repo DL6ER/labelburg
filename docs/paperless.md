@@ -32,7 +32,7 @@ Print three labels of the demo label:
 curl -X POST 'http://localhost:8013/labeldesigner/api/demos/print?id=office/015-paperless-asn-17x54.json&print_count=3'
 ```
 
-The next number not printed yet is kept in the file `.next_asn` in the folder of the labels.
+With [`LABELBURG_PASSWORD`](setup.md#password) set, `curl` needs `-u labelburg:<password>`. The next number not printed yet is kept in the file `.next_asn` in the folder of the labels.
 
 ## On a sheet of labels
 

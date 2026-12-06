@@ -1,7 +1,6 @@
 import io
 import os
 import re
-import hmac
 import math
 import uuid
 import time
@@ -15,10 +14,11 @@ import dataclasses
 from collections import OrderedDict
 from io import BytesIO
 from typing import BinaryIO
-from urllib.parse import urlparse
 from . import adding, bp, codes, demos, icons, ipp, paperless, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape, unknown
 from .refusals import IMAGE_MODE_REFUSED, UNKNOWN_MODEL
-from app import get_fonts
+from app import get_fonts, labels_folder
+from app.hosts import from_another_site
+from app.password import configured, mcp_token, password, same, sent as password_sent
 from app.fonts import FontNotFound, sample as font_sample
 from config import Default
 from PIL import Image
@@ -75,25 +75,18 @@ def handle_value_error(e):
 @bp.before_request
 def reject_cross_origin_requests():
     """Refuse state-changing requests that another website sends through the
-    browser of a visitor (cross-site request forgery).
-
-    Browsers add an Origin header to cross-origin form posts and fetches. Such
-    requests are only accepted if they carry the X-Requested-With header (set
-    by the label designer), which a foreign page cannot add without a CORS
-    preflight that this server never grants. Clients without an Origin header
-    (curl, scripts, webhooks) are not affected."""
+    browser of a visitor (cross-site request forgery), as the sign-out does,
+    see hosts.from_another_site()."""
     if request.method in ('GET', 'HEAD', 'OPTIONS'):
         return None
     # Android sends what is shared with the installed app from its own share
     # menu, possibly with "Origin: null". It is only kept for the page.
     if request.endpoint == 'labeldesigner.share':
         return None
-    origin = request.headers.get('Origin')
-    if not origin or request.headers.get('X-Requested-With'):
+    if not from_another_site():
         return None
-    if urlparse(origin).netloc == request.host:
-        return None
-    current_app.logger.warning(f"Rejected cross-origin {request.method} {request.path} from {origin}")
+    current_app.logger.warning(f"Rejected cross-origin {request.method} {request.path}: Origin {request.headers.get('Origin')!r}, "
+                               f"Sec-Fetch-Site {request.headers.get('Sec-Fetch-Site')!r}")
     return _fail('Cross-origin request rejected', 403)
 
 
@@ -231,7 +224,12 @@ def _designer_config() -> dict:
         # apart. The one at the root keeps the names it always had.
         'storage_prefix': f'{request.script_root}/' if request.script_root else '',
         # Whether the MCP endpoint asks for MCP_TOKEN, never the token itself
-        'mcp_token': bool(current_app.config.get('MCP_TOKEN')),
+        'mcp_token': bool(mcp_token(current_app)),
+        # Whether LABELBURG_PASSWORD is set, never the password itself, and
+        # where a request refused without it signs in again
+        'password': bool(password(current_app)),
+        'signin': url_for('password.signin'),
+        'signout': url_for('password.signout'),
         # The font menu: families, the weight, width and slant of each style
         'font_families': fonts.families(),
         'default_font': ','.join(fonts.get_default_font()),
@@ -285,7 +283,7 @@ def _get_repo_dir():
 
 def _repo_dir_name() -> str:
     # default to a folder inside the app root
-    return current_app.config.get('LABEL_REPOSITORY_DIR') or os.path.join(current_app.root_path, 'labels')
+    return labels_folder(current_app)
 
 
 def _remove_repo_images(repo: str, base: str, keep: str | None = None):
@@ -4085,18 +4083,19 @@ def webhook_print():
         }
     """
     # Webhook is disabled unless WEBHOOK_PASSWORD is configured
-    webhook_password = current_app.config.get('WEBHOOK_PASSWORD', '')
+    webhook_password = configured(current_app, 'WEBHOOK_PASSWORD')
     if not webhook_password:
         return _fail('Webhook is not enabled', 403)
 
     # The JSON body, read once, none for a multipart upload
     jdata = _json_body()
 
-    # Authenticate: accept password via Authorization Bearer token, form field, or JSON field
-    provided = (request.headers.get('Authorization', '').removeprefix('Bearer ').strip()
-                or request.form.get('password', '')
-                or jdata.get('password', ''))
-    if not provided or not hmac.compare_digest(str(provided).encode(), webhook_password.encode()):
+    # Authenticate: accept password via Authorization Bearer token, form field, or JSON field,
+    # compared as LABELBURG_PASSWORD is
+    given = request.form.get('password', '') or jdata.get('password', '')
+    provided = (password_sent(request.headers.get('Authorization', ''), basic=False, bare=True)
+                or (given.encode('utf-8') if isinstance(given, str) else b''))
+    if not provided or not same(provided, webhook_password, 'WEBHOOK_PASSWORD'):
         return _fail('Unauthorized', 401)
 
     # Collect images from request: multipart file uploads first, otherwise
