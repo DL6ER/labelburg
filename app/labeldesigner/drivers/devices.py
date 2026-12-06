@@ -412,7 +412,10 @@ def usb_device_id(device_specifier: str, connect: bool = True) -> str:
         if key not in _usb_device_ids:
             from . import backends
             told = backends.device_id(device_specifier)
-            if not told:
+            # Asked again where it did not tell, but not a printer a driver
+            # reaches on HID: it has no printer interface to ask, and every
+            # driver asks for its model
+            if not told and (told is None or not backends.hid_listed(usb_ids(device_specifier))):
                 return ''
             _usb_device_ids[key] = told
         return _usb_device_ids[key]

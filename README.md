@@ -43,6 +43,7 @@ Your labels are saved in the folder `labels`. To update, run `docker compose pul
 | Brother | PT-D410, PT-D460BT, PT-D610BT, PT-E310BT, PT-E550W, PT-E560BT, PT-P700, PT-P710BT, PT-P750W, PT-P900, PT-P900W, PT-P910BT, PT-P950NW |
 | Brother | VC-500W in full color |
 | DYMO | LabelWriter 450, 450 Turbo, 450 Twin Turbo, 450 Duo (label side), 4XL, SE450 |
+| DYMO | LabelManager PnP, 280, 420P, PC II |
 | Epson and others | ESC/POS receipt printers, e.g., TM-T20II, TM-T20III, TM-P20, TM-P20II, TM-P60II, TM-P80, TM-P80II, TM-m10, TM-m30, TM-m30II, TM-m30III, TM-m50 |
 | Nelko | P21 |
 | Niimbot | B1, B1 Pro, B18, B21, B21 C2B, B21 L2B, B21 Pro, B21S, B21S C2B, B3S, D11, D11-H, D11S, D101, D110, D110_M, H1S, M2-H, N1 |

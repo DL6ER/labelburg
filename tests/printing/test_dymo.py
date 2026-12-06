@@ -12,7 +12,7 @@ import pytest
 from PIL import Image
 
 from app.labeldesigner import drivers
-from app.labeldesigner.drivers import devices, dymo, zpl
+from app.labeldesigner.drivers import devices, dymo, labelmanager, zpl
 from app.labeldesigner.drivers.dymo import protocol
 from tests.helpers import make_client, outcome
 
@@ -264,9 +264,9 @@ def test_status_byte_of_the_se450(status, errors):
     ('MDL:LabelWriter 450;', None)])
 def test_known_by_its_device_id(device_id, model):
     assert dymo.DRIVER.model_in(device_id) == model
-    # No other driver takes it for one of its printers
+    # No other driver takes it for one of its printers, a LabelManager its own
     if 'dymo' in device_id.lower():
-        assert drivers.told_model(device_id) == model
+        assert drivers.told_model(device_id) == (model or labelmanager.DRIVER.model_in(device_id))
 
 
 @pytest.mark.parametrize('device, model', [
@@ -281,7 +281,7 @@ def test_known_by_its_device_id(device_id, model):
 def test_a_printer_that_tells_no_device_id_is_known_by_its_usb_ids(monkeypatch, device, model):
     monkeypatch.setattr(devices, 'usb_device_id', lambda device, connect=True: '')
     assert dymo.DRIVER.model_of(device) == model
-    assert drivers.resolve(device, 'QL-800')[1] == (model or 'QL-800')
+    assert drivers.resolve(device, 'QL-800')[1] == (model or labelmanager.DRIVER.model_of(device) or 'QL-800')
 
 
 @pytest.mark.parametrize('device, device_id, configured, assumed, model', [
@@ -503,6 +503,19 @@ def test_status_through_usblp(labelwriter):
     assert labelwriter.asked == 2
 
 
+def test_a_print_right_after_an_unanswered_poll_prints_on_an_answer_of_its_own(printer):
+    device = '/dev/usb/lp0'
+    dymo.DRIVER.status(device, 'DYMO/LabelWriter-450')
+    printer.status = None
+    with pytest.raises(protocol.NoAnswer):
+        dymo.DRIVER.status(device, 'DYMO/LabelWriter-450')
+    # The poll's request is lost after ANSWER_WAIT, the job asks itself
+    printer.status = READY
+    queue = SimpleNamespace(device_specifier=device, model='DYMO/LabelWriter-450', label_size='dymo28x89')
+    assert dymo.DRIVER.send(queue, dymo.DRIVER.render(queue, [{'label': _Label(1051, 331), 'cut': True}])) == ''
+    assert printer.asked == 3 and printer.rows
+
+
 def test_a_printer_that_never_answered_is_printed_on(tmp_path, labelwriter):
     labelwriter.status = None
     device = f'file://{labelwriter.path}'
@@ -519,7 +532,7 @@ def test_one_status_request_is_outstanding_at_most(monkeypatch, labelwriter):
     from tests.printing.test_usb_jobs import Clock
     clock = Clock()
     monkeypatch.setattr(protocol, 'time', SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr(protocol, '_answer', lambda c, deadline: c.read(0.2))
+    monkeypatch.setattr(protocol, 'answer', lambda c, deadline: c.read(0.2))
     device = f'file://{labelwriter.path}'
     dymo.DRIVER.status(device, 'DYMO/LabelWriter-450')
     labelwriter.status = None

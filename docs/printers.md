@@ -12,6 +12,7 @@ Every printer Labelburg prints on, with its labels and how it connects. How to s
 | Brother | QL-1050, QL-1060N, QL-1100\*, QL-1110NWB, QL-1115NWB | up to 103 mm wide, e.g. 4 x 6 in shipping labels |
 | Brother | VC-500W\* | 9 to 50 mm wide ZINK tape in full color, about 40 s per label |
 | DYMO | LabelWriter 450, 450 Turbo, 450 Twin Turbo, 450 Duo (label side), 4XL, SE450 (USB) | DYMO die-cut thermal labels, e.g. 28 x 89 mm address and 54 x 101 mm shipping labels, also 4 x 6 in on the 4XL, torn off |
+| DYMO | LabelManager PnP, 280, 420P, PC II (USB) | D1 tapes 6 to 12 mm wide, on the 420P also 19 mm, on the PC II 9, 12 and 24 mm, cut by hand |
 | Epson | ESC/POS receipt printers (USB, network or Bluetooth), e.g., the TM-T20II\* and TM-T20III\*, also the TM-P20, TM-P20II, TM-P60II, TM-P80, TM-P80II, TM-m10, TM-m30, TM-m30II, TM-m30III and TM-m50 on Bluetooth, and those of other makers that report ESC/POS, shown with the name they report, but not the dot-matrix TM-U models | 80 and 58 mm receipt paper, cut, or torn off on printers without a cutter such as the TM-P20, with as much blank paper before each receipt as the cutter is away from the head |
 | Nelko | P21\* (Bluetooth) | 14 x 40 mm die-cut thermal labels, the size read from the roll, torn off |
 | Niimbot | D110_M\*, D101, D11, D11-H, D11S, D110, H1S, N1 (Bluetooth), B18 (Bluetooth, newer ones only) | 12 to 15 mm wide die-cut labels, torn off, on the D110_M printed on 12 x 40 mm only |
