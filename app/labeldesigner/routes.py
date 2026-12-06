@@ -27,7 +27,8 @@ from werkzeug.exceptions import HTTPException
 from . import drivers
 from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, transports, usbip
 from .drivers.devices import flock_within, look_again
-from .printer import BUSY, DEMO_NAME, NO_FEED, Drawn, PrinterQueue, configured_printers, device_state, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer, unknown_printers
+from .printer import (BUSY, DEMO_NAME, NO_FEED, Drawn, PrinterQueue, configured_printers, cut_shortest, device_state, found_devices, found_model,
+                      get_ptr_status, is_simulation, status_of_printer, unknown_printers)
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
 from .dates import LANGUAGES as DATE_LANGUAGES
@@ -1447,6 +1448,8 @@ def _preview_label(data: dict, image_dir: str, image_bytes: bytes | None, mark_b
     # As many labels as printed with the copies of the request
     total = _count(_option('print_count', data, 1)) * _labels_per_copy(data, page_count)
     label = create_label_from_request(data, {}, image=images[0], mark_blanks=mark_blanks, asn=_next_asn(data), total=total)
+    # Cut as printing the stored label cuts it
+    _cut_as_printed(label, _requested('printer'), _requested('model'), data, total, lambda settings, model: _cutting(_requested, data)[0])
     return label, label.generate(), page_count
 
 
@@ -2047,6 +2050,9 @@ def preview_from_image():
         def shown(i: int) -> dict:
             return _list_filled(values, listed[rows[i]][0]) if listed else values
         label = create_label_from_request(shown(0), files, image=images[0], mark_blanks=marks, asn=asn, total=total, dates=dates)
+        # Cut as printing cuts it: as set for the printer where the request names it not, of all labels of a list
+        _cut_as_printed(label, values.get('printer'), values.get('model'), values, copies * per_copy,
+                        lambda settings, model: _cutting(printer_settings.for_printing(settings, model, values).get if settings else values.get)[0])
         im = label.generate()
         size, state = label_of(values.get('label_size', DEFAULT_LABEL_SIZE)), None
         paper = sheets.is_paper(size)
@@ -2288,7 +2294,7 @@ def _described(told: list[dict]):
     read = _settings_read()
     kept = read[0]
     demo = _demo_model(kept)
-    settings_told = {}
+    settings_told, owns = {}, {}
     # The VC-500W prints in color, the label designer then offers colors
     for printer in told:
         path = printer.get('path') or ''
@@ -2310,7 +2316,10 @@ def _described(told: list[dict]):
         drivers.for_model(model).note_settings(path, printer['settings'])
         printer.update(_as_set(printer, model, printer['settings']))
         # What the printer told of itself beyond its model, e.g. no cutter
-        if model in drivers.MODELS and (own := drivers.for_model(model).device_capabilities(path, model)):
+        if whose not in owns:
+            owns[whose] = _own_caps(path, model, printer['settings'])
+        own = owns[whose]
+        if own:
             printer['caps'] = own
         # Labels are shown and printed on the tape in the printer
         printed_on = _tape_of(printer, model, printer['settings'])
@@ -2319,7 +2328,7 @@ def _described(told: list[dict]):
             printer.update(calibration=printer_settings.calibration_of(kept, path), **kind)
         printer['takes'] = tape.takes(model)
         # What /api/feed does with that tape, where the model offers it
-        feed = _feed_kind(path, model, printed_on.id) if model in drivers.MODELS else ''
+        feed = _feed_kind(model, printed_on.id, own) if model in drivers.MODELS else ''
         if feed:
             printer['feed'] = feed
         # Labels of its sheet in the paper an office printer leaves blank
@@ -2360,15 +2369,18 @@ def problem_report_route():
     return jsonify({'details': details, 'text': problem_report.text(details), 'url': problem_report.url(details)})
 
 
-def _queue(model: str, device: str, label_size: str) -> PrinterQueue:
+def _queue(model: str, device: str, label_size: str, kept: dict | None = None, settings: dict | None = None) -> PrinterQueue:
     """A print queue for the printer, resolved before, its labels moved as
-    it is calibrated, found as set for it and printed on the roll chosen."""
+    it is calibrated, found as set for it and printed on the roll chosen.
+    kept and settings: the printer settings and those of the printer as the
+    request read them, see printer_settings.of_printer(), else read here."""
     queue = PrinterQueue(model=model, device_specifier=device, label_size=label_size, resolved=True)
-    kept = _kept_settings()
+    kept = _kept_settings() if kept is None else kept
     calibration = printer_settings.calibration_of(kept, device)
     queue.offset = (calibration['across'], calibration['along'])
-    settings = printer_settings.of_printer(kept, device, model)
+    settings = printer_settings.of_printer(kept, device, model) if settings is None else settings
     queue.sensing, queue.side = settings.get('sensing'), settings.get('side')
+    queue.cutter = settings.get('cutter') == '1'
     return queue
 
 
@@ -2854,13 +2866,27 @@ FEED_TITLES = {'cut': 'Feed and cut', 'cut_paper': 'Feed and cut', 'cut_label': 
                'paper': 'Feed paper'}
 
 
-def _feed_kind(device: str, model: str, label_size: str) -> str:
-    """What /api/feed does on the printer, see Driver.feed_kind(): one that
-    told it has no cutter only feeds its paper."""
-    driver = drivers.for_model(model)
-    kind = driver.feed_kind(model, label_size)
-    if kind in ('cut', 'cut_paper') and driver.device_capabilities(device, model).get('cutter') is False:
-        return 'paper'
+# What a feed of each kind does on a printer without a cutter
+UNCUT_FEEDS = {'cut': 'paper', 'cut_paper': 'paper', 'cut_label': 'label'}
+
+
+def _own_caps(device: str, model: str, settings: dict) -> dict:
+    """What a printer told of itself beyond its model, e.g. no cutter, see
+    Driver.device_capabilities(), and no cutter where its cutter is an
+    option not set attached."""
+    own = dict(drivers.for_model(model).device_capabilities(device, model)) if model in drivers.MODELS else {}
+    if printer_settings.cutter_option(model) and settings.get('cutter') != '1':
+        own['cutter'] = False
+    return own
+
+
+def _feed_kind(model: str, label_size: str, own: dict) -> str:
+    """What /api/feed does on the printer, see Driver.feed_kind(): one
+    without a cutter only feeds, as it told (own) or is set, see
+    _own_caps()."""
+    kind = drivers.for_model(model).feed_kind(model, label_size)
+    if own.get('cutter') is False:
+        return UNCUT_FEEDS.get(kind, kind)
     return kind
 
 
@@ -2872,9 +2898,13 @@ def feed_paper():
     values = {**request.values.to_dict(), **_json_body()}
     try:
         device, model = _resolved_printer(values.get('printer'), values.get('model'), ask=True)
-        label_size = values.get('label_size') or _loaded_tape(device, model, _settings_of(device)).id
-        queue = PrinterQueue(model=model, device_specifier=device, label_size=label_size, resolved=True)
-        kind = _feed_kind(device, model, label_size)
+        # Read once: the key of a printer on USB reads its device ID
+        kept = _kept_settings()
+        settings = printer_settings.of_printer(kept, device, model)
+        label_size = values.get('label_size') or _loaded_tape(device, model, settings).id
+        # Cut as set for the printer, e.g. with its cutter attached
+        queue = _queue(model, device, label_size, kept, settings)
+        kind = _feed_kind(model, label_size, _own_caps(device, model, settings))
         if not kind:
             raise ValueError(NO_FEED)
     except Exception as e:
@@ -3803,6 +3833,49 @@ def _printed_length(length: float | None, label, diameter: float | None, high_re
     if problem:
         raise ValueError(problem)
     return round((length - 2 * limits[2]) / 25.4 * label_dpi(label.identifier, high_res))
+
+
+def _cut_as_printed(label: SimpleLabel, requested_device, requested_model, values: dict, labels: int, cutting):
+    """Lengthens a preview's label cut off alone as its printer's cutter cuts it, see printer.cut_shortest(),
+    the printer known without asking it; cutting(settings, model) is the job's cut."""
+    label_size = str(values.get('label_size', DEFAULT_LABEL_SIZE))
+    size = label_of(label_size)
+    endless = size is not None and size.form_factor == FormFactor.ENDLESS
+    if not endless or requested_model and not printer_settings.cutter_option(drivers.canonical(requested_model)):
+        cutting({}, None)
+        return
+    device, model = _previewed_printer(requested_device, requested_model)
+    settings = _kept_of(device) if model is not None and printer_settings.cutter_option(model) else {}
+    cut = cutting(settings, model)
+    if settings.get('cutter') == '1' and (cut == 'each' or cut == 'last' and labels == 1):
+        if shortest := cut_shortest(model, label_size, _high_res(values), True):
+            label.lengthen(shortest)
+
+
+def _previewed_printer(requested_device, requested_model) -> tuple[str | None, str | None]:
+    """The device and model a preview is made for, as printing takes them,
+    without asking the printer: the model the request names, else the one
+    the printer is known as, see _known_model(). None for one printing
+    refuses or knows only by asking it."""
+    printers, configured, model = _known_printers()
+    try:
+        device = _named_device(requested_device or configured, printers, configured)
+    except ValueError:
+        return None, None
+    if requested_model:
+        return device, drivers.canonical(requested_model)
+    if is_simulation(device):
+        return device, _demo_model(_kept_settings())
+    return device, _known_model(device, printers, configured, model)
+
+
+def _kept_of(device: str) -> dict:
+    """The settings kept for a printer, without reading its device ID, see
+    printer_settings.by_device()."""
+    kept = _kept_settings()
+    if is_simulation(device) or device == '?':
+        return printer_settings.of_printer(kept, device)
+    return printer_settings.by_device(kept).get(devices.lock_key(device), {})
 
 
 def _high_res(d: dict) -> bool:

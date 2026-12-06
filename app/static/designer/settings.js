@@ -184,6 +184,12 @@ function sideHTML(p) {
     return `<div class="set-stack">${seg('side', [['left', 'Left roll'], ['right', 'Right roll']], kept(p).side || 'left', 'Roll')}</div>`;
 }
 
+// Whether the cutter of a printer whose cutter is an option is attached
+function cutterHTML(p) {
+    return `<div class="set-stack">${seg('cutter', [['0', 'Not attached'], ['1', 'Attached']], kept(p).cutter === '1' ? '1' : '0', 'Cutter')}
+        <small class="muted">Choose Attached once the cutter unit is fitted.</small></div>`;
+}
+
 // What feeding the paper does with the tape in the printer, as the server
 // tells it: the button, its hint and what is said meanwhile
 const FEEDS = {
@@ -269,6 +275,7 @@ function cardHTML(p, i) {
             ${capsOf(p.model).sensing ? `<span class="k">Roll</span>${sensingHTML(p)}` : ''}
             ${capsOf(p.model).two_rolls ? `<span class="k">Roll</span>${sideHTML(p)}` : ''}
             <span class="k">Quality</span>${qualityHTML(p)}
+            ${capsOf(p.model).cutter_option ? `<span class="k">Cutter</span>${cutterHTML(p)}` : ''}
             <span class="k">Cutting</span>${cuttingHTML(p)}
             <span class="k">Leaves first</span><div class="set-stack">${seg('leaves_first', [['top', 'Top'], ['bottom', 'Bottom']], leavesFirst(printerCaps(p), p), 'Leaves the printer first')}
                 <small class="muted">The end that comes out first, e.g. to stick labels on as they come out. The test label shows it.</small></div>`}
@@ -522,10 +529,11 @@ function saveSettings(p, changes) {
         const model = 'demo_model' in changes;
         // Plain paper names the sheet otherwise in the line under the label
         if ('cut_lines' in changes) printerChanged();
-        if (!tape && !model && !('sensing' in changes)) return;
+        if (!tape && !model && !('sensing' in changes) && !('cutter' in changes)) return;
         // The tape the server finds now and whether it can be calibrated, the
-        // status of all printers follows. Another model comes with the labels,
-        // a roll and cutting it takes, and offers calibration where it tells it.
+        // status of all printers follows, e.g. how it feeds with its cutter.
+        // Another model comes with the labels, a roll and cutting it takes,
+        // and offers calibration where it tells it.
         settingsSaves.tapes++;
         const told = Object.assign({ tape: answer.tape }, model ? { model: answer.model, takes: answer.takes, settings: answer.settings } : {},
             'calibration_kind' in answer ? { calibration_kind: answer.calibration_kind } : {});

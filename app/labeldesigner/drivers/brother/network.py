@@ -11,7 +11,7 @@ from ... import ipp, snmp
 from .. import devices, reach
 from ..base import network_status
 from . import usb
-from .models import MODELS
+from .models import MODELS, SHOWN_AS, named
 from .status import FEED_ERROR, NO_LABELS, StatusError, parse_status, plain_errors
 
 logger = logging.getLogger(__name__)
@@ -51,6 +51,10 @@ SNMP_TIMEOUT = 3.0
 # A printer without SNMP is asked again after this many seconds
 SNMP_RETRY = 60
 _snmp_unavailable = {}
+# The model each printer told last in its status, by its lock key: it stays
+# that model until it tells another, also while it does not answer
+_told_models: dict[str, str] = {}
+devices.forgetting.append(lambda key: _told_models.pop(key, None))
 
 
 def send(data: bytes, device_specifier: str):
@@ -118,6 +122,8 @@ def _snmp_network_status(device_specifier: str, host: str, default_model: str) -
         return None
     _snmp_unavailable.pop(host, None)
     model = state.get('model')
+    if model in MODELS:
+        _told_models[devices.lock_key(device_specifier)] = model
     status = network_printer(device_specifier, model if model in MODELS else default_model)
     errors = plain_errors(state['errors'])
     if state['media_width']:
@@ -133,11 +139,12 @@ def _snmp_network_status(device_specifier: str, host: str, default_model: str) -
     return status
 
 
-def label_printer_model(name: str) -> str | None:
-    """The model of a name like "Brother QL-810W", None for other
-    devices, e.g. office printers."""
-    model = (name or '').removeprefix('Brother ').strip()
-    return model if model in MODELS else None
+def label_printer_model(name: str, configured: str | None = None) -> str | None:
+    """The model of a name like "Brother QL-810W", None for other devices,
+    e.g. office printers. A TD-2300D model named without its resolution is
+    the configured model of either resolution, else the one of 203 dpi."""
+    model, told = named(name)
+    return configured if model and not told and SHOWN_AS.get(configured) == model else model
 
 
 def query_network_status(device_specifier: str, default_model: str = 'Unknown',
@@ -149,27 +156,39 @@ def query_network_status(device_specifier: str, default_model: str = 'Unknown',
     a device whose IPP model is no label printer. Raises OSError if the
     printer does not answer at all."""
     host = urlsplit(device_specifier).hostname
+    # A model the printer told before, also of either resolution where its IPP name tells none
+    told = _told_models.get(devices.lock_key(device_specifier))
+    default_model = told or default_model
     status = _snmp_network_status(device_specifier, host, default_model)
     if status is None:
-        return _ipp_network_status(device_specifier, host, default_model, label_printers_only)
+        # Not confirmed as the printer configured, e.g. found by its MAC address, a name of no
+        # resolution is the TD-2300D model of 203 dpi, see label_printer_model()
+        alike = default_model if told or not label_printers_only else None
+        return _ipp_network_status(device_specifier, host, default_model, label_printers_only, alike)
     # Kept for when the printer does not answer
     devices.status_cache[devices.lock_key(device_specifier)] = status
     return dict(status)
 
 
-def _ipp_network_status(device_specifier: str, host: str, default_model: str, label_printers_only: bool) -> dict | None:
-    """Status of a network printer over IPP, see query_network_status."""
+def _ipp_network_status(device_specifier: str, host: str, default_model: str, label_printers_only: bool,
+                        alike: str | None) -> dict | None:
+    """Status of a network printer over IPP, see query_network_status. alike:
+    the model of either resolution a name that tells none is."""
     try:
         attributes = ipp.get_printer_attributes(host, IPP_PORT)
     except (ConnectionRefusedError, ipp.IPPError, http.client.HTTPException) as e:
         logger.debug('No IPP status from %s: %s', device_specifier, e)
         return network_printer(device_specifier, default_model)
-    model = label_printer_model(str(attributes.get('printer-make-and-model') or ''))
+    name = str(attributes.get('printer-make-and-model') or '')
+    model = label_printer_model(name, alike)
     if model is None:
         if label_printers_only:
             logger.debug('%s is no label printer: %s', device_specifier, attributes.get('printer-make-and-model'))
             return None
         model = default_model
+    elif named(name)[1]:
+        # Only a name that tells the model, not one of either resolution
+        _told_models[devices.lock_key(device_specifier)] = model
     status = network_printer(device_specifier, model)
     status['media_width'], status['media_length'], status['media_type'] = ipp.loaded_media(attributes.get('media-col-ready'))
     status['errors'] = ipp.state_errors(attributes)
@@ -184,7 +203,9 @@ def announced(service: dict) -> tuple[str, str] | None:
     """(tcp://<address>[:<port>], model) of a Brother label printer that
     announces itself, None for other devices."""
     txt = service['txt']
-    model = label_printer_model(txt.get('usb_mdl') or '') or label_printer_model(txt.get('ty') or '')
+    # The name that tells the resolution of a TD-2300D model, if one does
+    names = [named(txt.get('usb_mdl') or ''), named(txt.get('ty') or '')]
+    model = next((model for model, told in names if model and told), None) or names[0][0] or names[1][0]
     if model is None:
         return None
     # IPP announces its own port, jobs go to the raw port

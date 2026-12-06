@@ -58,8 +58,8 @@ def takes(model) -> list[str]:
     taken = [s for s in SIZES if _takes(s, model) and (known or not _shown_as_another(s))]
     if known:
         return taken
-    # e.g. the Niimbot labels of each printhead or the D1 tapes of each
-    # LabelManager, the same paper
+    # e.g. the Niimbot labels of each printhead, an RD roll of each TD series or
+    # the D1 tapes of each LabelManager, the same paper
     first = {}
     for size in taken:
         first.setdefault((drivers.for_label(size), label_name(SIZES[size])), size)

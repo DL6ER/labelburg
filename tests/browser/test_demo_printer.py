@@ -66,7 +66,8 @@ def test_the_demo_printer_offers_every_model(designer):
     # Once each name: not the models shown as another one, nor "Other printer"
     shown_as = {model for driver in drivers.DRIVERS for model in driver.shown_as}
     assert shown_as == {'Epson/ESC-POS-180', 'TSC/TSPL-300', 'Zebra/ZPL-300', 'DYMO/LabelWriter-SE450',
-                        'Other/IPP', 'Other/IPP-203'}
+                        'Other/IPP', 'Other/IPP-203', 'TD-2310D-300', 'TD-2320D-300', 'TD-2320DSA-300',
+                        'TD-2350D-300', 'TD-2350DSA-300'}
     assert sorted(designer.eval_on_selector_all(f'{MODEL} option', 'os => os.map(o => o.value)')) == sorted(set(MODELS) - shown_as)
     for vendor, models in (('Epson', ['ESC-POS']), ('TSC', ['TSPL']), ('Zebra', ['ZPL']),
                            ('DYMO', ['LabelManager 280', 'LabelManager 420P', 'LabelManager PC II', 'LabelManager PnP',
@@ -75,7 +76,10 @@ def test_the_demo_printer_offers_every_model(designer):
     brother = designer.eval_on_selector_all(f'{MODEL} optgroup[label="Brother"] option', 'os => os.map(o => o.textContent)')
     assert brother[:15] == ['PT-D410', 'PT-D460BT', 'PT-D610BT', 'PT-E310BT', 'PT-E550W', 'PT-E560BT', 'PT-P700', 'PT-P710BT',
                             'PT-P750W', 'PT-P900', 'PT-P900W', 'PT-P910BT', 'PT-P950NW', 'QL-500', 'QL-550']
-    assert brother[-2:] == ['QL-1115NWB', 'VC-500W']
+    assert brother[brother.index('QL-1115NWB'):] == [
+        'QL-1115NWB', 'TD-2020', 'TD-2120N', 'TD-2125N', 'TD-2125NWB', 'TD-2130N', 'TD-2135N', 'TD-2135NWB', 'TD-2310D',
+        'TD-2320D', 'TD-2320DSA', 'TD-2350D', 'TD-2350DSA', 'TD-4210D', 'TD-4215D', 'TD-4410D', 'TD-4415D', 'TD-4420DN',
+        'TD-4425DN', 'TD-4455DNWB', 'TD-4520DN', 'TD-4525DN', 'TD-4550DNWB', 'TD-4555DNWB', 'VC-500W']
     # Shown without the maker, the group names it
     assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Niimbot"] option', 'os => os.map(o => o.textContent)') == [
         'B1', 'B1 Pro', 'B3S', 'B18', 'B21', 'B21 C2B', 'B21 L2B', 'B21 Pro', 'B21S', 'B21S C2B', 'D11', 'D11-H', 'D11S',
@@ -175,6 +179,101 @@ def test_a_dymo_labelwriter_offers_its_address_labels(designer):
     fields = sent(request.value)
     assert (fields['printer'], fields['model'], fields['label_size']) == ('simulation', 'DYMO/LabelWriter-450', 'dymo28x89')
     designer.wait_for_selector('#toast:has-text("Printed 1 label")')
+
+
+def test_a_brother_td_printer_offers_its_rd_rolls(designer):
+    open_settings(designer)
+    with designer.expect_response('**/api/settings') as answer:
+        designer.select_option(MODEL, 'TD-4420DN')
+    assert answer.value.ok
+    designer.wait_for_function("() => labelEditor.S.printers[0].model === 'TD-4420DN' && labelEditor.S.tape.startsWith('td4-')")
+    sizes = '[data-card="0"] select[data-k="label_size"]'
+    offered = designer.eval_on_selector_all(f'{sizes} option', 'os => os.map(o => o.value)')
+    assert offered == [''] + tape.takes('TD-4420DN') and '62' not in offered
+    assert designer.eval_on_selector(f'{sizes} option[value="td4-102x152"]', 'o => o.textContent') == '102 x 152 mm'
+    assert designer.eval_on_selector(f'{sizes} option[value="td4-102"]', 'o => o.textContent') == '102 mm endless'
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(sizes, 'td4-102x152')
+    designer.wait_for_function("() => labelEditor.S.tape === 'td4-102x152'")
+    card = designer.inner_text('[data-card="0"]')
+    # Its cutter is an option, without it the labels are torn off
+    assert 'Brother TD-4420DN' in card and 'Not attached' in card and 'Torn off' in card
+    cutter = '[data-card="0"] [data-k="cutter"]'
+    assert designer.eval_on_selector_all(cutter, 'bs => bs.map(b => b.textContent)') == ['Not attached', 'Attached']
+    with designer.expect_response('**/api/settings') as answer:
+        designer.click(f'{cutter}[data-v="1"]')
+    assert answer.value.ok and sent(answer.value.request)['cutter'] == '1'
+    designer.wait_for_selector('[data-card="0"] [data-k="cut"][data-v="each"]')
+    assert 'Torn off' not in designer.inner_text('[data-card="0"]')
+    back_to_the_editor(designer)
+    assert designer.text_content('#slot .model') == 'Demo Brother TD-4420DN'
+    type_label(designer, 'Parcel 7')
+    with designer.expect_request('**/api/print') as request:
+        designer.click('#print')
+    fields = sent(request.value)
+    assert (fields['printer'], fields['model'], fields['label_size'], fields['cut']) == ('simulation', 'TD-4420DN', 'td4-102x152', 'each')
+    designer.wait_for_selector('#toast:has-text("Printed 1 label")')
+
+
+def test_a_cutter_set_attached_cuts_at_once(designer):
+    # Before the printers are asked again, the status told it has none
+    open_settings(designer)
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(MODEL, 'TD-4420DN')
+    designer.wait_for_function("() => (labelEditor.S.printers[0].caps || {}).cutter === false")
+    held = []
+    designer.route('**/api/printer_status*', lambda route: held.append(route))
+    with designer.expect_response('**/api/settings'):
+        designer.click('[data-card="0"] [data-k="cutter"][data-v="1"]')
+    designer.wait_for_selector('[data-card="0"] [data-k="cut"][data-v="each"]', timeout=5000)
+    for route in held:
+        with contextlib.suppress(Exception):
+            route.abort()
+
+
+def test_a_label_the_cutter_cuts_is_shown_as_long_as_it_prints(designer):
+    # 20 mm at least, 160 lines at 203 dpi, with the cutter attached
+    open_settings(designer)
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(MODEL, 'TD-2350D')
+    designer.wait_for_function("() => labelEditor.S.printers[0].model === 'TD-2350D' && labelEditor.S.tape.startsWith('td23-')")
+    back_to_the_editor(designer)
+    type_label(designer, 'A')
+    assert designer.eval_on_selector('#labelImg', 'img => img.naturalHeight') < 160
+    open_settings(designer)
+    with designer.expect_response('**/api/settings'):
+        designer.click('[data-card="0"] [data-k="cutter"][data-v="1"]')
+    back_to_the_editor(designer)
+    designer.wait_for_function("() => document.querySelector('#labelImg').naturalHeight === 160")
+
+
+def test_a_strip_cut_after_the_last_label_is_shown_as_its_first_label_prints(designer):
+    # A label alone is lengthened to 20 mm, of two the first one is not
+    open_settings(designer)
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(MODEL, 'TD-2350D')
+    designer.wait_for_function("() => labelEditor.S.printers[0].model === 'TD-2350D' && labelEditor.S.tape.startsWith('td23-')")
+    with designer.expect_response('**/api/settings'):
+        designer.click('[data-card="0"] [data-k="cutter"][data-v="1"]')
+    with designer.expect_response('**/api/settings'):
+        designer.click('[data-card="0"] [data-k="cut"][data-v="last"]')
+    back_to_the_editor(designer)
+    type_label(designer, 'A')
+    designer.wait_for_function("() => document.querySelector('#labelImg').naturalHeight === 160")
+    designer.fill('#copies', '2')
+    designer.dispatch_event('#copies', 'input')
+    designer.wait_for_function("() => document.querySelector('#labelImg').naturalHeight < 160")
+
+
+def test_only_a_brother_td_printer_whose_cutter_is_an_option_offers_it(designer):
+    open_settings(designer)
+    assert 'Cutter' not in designer.inner_text('[data-card="0"]')
+    for model, offered in (('TD-2120N', False), ('TD-2350D', True)):
+        with designer.expect_response('**/api/settings'):
+            designer.select_option(MODEL, model)
+        designer.wait_for_function(f"() => labelEditor.S.printers[0].model === '{model}'")
+        card = designer.inner_text('[data-card="0"]')
+        assert ('Not attached' in card) == offered and 'Torn off' in card
 
 
 def test_a_dymo_labelmanager_offers_its_tapes(designer):

@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 from app import PRINTER_NAME
 
 from . import ipp, snmp
-from .drivers import DEVICE_PATTERNS, MODELS, described_model, devices, for_model, reach, told_model, usbip
+from .drivers import DEVICE_PATTERNS, MODELS, described_model, devices, for_model, reach, told_as, told_model, usbip
 from .drivers import ipp as other
 from .drivers.brother import network
 from .drivers.vc500w import tapes
@@ -290,8 +290,11 @@ def _on_network(address: str, host: str) -> dict:
         state = None
         told, elsewhere = _ipp_identity(host)
         device_id = str(told.get('printer-device-id') or '')
-        named = str(told.get('printer-make-and-model') or '').removeprefix('Brother ').strip()
-        model = told_model(device_id) or (named if named in MODELS else None) or _described(host)
+        make_and_model = str(told.get('printer-make-and-model') or '')
+        plain = make_and_model.removeprefix('Brother ').strip()
+        # The name or the device ID that tells the resolution of a TD-2300D model, if one does
+        named = network.label_printer_model(make_and_model) or (plain if plain in MODELS else None)
+        model = told_as(named, device_id) or named or _described(host)
         if model is None:
             return _other_printer(host, told, device_id, elsewhere)
     else:
