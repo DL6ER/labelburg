@@ -107,6 +107,10 @@ class Driver:
     reports_tape: bool = True
     # Whether it prints on printers another device shares over USB/IP
     takes_usbip: bool = True
+    # (vendor, product) of its printers on USB reached through their HID
+    # interface where they show no printer interface, e.g. a DYMO
+    # LabelManager not switched to printing, see backends.UsbHidPrinter
+    usb_hid_ids: frozenset = frozenset()
     # Whether each of its models is one for printers of many makers or for
     # several printers, whose name its status tells, see device_name()
     names_devices: bool = False

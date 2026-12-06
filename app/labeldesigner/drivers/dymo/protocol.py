@@ -149,7 +149,8 @@ _asked: dict[str, float] = {}
 _answered: dict[str, bool] = {}
 
 
-def _answer(c: Connection, deadline: float) -> bytes:
+def answer(c: Connection, deadline: float) -> bytes:
+    """What the printer answered by the deadline, empty if nothing."""
     # usblp also tells empty USB packets, read until an answer comes
     while (left := deadline - time.monotonic()) > 0:
         if reply := c.read(left):
@@ -157,29 +158,59 @@ def _answer(c: Connection, deadline: float) -> bytes:
     return b''
 
 
-def status(c: Connection, key: str, head_bytes: int, roll: str | None = None) -> int:
-    """The status byte of the printer, of the roll given of a Twin Turbo,
-    see request(), NoAnswer if it did not answer. key, the printer's lock
-    key: a request it leaves unanswered counts as outstanding for ASK_AGAIN
-    s, in which no other is sent, an answer that came late is taken."""
-    if key in _asked and time.monotonic() - _asked[key] < ASK_AGAIN:
-        if late := c.read(0):
+def left_unanswered(key: str, sent: float):
+    """Notes the status request sent to the printer of the key at sent as
+    outstanding, see asked()."""
+    _asked[key] = sent
+    _answered.setdefault(key, False)
+
+
+def outstanding(key: str) -> bool:
+    """Whether a status request to the printer of the key is outstanding,
+    see asked()."""
+    return key in _asked and time.monotonic() - _asked[key] < ASK_AGAIN
+
+
+def asked(c: Connection, key: str, request: bytes, at: int, job: bool = False, fresh: bool = False,
+          wait: float | None = None, drop: bool = True) -> int:
+    """The status byte at that index of the printer's answer to the
+    request, NoAnswer if it did not answer within wait s, ANSWER_WAIT if
+    not given. key, the printer's lock key: a request it leaves unanswered
+    counts as outstanding for ASK_AGAIN s, in which a poll sends none and
+    takes an answer that came late. A job waits as long for it, not on a
+    printer that never answered, then takes it as lost and asks itself.
+    Unless fresh. drop: whether what came before is dropped first, once per
+    job on each way, so that a late answer is not taken for one within it."""
+    wait = ANSWER_WAIT if wait is None else wait
+    if not fresh and outstanding(key):
+        late = answer(c, time.monotonic() + wait) if job and not never_answered(key) else c.read(0)
+        if late:
             del _asked[key]
             _answered[key] = True
-            return late[-1]
-        raise NoAnswer('no answer to ESC A')
-    # An answer from before is not taken for this one
-    backends.discard(lambda: c.read(0))
+            if job:
+                backends.discard(lambda: c.read(0))
+            return late[at]
+        # Nothing came, so nothing is left to drop either
+        if not job or never_answered(key):
+            raise NoAnswer('no answer to ESC A')
+    if drop:
+        backends.discard(lambda: c.read(0))
     sent = time.monotonic()
-    c.write(request(head_bytes, roll))
-    reply = _answer(c, sent + ANSWER_WAIT)
+    c.write(request)
+    reply = answer(c, sent + wait)
     if not reply:
-        _asked[key] = sent
-        _answered.setdefault(key, False)
+        left_unanswered(key, sent)
         raise NoAnswer('no answer to ESC A')
     _asked.pop(key, None)
     _answered[key] = True
-    return reply[-1]
+    return reply[at]
+
+
+def status(c: Connection, key: str, head_bytes: int, roll: str | None = None, job: bool = False) -> int:
+    """The status byte of the printer, of the roll given of a Twin Turbo,
+    see request(), the last of its answer, NoAnswer if it did not answer,
+    see asked()."""
+    return asked(c, key, request(head_bytes, roll), -1, job)
 
 
 def never_answered(key: str) -> bool:

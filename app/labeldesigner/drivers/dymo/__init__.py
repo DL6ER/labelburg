@@ -91,13 +91,13 @@ def _answer_key(device: str) -> str:
     return f'{devices.lock_key(device)} {devices.known_device_id(device)}'.rstrip()
 
 
-def _problems(c, device: str, model: str, roll: str | None = None) -> list[str] | None:
+def _problems(c, device: str, model: str, roll: str | None = None, job: bool = False) -> list[str] | None:
     """What the printer tells is wrong, of the roll given of a Twin Turbo,
     None if it never answered: it is printed on as a ZPL printer that never
-    answered. NoAnswer if it answered before."""
+    answered. NoAnswer if it answered before, see protocol.asked() for a job."""
     key = _answer_key(device)
     try:
-        return protocol.errors(protocol.status(c, key, HEAD_DOTS[model] // 8, roll), jam=model != SE450)
+        return protocol.errors(protocol.status(c, key, HEAD_DOTS[model] // 8, roll, job), jam=model != SE450)
     except protocol.NoAnswer:
         if protocol.never_answered(key):
             return None
@@ -208,7 +208,7 @@ class Dymo(Driver):
         roll = (queue.side or 'left') if model == TWIN_TURBO else None
         try:
             with protocol.connect(device) as c:
-                problems = _problems(c, device, model, roll)
+                problems = _problems(c, device, model, roll, job=True)
                 if problems:
                     return problems[0]
                 # The SE450 takes no short form feed (SE450 reference, raster mode)

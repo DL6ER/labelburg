@@ -499,19 +499,19 @@ def test_a_printer_on_pyusb_is_resolved_as_on_usblp_not_by_the_model_it_names(de
 
 
 def test_other_devices_of_makers_of_label_printers_are_reported(detected, pyusb, tmp_path, monkeypatch):  # noqa: F811
-    # A DYMO LabelManager PnP, a DYMO scale, a device of another maker, one
+    # A DYMO LabelManager 400, a DYMO scale, a device of another maker, one
     # shared over USB/IP
     usbip_host = tmp_path / 'usbip-host'
     (usbip_host / '3-2').mkdir(parents=True)
     monkeypatch.setattr(backends, 'USBIP_HOST', str(usbip_host))
-    labelmanager = Device(0x1001, vendor=0x0922, classes=(3, 8))
+    labelmanager = Device(0x0013, vendor=0x0922, classes=(3, 8))
     scale, other, shared = Device(0x8003, vendor=0x0922, classes=(3,)), Device(0x0001, vendor=0x1234, classes=(2, 10)), \
         Device(0x0002, vendor=0x1203, classes=(2, 10))
     for device, port in zip((labelmanager, scale, other, shared), ((2,), (3,), (4,), None)):
         device.bus, device.port_numbers = (3, (2,)) if port is None else (1, port)
         _untouched(device)
     pyusb.extend([labelmanager, scale, other, shared])
-    assert [(found['where'], found['name']) for found in detected()['unknown']] == [('usb', 'DYMO LabelManager PnP')]
+    assert [(found['where'], found['name']) for found in detected()['unknown']] == [('usb', 'DYMO LabelManager 400')]
     assert all(device.calls == [] and device.endpoints[1].written == [] for device in (labelmanager, scale, other, shared))
 
 
@@ -546,8 +546,8 @@ def test_a_detection_lists_the_usb_devices_once(detected, pyusb, monkeypatch):  
     fake = sys.modules['usb'].core
     find = fake.find
     monkeypatch.setattr(fake, 'find', lambda **kwargs: listings.append(kwargs) or find(**kwargs))
-    pyusb.extend([Device(0x0081, vendor=0x0a5f, serial='S1', device_id=EPL), Device(0x1001, vendor=0x0922, classes=(3, 8))])
-    assert [found['name'] for found in detected()['unknown']] == ['Zebra Thermal Printer', 'DYMO LabelManager PnP']
+    pyusb.extend([Device(0x0081, vendor=0x0a5f, serial='S1', device_id=EPL), Device(0x0013, vendor=0x0922, classes=(3, 8))])
+    assert [found['name'] for found in detected()['unknown']] == ['Zebra Thermal Printer', 'DYMO LabelManager 400']
     # For the printers, the serial ports and the other devices of makers of label printers
     assert len(listings) == 1
 
@@ -619,7 +619,7 @@ def test_a_printer_that_answered_no_device_id_takes_none_another_one_told(pyusb,
 def test_a_detection_reads_the_printers_linux_shares_once(detected, pyusb, monkeypatch):  # noqa: F811
     read = []
     monkeypatch.setattr(backends, '_shared_bus_ids', lambda: read.append(1) or set())
-    pyusb.extend([Device(0x0081, vendor=0x0a5f, serial='S1', device_id=EPL), Device(0x1001, vendor=0x0922, classes=(3, 8))])
+    pyusb.extend([Device(0x0081, vendor=0x0a5f, serial='S1', device_id=EPL), Device(0x0013, vendor=0x0922, classes=(3, 8))])
     assert len(detected()['unknown']) == 2 and len(read) == 1
 
 

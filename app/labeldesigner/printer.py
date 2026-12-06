@@ -410,6 +410,8 @@ def _search_bluetooth(classic: bool = False):
         printer = next((printer for driver in drivers.DRIVERS if (printer := driver.found_on_bluetooth(device))), None)
         if printer:
             found[printer[0]] = printer[1]
+            if device['le']:
+                bluetooth.note_random(device['address'], device.get('random', False))
         elif unclaimed := unknown.on_bluetooth(device):
             other[device['address']] = unclaimed
     with _bluetooth_lock:
