@@ -386,6 +386,14 @@ def _cookie(worked: _Worked) -> dict:
             'secure': request.is_secure, 'httponly': True, 'samesite': 'Lax'}
 
 
+def _back(target: str) -> Response:
+    """Back to target where it names no other host, else to the label designer."""
+    target = target.replace('\\', '')
+    if target and not urlparse(target).netloc:
+        return redirect(target, 303)
+    return redirect(url_for('labeldesigner.index'), 303)
+
+
 @bp.route('/signin', methods=['GET', 'POST'])
 def signin():
     word = password(current_app)
@@ -393,16 +401,13 @@ def signin():
         abort(404)
     worked = _worked(current_app, word)
     target = local_target(request.values.get('next'))
-    back = url_for('labeldesigner.index')
-    if target and not urlparse(target).netloc:
-        back = target
     if request.method == 'GET':
         if _signed_in(worked):
-            return redirect(back, 303)
+            return _back(target or '')
         return render_template('signin.html', target=target or '', told=None)
     right = attempt(current_app, request.remote_addr, request.form.get('password', '').encode('utf-8'), word)
     if right:
-        response = redirect(back, 303)
+        response = _back(target or '')
         response.set_cookie(value=worked.signer.dumps(worked.signin), max_age=MAX_AGE, **_cookie(worked))
         return response
     if right is None:
