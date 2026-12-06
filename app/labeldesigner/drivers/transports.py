@@ -477,18 +477,28 @@ NOT_PAIRED_ATT = (0x05, 0x0c, 0x0f)
 # the keys of a pairing (SOL_BLUETOOTH, BT_SECURITY, struct bt_security)
 SOL_BLUETOOTH, BT_SECURITY, ENCRYPTED = 274, 4, bytes([2, 0])
 CLIENT_CONFIGURATION = 0x2902
+# A printer forgotten, e.g. removed from the settings, is guessed afresh
+devices.forgetting.append(lambda key: key.startswith('bt://') and bluetooth.removed(key[len('bt://'):]))
+# What a connection is refused with where no device answered at the address,
+# also as the controller gave it up (HCI 0x16) or was refused
+NO_DEVICE = (errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ECONNABORTED, errno.ECONNREFUSED)
 
 
 class LeLink:
     """A printer on Bluetooth LE, read and written like a socket: what is
     sent is written to the characteristic, what is received are the
-    notifications of notify, the same characteristic if None. Raises
-    missing where the printer has no such characteristic, error if None,
-    error for another error of the attribute protocol, no_answer where it
-    closes the connection."""
+    notifications of notify, the same characteristic if None. Raises error
+    where the printer refuses a request, missing (error if None) where it has
+    no such characteristic, no_answer where it closes the connection.
+    random_too: one whose kind of address no search told is tried with its
+    public and its random address in turn, once each time, a job with both,
+    and connected with the one that reached it from then on, see
+    bluetooth.guess_random()."""
 
-    def __init__(self, device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer, missing=None):
+    def __init__(self, device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer,
+                 missing=None, random_too: bool = False):
         self.mac, _ = bt_address(device, 0)
+        self.random_too, self.missed = random_too, False
         self.device, self.characteristic, self.notify = device, characteristic, notify
         self.error, self.no_answer, self.missing, self.timeout = error, no_answer, missing or error, None
         if not hasattr(socket, 'BDADDR_LE_PUBLIC'):
@@ -498,10 +508,16 @@ class LeLink:
         # see sending(); whether the printer answered since it was handed out
         self.broken, self.busy, self.used, self.timer, self.again = False, False, 0.0, None, False
         self.answered = False
+        # What a driver keeps with the connection, e.g. whether the printer
+        # asked to pause; one with reopened() is told so, see _open()
+        self.kept = {}
         self._open()
 
     def _open(self):
         self.mtu, self.unread = 23, b''
+        # Opened again in place, see _first_send()
+        for kept in self.kept.values():
+            getattr(kept, 'reopened', lambda: None)()
         self.s = self._connected()
         try:
             told = self._ask(0x02, struct.pack('<H', ATT_MTU))
@@ -516,20 +532,40 @@ class LeLink:
             raise
 
     def _connected(self) -> socket.socket:
+        """A connection to the printer at the kind of address a search heard;
+        a job tries the other kind too where a guess at it reached none, see
+        random_too."""
+        try:
+            return self._connected_once()
+        except OSError:
+            if not (self.missed and getattr(_job, 'sent', None) is not None):
+                raise
+        return self._connected_once()
+
+    def _connected_once(self) -> socket.socket:
         """A connection to the printer, set up once more where the adapter
         could not, e.g. as a search on it ended: Linux tells ENOSYS. Not
         waiting for another search, as the printer is locked."""
+        self.missed = False
         for again in (False, True):
             s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
             s.settimeout(CONNECT_WAIT)
+            random, guessed = False, False
             try:
                 s.bind((bluetooth.adapter_reaching(self.mac, devices.looked, wait=0), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
                 after_classic_search()
-                connect(s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                random = bluetooth.random_address(self.mac)
+                guessed = random is None and self.random_too
+                if guessed:
+                    random = bluetooth.guess_random(self.mac)
+                connect(s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_RANDOM if random else socket.BDADDR_LE_PUBLIC))
+                if guessed:
+                    bluetooth.note_random(self.mac, random, guessed=True)
                 return s
             except TimeoutError as e:
                 s.close()
                 bluetooth.forget(self.mac)
+                self._reached_none(guessed, random)
                 # Not advertising, e.g. switched off: as classic Bluetooth
                 # tells of a printer it cannot page
                 raise OSError(errno.EHOSTDOWN, 'Host is down') from e
@@ -540,10 +576,18 @@ class LeLink:
                 s.close()
                 if e.errno != errno.ENOSYS or again:
                     bluetooth.forget(self.mac)
+                    if e.errno in NO_DEVICE:
+                        self._reached_none(guessed, random)
                     raise
             except BaseException:
                 s.close()
                 raise
+
+    def _reached_none(self, guessed: bool, random: bool):
+        # The other kind next, while none reached it yet
+        if guessed:
+            bluetooth.missed(self.mac, random)
+            self.missed = True
 
     def _ask(self, op: int, data: bytes) -> bytes | None:
         """The answer to an attribute request, None if the printer has no
@@ -801,9 +845,11 @@ def _kept_link(device: str, opened, reused=None):
     return s
 
 
-def kept_le(device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer, missing=None) -> LeLink:
+def kept_le(device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer,
+            missing=None, random_too: bool = False) -> LeLink:
     """The kept connection to a printer on Bluetooth LE, see LeLink."""
-    return _kept_link(device, lambda: LeLink(device, characteristic, notify, error=error, no_answer=no_answer, missing=missing))
+    return _kept_link(device, lambda: LeLink(device, characteristic, notify, error=error, no_answer=no_answer,
+                                             missing=missing, random_too=random_too))
 
 
 def kept_rfcomm(device: str, channel: int) -> RfcommLink:

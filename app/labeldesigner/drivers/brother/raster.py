@@ -11,6 +11,7 @@ from .. import devices
 from ..labels import FormFactor
 from .commands import Raster, RasterError
 from .labels import BY_ID, PTOUCH_LABELS
+from .labels_td import CUTTER_SHORTEST
 from .models import MIN_PRINT_LENGTH, MIN_PTOUCH_PRINT_LENGTH, TUBE_TOO_LONG, length_problem, tube_lines
 from .status import TUBES
 
@@ -24,7 +25,7 @@ def render(queue, entries, keep=None) -> Raster:
     """Rasterize the queue entries into one job. Each label is converted as
     soon as its job is complete, so that the images of a long job are not all
     kept in memory; the simulator keeps them as PNG instead."""
-    raster = Raster(queue.model)
+    raster = Raster(queue.model, cutter=queue.cutter)
     ptouch = raster.ptouch
     job = None
     for i, entry in enumerate(entries):
@@ -44,7 +45,6 @@ def render(queue, entries, keep=None) -> Raster:
         img = label.generate()
         if keep:
             keep(img, f'{i:03d}')
-        raster.page_lengths.append(max(img.size) / raster.spec.dpi * 25.4)
         if job:
             job['images'].append(img)
             job['cuts'].append(entry['cut'])
@@ -56,6 +56,13 @@ def render(queue, entries, keep=None) -> Raster:
     return raster
 
 
+def cut_lines(raster: Raster, label, cut: bool) -> int:
+    """The fewest lines of a label on a continuous roll that the attached
+    cutter of a TD printer cuts, 0 where it does not cut it."""
+    endless = label.form_factor == FormFactor.ENDLESS
+    return CUTTER_SHORTEST[raster.spec.dpi] if cut and endless and raster.spec.optional_cutter and raster.cutting else 0
+
+
 def on_tube(device: str) -> bool:
     """Whether the printer holds heat-shrink tube, as its last status tells."""
     return devices.status_cache.get(devices.lock_key(device or ''), {}).get('media_type') in TUBES
@@ -65,7 +72,7 @@ def feed(queue) -> Raster:
     """An empty label cut after it: one whole die-cut label, else the
     shortest the tape takes. Not chain printed, so that a P-touch printer
     cuts it, also after the last label of a chain."""
-    raster = Raster(queue.model)
+    raster = Raster(queue.model, cutter=queue.cutter)
     label = BY_ID[queue.label_size]
     if label.form_factor in (FormFactor.DIE_CUT, FormFactor.ROUND_DIE_CUT):
         size = label.dots_printable
@@ -74,7 +81,6 @@ def feed(queue) -> Raster:
         size = (label.dots_printable[0], math.ceil(shortest * raster.spec.dpi / 25.4))
     convert(raster, [Image.new('L', size, 255)], queue.label_size, red='red' in queue.label_size, compress=raster.ptouch,
             autocut=True, cut_every=1, half_cut=False, chain=False)
-    raster.page_lengths.append(size[1] / raster.spec.dpi * 25.4)
     raster.data = bytes(raster.data)
     return raster
 
@@ -125,6 +131,10 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
             raster.add_invalidate()
             raster.add_initialize()
             raster.add_status_information()
+    elif raster.td:
+        # A TD printer gets ESC i a with each page (TD2000 2.1, TD2300 and TD4000 4.1)
+        raster.add_invalidate()
+        raster.add_initialize()
     else:
         raster.add_switch_mode()
         raster.add_invalidate()
@@ -152,6 +162,14 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
                 logger.warning('Resizing the image to the width of the label')
                 im = im.resize((dots_printable[0], int((dots_printable[0] / im.size[0]) * im.size[1])),
                                Image.Resampling.LANCZOS)
+            # The piece the cutter cuts, the labels since the last cut with
+            # this one, is as long as it cuts: this label gets what it lacks,
+            # its print in its middle
+            shortest = cut_lines(raster, label, cut) - raster.uncut_lines
+            if im.size[1] < shortest:
+                padded = Image.new(im.mode, (im.size[0], shortest), (255,) * len(im.mode))
+                padded.paste(im, (0, (shortest - im.size[1]) // 2))
+                im = padded
         else:
             if rotate == 'auto':
                 if im.size[0] == dots_expected[1] and im.size[1] == dots_expected[0]:
@@ -172,6 +190,9 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
             raise ValueError(length_problem(raster.model))
         if tube and im.size[1] // (2 if dpi_600 else 1) > tube_lines(raster.model):
             raise ValueError(TUBE_TOO_LONG)
+        raster.uncut_lines = 0 if cut else raster.uncut_lines + im.size[1]
+        # How long sending it may take: as long as it comes out along the tape
+        raster.page_lengths.append(im.size[1] / raster.spec.dpi * 25.4)
 
         if red:
             hsv = im.convert('HSV').split()
@@ -191,7 +212,12 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
             # Neither cut nor chain printed, as ptouch-print prints by default
             raster.add_alone(im, tape[0], label.feed_margin)
             continue
-        raster.add_status_information()
+        if raster.td:
+            # Raster mode with each page, and status messages while printing
+            raster.add_switch_mode()
+            raster.add_status_notification()
+        else:
+            raster.add_status_information()
         if label.form_factor in (FormFactor.DIE_CUT, FormFactor.ROUND_DIE_CUT):
             raster.add_media_and_quality(im.size[1], 0x0B, tape[0], tape[1], hq)
         elif label.form_factor == FormFactor.ENDLESS:
@@ -214,6 +240,7 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
         else:
             raster.add_raster_data(im)
         raster.add_print(last_page=i == len(images) - 1)
+    raster.add_default_mode()
 
 
 def _filtered_hsv(im: Image.Image, bands: tuple, filter_h, filter_s, filter_v) -> Image.Image:

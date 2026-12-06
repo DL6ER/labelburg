@@ -26,7 +26,7 @@ FILE = '.printers.json'
 # The same for every printer
 COMMON = ('quality',)
 # Of each printer
-OWN = ('label_size', 'cut', 'half_cut', 'chain', 'leaves_first', 'sensing', 'side', 'save_energy', 'cut_lines')
+OWN = ('label_size', 'cut', 'half_cut', 'chain', 'leaves_first', 'sensing', 'side', 'save_energy', 'cut_lines', 'cutter')
 QUALITIES = ('quality', 'high', 'fast')
 CUTS = ('each', 'last', 'none')
 ENDS = ('top', 'bottom')
@@ -44,13 +44,16 @@ DEMO_MODEL = 'demo_model'
 DEMO = 'simulation'
 
 SETTINGS_MESSAGE = ('settings are label_size, cut (each, last or none), half_cut, chain and cut_lines (0 or 1), '
-                    'leaves_first (top or bottom), sensing (gap, mark or endless), side (left or right) and save_energy '
-                    '(0 or 1, where the connection is kept) of a printer, demo_model (a supported model) of the demo '
-                    'printer simulation, and quality (quality, high or fast), an empty value removes one')
+                    'leaves_first (top or bottom), sensing (gap, mark or endless), side (left or right), save_energy '
+                    '(0 or 1, where the connection is kept) and cutter (1 attached or 0) of a printer, demo_model (a '
+                    'supported model) of the demo printer simulation, and quality (quality, high or fast), an empty value '
+                    'removes one')
 # Of a printer that is not told how it finds its labels, see Driver.capabilities()
 NO_SENSING = 'This printer finds the start of each label by itself'
 # Of a printer of one roll
 NO_SIDES = 'This printer has one roll'
+# Of a printer whose cutter is no option, see Driver.capabilities()
+NO_CUTTER_OPTION = 'This printer has no cutter to attach'
 # Of an office printer, which prints a sheet as it lies
 NO_ENDS = 'An office printer prints each sheet as it lies'
 TOO_MANY_PRINTERS = f'Settings are kept for at most {MAX_PRINTERS} printers'
@@ -150,22 +153,34 @@ def demo_model(data: dict) -> str | None:
     return model if model in MODELS else None
 
 
+def _caps(model: str) -> dict:
+    """What a printer of the model can do, see Driver.capabilities(),
+    nothing of an unknown model."""
+    return for_model(model).capabilities(model) if model in MODELS else {}
+
+
 def told_how(model: str) -> bool:
     """Whether a printer of the model is told how it finds its labels, see
     Driver.capabilities()."""
-    return model in MODELS and for_model(model).capabilities(model)['sensing']
+    return bool(_caps(model).get('sensing'))
 
 
 def prints_sheets(model: str) -> bool:
     """Whether a printer of the model prints sheets of labels, see
     Driver.capabilities()."""
-    return model in MODELS and for_model(model).capabilities(model)['sheets']
+    return bool(_caps(model).get('sheets'))
 
 
 def two_rolls(model: str) -> bool:
     """Whether a printer of the model has two rolls, see
     Driver.capabilities()."""
-    return model in MODELS and for_model(model).capabilities(model)['two_rolls']
+    return bool(_caps(model).get('two_rolls'))
+
+
+def cutter_option(model: str) -> bool:
+    """Whether the cutter of a printer of the model is an option, see
+    Driver.capabilities()."""
+    return bool(_caps(model).get('cutter_option'))
 
 
 def of_printer(data: dict, device: str, model: str | None = None) -> dict:
@@ -196,11 +211,15 @@ def _settings(data: dict, printer: str, model: str | None) -> dict:
     settings = {**{name: data[name] for name in COMMON if name in data},
                 **({DEMO_MODEL: demo} if demo else {}),
                 **{name: own[name] for name in OWN if isinstance(own, dict) and name in own}}
-    if settings.get('sensing') not in SENSINGS or model is not None and not told_how(model):
+    # Asked once, of every printer at each status
+    caps = None if model is None else _caps(model)
+    if settings.get('sensing') not in SENSINGS or caps is not None and not caps.get('sensing'):
         settings.pop('sensing', None)
-    if settings.get('side') not in SIDES or model is not None and not two_rolls(model):
+    if settings.get('side') not in SIDES or caps is not None and not caps.get('two_rolls'):
         settings.pop('side', None)
-    if model is not None and prints_sheets(model):
+    if settings.get('cutter') not in ('0', '1') or caps is not None and not caps.get('cutter_option'):
+        settings.pop('cutter', None)
+    if caps is not None and caps.get('sheets'):
         settings.pop('leaves_first', None)
     kept = own.get(CONTINUE_AT) if isinstance(own, dict) else None
     if isinstance(kept, dict) and (kept := {size: at for size, at in kept.items() if _label_number(at)}):
@@ -262,6 +281,11 @@ def checked(changes: dict, model: str, demo: bool = False, keeps_connection: boo
                 raise ValueError(SETTINGS_MESSAGE)
             if not two_rolls(model):
                 raise ValueError(NO_SIDES)
+        elif name == 'cutter':
+            if value not in ('0', '1'):
+                raise ValueError(SETTINGS_MESSAGE)
+            if not cutter_option(model):
+                raise ValueError(NO_CUTTER_OPTION)
         elif value not in QUALITIES:
             raise ValueError(SETTINGS_MESSAGE)
     return changes
@@ -336,11 +360,14 @@ def fitted(data: dict, device: str, model: str, default_size: str) -> dict:
     own['label_size'] = hand_set(own.get('label_size', ''), model) or assumed_size(model, default_size)
     if own.get('cut') and for_model(model).cut_problem(own['cut'], model):
         own.pop('cut')
-    if not told_how(model):
+    caps = _caps(model)
+    if not caps.get('sensing'):
         own.pop('sensing', None)
-    if not two_rolls(model):
+    if not caps.get('two_rolls'):
         own.pop('side', None)
-    if prints_sheets(model):
+    if not caps.get('cutter_option'):
+        own.pop('cutter', None)
+    if caps.get('sheets'):
         own.pop('leaves_first', None)
     data['printers'][printer] = own
     return data
@@ -350,10 +377,11 @@ def for_printing(kept: dict, model: str, values: dict) -> dict:
     """values of a print request, what it leaves out as set for the printer
     in kept, its settings as of_printer() gives them: 600 dpi and fast
     printing only where the model prints them. How the printer finds its
-    labels and its roll go to the job, see PrinterQueue.sensing and side."""
+    labels, its roll and its cutter go to the job, see PrinterQueue.sensing,
+    side and cutter."""
     def named(name):
         return any(values.get(k) not in (None, '') for k in NAMED_BY.get(name, (name,)))
-    taken = {name: kept[name] for name in OWN if name in kept and name not in ('sensing', 'side') and not named(name)}
+    taken = {name: kept[name] for name in OWN if name in kept and name not in ('sensing', 'side', 'cutter') and not named(name)}
     if 'quality' in kept and not named('quality'):
         caps = for_model(model).capabilities(model)
         taken['high_res'] = '1' if kept['quality'] == 'high' and caps['high_res'] else '0'

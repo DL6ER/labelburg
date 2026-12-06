@@ -107,6 +107,10 @@ class Driver:
     reports_tape: bool = True
     # Whether it prints on printers another device shares over USB/IP
     takes_usbip: bool = True
+    # (vendor, product) of its printers on USB reached through their HID
+    # interface where they show no printer interface, e.g. a DYMO
+    # LabelManager not switched to printing, see backends.UsbHidPrinter
+    usb_hid_ids: frozenset = frozenset()
     # Whether each of its models is one for printers of many makers or for
     # several printers, whose name its status tells, see device_name()
     names_devices: bool = False
@@ -181,6 +185,12 @@ class Driver:
         printer, whose media may allow less."""
         return ''
 
+    def shortest_cut(self, model: str, label_size: str, cutter: bool) -> float:
+        """mm along the tape of the shortest label of label_size a printer of
+        the model cuts off, its cutter attached as cutter says, 0 where it
+        cuts any."""
+        return 0.0
+
     def label_for(self, label_size: str, model: str) -> str:
         """The label size the model prints a label made for label_size on:
         the same paper of another model, else label_size."""
@@ -201,13 +211,14 @@ class Driver:
         told how it finds its labels, see diecut.SENSINGS, whether it
         has two rolls to print on, the one chosen in its settings (side),
         the model it is shown as, see shown_as, empty for none, of one
-        without a cutter here, whether it cuts as it is set up itself, and
-        whether it prints sheets of labels, an office printer."""
+        without a cutter here, whether it cuts as it is set up itself,
+        whether it prints sheets of labels, an office printer, and whether
+        its cutter is an option, attached as its settings say (cutter)."""
         return {'qualities': ['fast', 'quality'], 'high_res': False, 'cutter': True, 'manual_cutter': False,
                 'cuts_each': False, 'half_cut': False, 'chain': False, 'feed_waste': False, 'colors': self.colors(model),
                 'never_cut': '', 'leaves_turned': False, 'lead_mm': 0, 'vendor': self.vendor, 'calibration': False,
                 'sensing': False, 'two_rolls': False, 'shown_as': self.shown_as.get(model, ''), 'cut_on_printer': False,
-                'sheets': False}
+                'sheets': False, 'cutter_option': False}
 
     def keeps_connection(self, device: str, model: str) -> bool:
         """Whether the driver keeps its connection to the printer between

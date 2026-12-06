@@ -23,7 +23,7 @@ from . import bluetooth, drivers, ipp, mdns, sheets, unknown
 from .drivers import devices, progress, reach, transports, usbip
 from .drivers.backends import NO_DEVICES, NoLibusb
 from .drivers.base import network_status
-from .label_names import check_label_size, label_of
+from .label_names import check_label_size, label_dpi, label_of
 
 SIMULATED_LABELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'simulated_labels')
 
@@ -147,6 +147,8 @@ class PrinterQueue:
         self.sensing = None
         # The roll of a printer of two, left or right, None for its first
         self.side = None
+        # Whether the cutter of a model whose cutter is an option is attached
+        self.cutter = False
         # On a sheet of labels, the label the first copy goes on, from 1,
         # whether it is where the last print ended once it prints, and
         # whether plain paper gets lines to cut along
@@ -186,7 +188,8 @@ class PrinterQueue:
         if not usbip.is_address(self.device_specifier):
             return ''
         try:
-            told = drivers.told_model(usbip.connect(self.device_specifier).device_id)
+            # Of another resolution where the device ID names none, see drivers.told_as()
+            told = drivers.told_as(self.model, usbip.connect(self.device_specifier).device_id)
         except (OSError, ValueError) as e:
             logger.warning('Printing on %s failed: %s', self.device_specifier, e)
             return devices.not_sent(e)
@@ -237,6 +240,9 @@ class PrinterQueue:
         try:
             [first] = self._grouped(page)
             cut = self.cut == 'each' or self.cut == 'last' and len(page) == len(self._print_queue)
+            # Drawn as long as the cutter cuts it off, alone
+            if cut and (shortest := cut_shortest(self.model, self.label_size, page[0]['high_res'], self.cutter)):
+                made[0].lengthen(shortest)
             self.driver.render(self, [dict(first, cut=cut)], None)
             return Drawn(made[0].generated, made[0].shown, made[0])
         finally:
@@ -323,6 +329,18 @@ class PrinterQueue:
             return self._model_problem() or self._send(job, 1, (False, False, False))
 
 
+def cut_shortest(model: str, label_size: str, high_res: bool, cutter: bool) -> int:
+    """Dots along the tape, at the resolution of label_size, of the shortest
+    label of it a printer of the model cuts off alone, its cutter attached as
+    cutter says, see Driver.shortest_cut(), 0 where it cuts any. A label cut
+    with others, after the last label of a job, gets what the strip lacks
+    while printing."""
+    if model not in drivers.MODELS:
+        return 0
+    mm = drivers.for_model(model).shortest_cut(model, label_size, cutter)
+    return round(mm / 25.4 * label_dpi(label_size, high_res)) if mm else 0
+
+
 def _local_address(addresses: list[str]) -> str | None:
     """The first address of the local network, else one of the local link,
     of a printer without DHCP; never one of a cloud metadata service."""
@@ -392,6 +410,8 @@ def _search_bluetooth(classic: bool = False):
         printer = next((printer for driver in drivers.DRIVERS if (printer := driver.found_on_bluetooth(device))), None)
         if printer:
             found[printer[0]] = printer[1]
+            if device['le']:
+                bluetooth.note_random(device['address'], device.get('random', False))
         elif unclaimed := unknown.on_bluetooth(device):
             other[device['address']] = unclaimed
     with _bluetooth_lock:

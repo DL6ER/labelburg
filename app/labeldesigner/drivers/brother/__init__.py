@@ -1,4 +1,4 @@
-"""Brother QL and P-touch printers, which speak Brother's raster protocol
+"""Brother QL, P-touch and TD printers, which speak Brother's raster protocol
 (commands.py, raster.py), on USB (usb.py, ../backends.py) and on the network
 (network.py). Based on brother_ql by Philipp Klaus and its fork
 brother_ql-inventree by Matthias Mair, both GPLv3."""
@@ -7,13 +7,13 @@ import errno
 import logging
 import re
 
-from .. import devices, progress, usbip
-from ..base import Driver
+from .. import devices, diecut, progress, usbip
+from ..base import Driver, Told
 from ..labels import Color, FormFactor
-from . import labels as tables, names, network, raster, usb
+from . import labels as tables, labels_td, names, network, raster, usb
 from .models import (AUTO_CUTTERS, HALF_CUTTERS, MIN_PRINT_LENGTH, MIN_PTOUCH_PRINT_LENGTH, MODELS, PTOUCH_BESIDES, QL_BESIDES,
-                     QUALITY_SLOWER, RED_SPEED, TUBE_TOO_LONG, UNNAMED_ON_BLUETOOTH, length_problem, longest_label,
-                     resolution_problem, tube_lines)
+                     QUALITY_SLOWER, RED_SPEED, SHOWN_AS, TD_PRINTERS, TUBE_TOO_LONG, UNNAMED_ON_BLUETOOTH, length_problem,
+                     longest_label, named, resolution_problem, tube_lines)
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +42,10 @@ class BrotherRaster(Driver):
     vendor = 'Brother'
     models = tuple(MODELS)
     labels = tables.LABELS
-    label_names = names.LABEL_NAMES
+    label_names = {**names.LABEL_NAMES, **labels_td.NAMES}
     hidden_labels = tables.HIDDEN_LABELS
+    # The 300 dpi TD-2300D models have the names of the 203 dpi ones
+    shown_as = SHOWN_AS
     # Each page asks the status first, see raster.convert()
     answers_first = True
     device_patterns = (
@@ -61,20 +63,28 @@ class BrotherRaster(Driver):
     refusals = (*(length_problem(model) for model in MODELS), TUBE_TOO_LONG)
 
     def model_of(self, device, device_id=None):
+        if not isinstance(device, str):
+            return None
         # On USB the product ID of a model known by it
-        ids = devices.usb_ids(device) if isinstance(device, str) else None
+        ids = devices.usb_ids(device)
         if ids and ids[0] == USB_VENDOR and ids[1] in USB_PRODUCTS:
             return USB_PRODUCTS[ids[1]]
         # Over USB/IP the device ID read at the import names the model, on USB
-        # that of a model whose status names it by no documented model code
+        # that of a model whose status names it by no documented model code,
+        # and that of a TD printer, whose device ID names no PT-CBP that
+        # Brother's status request would be sent for, see unknown.asks_brother()
         told = self.model_in(devices.usb_device_id(device) if device_id is None else device_id)
-        if usbip.is_address(device) or (told and MODELS[told].model_code > 0xFF):
+        if usbip.is_address(device) or (told and (MODELS[told].model_code > 0xFF or told in TD_PRINTERS)):
             return told
         return None
 
     def model_in(self, device_id):
-        model = devices.device_id_fields(device_id).get('MDL')
-        return model if model in MODELS else None
+        return named(devices.device_id_fields(device_id).get('MDL', ''))[0]
+
+    def told(self, device_id):
+        # The name of a TD-2300D model may be that of either resolution
+        model, resolution = named(devices.device_id_fields(device_id).get('MDL', ''))
+        return Told(model, resolution=resolution) if model else None
 
     def fits(self, label, model):
         return tables.label_fits(label, model)
@@ -98,6 +108,7 @@ class BrotherRaster(Driver):
         if label.form_factor not in (FormFactor.ENDLESS, FormFactor.PTOUCH_ENDLESS):
             return None
         shortest = MIN_PTOUCH_PRINT_LENGTH if label.identifier in tables.PTOUCH_LABELS else MIN_PRINT_LENGTH
+        shortest = labels_td.SHORTEST.get(label.identifier, shortest)
         # The longest of the printers taking the tape, each refuses more than it prints
         longest = max(longest_label(model) for model in MODELS if tables.label_fits(label, model))
         # The printer feeds the margin before and after the print
@@ -112,18 +123,40 @@ class BrotherRaster(Driver):
             return TUBE_TOO_LONG
         return ''
 
+    def shortest_cut(self, model, label_size, cutter):
+        label = tables.BY_ID.get(label_size)
+        if model not in MODELS or label is None:
+            return 0
+        return raster.cut_lines(raster.Raster(model, cutter=cutter), label, True) / MODELS[model].dpi * 25.4
+
+    def label_for(self, label_size, model):
+        # A label of the same paper prints on the printer's own roll of it: on
+        # a TD printer a label of another driver or a DK label, on a QL
+        # printer that of an RD roll
+        if model in labels_td.MODELS:
+            return diecut.label_for(label_size, labels_td.LABELS, model, labels_td.DK_PAPERS)
+        if label_size in labels_td.BY_ID:
+            return diecut.label_for(label_size, tables.LABELS, model, labels_td.DK_PAPERS)
+        return label_size
+
     def capabilities(self, model):
         ptouch = model.startswith('PT-')
-        # The QL-500 takes no cut commands, its labels are cut with a lever
+        td = model in labels_td.MODELS
+        # The QL-500 takes no cut commands, its labels are cut with a lever,
+        # those of the TD-2000 series are torn off
         cutting = MODELS[model].cutting
         each = model in AUTO_CUTTERS
-        # The PT-D460BT family is told no print quality
-        qualities = ['quality'] if MODELS[model].d460bt_family else ['fast', 'quality', 'high']
+        if td:
+            qualities = ['fast', 'quality'] if MODELS[model].quality_flag else ['quality']
+        else:
+            # The PT-D460BT family is told no print quality
+            qualities = ['quality'] if MODELS[model].d460bt_family else ['fast', 'quality', 'high']
         return dict(super().capabilities(model), qualities=qualities,
-                    high_res=not resolution_problem(model, True), cutter=cutting or each, manual_cutter=not (cutting or each),
-                    cuts_each=each, half_cut=model in HALF_CUTTERS, chain=ptouch and cutting, feed_waste=ptouch,
-                    # The top of a label leaves a QL or P-touch printer first
-                    leaves_turned=True)
+                    high_res=not resolution_problem(model, True), cutter=cutting or each,
+                    manual_cutter=not (cutting or each) and not td, cuts_each=each, half_cut=model in HALF_CUTTERS,
+                    chain=ptouch and cutting, feed_waste=ptouch, cutter_option=MODELS[model].optional_cutter,
+                    # The top of a label leaves a QL, P-touch or TD printer first
+                    leaves_turned=True, **({'model_shown': SHOWN_AS[model]} if model in SHOWN_AS else {}))
 
     def resolution_problem(self, model, high_res):
         return resolution_problem(model, high_res)
@@ -162,7 +195,8 @@ class BrotherRaster(Driver):
 
     def print_speed(self, model, fast, red):
         spec = MODELS[model]
-        slower = 1 if fast else QUALITY_SLOWER
+        # A printer without the flag of print quality prints alike either way
+        slower = 1 if fast or not spec.quality_flag else QUALITY_SLOWER
         speed = RED_SPEED if red and spec.two_color else spec.speed
         return speed / slower, (PTOUCH_BESIDES if model.startswith('PT-') else QL_BESIDES) * slower
 

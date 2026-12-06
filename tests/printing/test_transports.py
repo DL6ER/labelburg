@@ -1907,6 +1907,167 @@ def le(monkeypatch):
     return peer
 
 
+@pytest.mark.parametrize('random, kind', [(False, socket.BDADDR_LE_PUBLIC), (True, socket.BDADDR_LE_RANDOM)])
+def test_bluetooth_le_connects_with_the_address_the_search_found(le, monkeypatch, random, kind):
+    monkeypatch.setitem(bluetooth._random, MAC, random)
+    le_link().close()
+    assert le.addresses == [(MAC, 0, 4, kind)]
+
+
+def test_bluetooth_le_connects_a_printer_not_found_with_its_public_address(le, monkeypatch):
+    # As a B1 always was, e.g. one named in PRINTERS
+    monkeypatch.setitem(bluetooth._random, '00:00:5E:00:53:09', True)
+    le_link().close()
+    assert le.addresses == [(MAC, 0, 4, socket.BDADDR_LE_PUBLIC)]
+
+
+@pytest.fixture
+def random_only(le, monkeypatch):
+    """A printer reached only at its random address."""
+    connect, tried = le.connect, []
+
+    def connected(address):
+        tried.append(address[3])
+        if address[3] != socket.BDADDR_LE_RANDOM:
+            raise socket.timeout('timed out')
+        connect(address)
+    monkeypatch.setattr(le, 'connect', connected)
+    return tried
+
+
+def cat_link():
+    return transports.LeLink(DEVICE, NIIMBOT, error=Refused, no_answer=Gone, random_too=True)
+
+
+def test_bluetooth_le_tries_a_printer_no_search_heard_at_its_public_and_random_address_in_turn(le, random_only):
+    # e.g. a cat printer named in PRINTERS: once reached so, it is connected so at once
+    with pytest.raises(OSError):
+        cat_link()
+    for _ in range(2):
+        cat_link().close()
+    assert random_only == [socket.BDADDR_LE_PUBLIC, socket.BDADDR_LE_RANDOM, socket.BDADDR_LE_RANDOM]
+    assert bluetooth.random_address(MAC) is True
+
+
+@pytest.mark.parametrize('error', [socket.timeout('timed out'), OSError(errno.EHOSTDOWN, 'Host is down'),
+                                   OSError(errno.EHOSTUNREACH, 'No route to host'),
+                                   OSError(errno.ECONNABORTED, 'Software caused connection abort'),
+                                   OSError(errno.ECONNREFUSED, 'Connection refused')])
+def test_bluetooth_le_tries_a_printer_that_is_off_once_each_time(le, monkeypatch, error):
+    # Not twice as long as any other, holding the turn of Bluetooth meanwhile,
+    # whether the socket or the kernel tells that it reached none
+    tried = []
+
+    def off(address):
+        tried.append(address[3])
+        raise error
+    monkeypatch.setattr(le, 'connect', off)
+    for _ in range(3):
+        with pytest.raises(OSError):
+            cat_link()
+    assert tried == [socket.BDADDR_LE_PUBLIC, socket.BDADDR_LE_RANDOM, socket.BDADDR_LE_PUBLIC]
+    assert bluetooth.random_address(MAC) is None
+
+
+def test_a_job_tries_a_printer_no_search_heard_at_both_kinds_of_address(le, random_only):
+    # The first print on one set up by hand with a random address goes out
+    with transports.sending():
+        cat_link().close()
+    assert random_only == [socket.BDADDR_LE_PUBLIC, socket.BDADDR_LE_RANDOM]
+
+
+@pytest.fixture
+def random_while_on(le, monkeypatch):
+    """A printer reached only at its random address, while it is on."""
+    connect, printer_ = le.connect, types.SimpleNamespace(on=True, tried=[])
+
+    def connected(address):
+        printer_.tried.append(address[3])
+        if not printer_.on or address[3] != socket.BDADDR_LE_RANDOM:
+            raise socket.timeout('timed out')
+        connect(address)
+    monkeypatch.setattr(le, 'connect', connected)
+    return printer_
+
+
+def test_bluetooth_le_keeps_the_kind_of_address_that_reached_a_printer_while_it_is_off(le, random_while_on):
+    # e.g. switched off and on again: not tried at its public address once more
+    with pytest.raises(OSError):
+        cat_link()
+    cat_link().close()
+    random_while_on.on = False
+    for _ in range(2):
+        with pytest.raises(OSError):
+            cat_link()
+    random_while_on.on = True
+    cat_link().close()
+    assert random_while_on.tried == [socket.BDADDR_LE_PUBLIC] + [socket.BDADDR_LE_RANDOM] * 4
+
+
+@pytest.mark.parametrize('code', [errno.EBUSY, errno.EALREADY, errno.ENOSYS])
+def test_bluetooth_le_keeps_its_guess_where_a_try_failed_for_another_reason(le, monkeypatch, code):
+    # Not that no printer answered at that address, e.g. a busy adapter
+    tried = []
+
+    def failed(address):
+        tried.append(address[3])
+        raise OSError(code, os.strerror(code))
+    monkeypatch.setattr(le, 'connect', failed)
+    for _ in range(2):
+        with pytest.raises(OSError):
+            cat_link()
+    assert set(tried) == {socket.BDADDR_LE_PUBLIC}
+
+
+@pytest.mark.parametrize('forget', [lambda: devices.forget(DEVICE), lambda: bluetooth.removed(MAC.lower())])
+def test_a_printer_forgotten_is_guessed_afresh(le, random_only, forget):
+    # e.g. removed from the settings and added again
+    with pytest.raises(OSError):
+        cat_link()
+    cat_link().close()
+    forget()
+    assert bluetooth.random_address(MAC) is None
+    with pytest.raises(OSError):
+        cat_link()
+    assert random_only == [socket.BDADDR_LE_PUBLIC, socket.BDADDR_LE_RANDOM, socket.BDADDR_LE_PUBLIC]
+    # Not the kind a search heard
+    bluetooth.note_random(MAC, True)
+    forget()
+    assert bluetooth.random_address(MAC) is True
+
+
+@pytest.mark.parametrize('random_too, heard', [(False, None), (True, False)])
+def test_bluetooth_le_tries_no_random_address_unless_told_and_no_search_heard_the_printer(le, random_only, monkeypatch, random_too, heard):
+    if heard is not None:
+        monkeypatch.setitem(bluetooth._random, MAC, heard)
+    with pytest.raises(OSError) as raised:
+        transports.LeLink(DEVICE, NIIMBOT, error=Refused, no_answer=Gone, random_too=random_too)
+    assert raised.value.errno == errno.EHOSTDOWN and random_only == [socket.BDADDR_LE_PUBLIC]
+
+
+def test_a_kept_bluetooth_le_link_keeps_what_the_driver_keeps_with_it(le):
+    s = transports.kept_le(DEVICE, NIIMBOT, error=Refused, no_answer=Gone)
+    s.kept['paused'] = True
+    transports.release(DEVICE, s)
+    assert transports.kept_le(DEVICE, NIIMBOT, error=Refused, no_answer=Gone).kept == {'paused': True}
+    # Not a new one
+    assert le_link().kept == {}
+
+
+def test_what_a_driver_keeps_with_a_link_is_told_when_it_is_opened_again_in_place(le):
+    # As the first send of a job finds it dropped, see transports._first_send()
+    told = []
+    s = transports.kept_le(DEVICE, NIIMBOT, error=Refused, no_answer=Gone)
+    s.kept['driver'] = types.SimpleNamespace(reopened=lambda: told.append(True))
+    transports.release(DEVICE, s)
+    with transports.sending():
+        s = transports.kept_le(DEVICE, NIIMBOT, error=Refused, no_answer=Gone)
+        le.dropped = True
+        s.sendall(b'\x01')
+        transports.release(DEVICE, s)
+    assert told == [True] and len(le.addresses) == 2
+
+
 def test_bluetooth_le_raises_the_errors_of_the_driver(le, monkeypatch):
     with pytest.raises(Refused, match='no characteristic'):
         le_link(characteristic=bytes(16))
@@ -2046,11 +2207,11 @@ def test_classic_search_finds_devices_with_their_class(management):
                        found(le_only, name='B1-TEST0001'),
                        found(both, kind=0, raw=class_of_device(0x5a020c)), found(both, kind=1, name='Phone')])
     devices_found = {device['address']: device for device in bluetooth.discover(1, classic=True)}
-    assert devices_found[classic] == {'address': classic, 'name': 'PT-P710BT0001', 'le': False, 'services': [],
+    assert devices_found[classic] == {'address': classic, 'random': False, 'name': 'PT-P710BT0001', 'le': False, 'services': [], 'manufacturer': [],
                                       'classic': True, 'device_class': PRINTER_CLASS}
-    assert devices_found[le_only] == {'address': le_only, 'name': 'B1-TEST0001', 'le': True, 'services': [],
+    assert devices_found[le_only] == {'address': le_only, 'random': False, 'name': 'B1-TEST0001', 'le': True, 'services': [], 'manufacturer': [],
                                       'classic': False, 'device_class': None}
-    assert devices_found[both] == {'address': both, 'name': 'Phone', 'le': True, 'services': [],
+    assert devices_found[both] == {'address': both, 'random': False, 'name': 'Phone', 'le': True, 'services': [], 'manufacturer': [],
                                    'classic': True, 'device_class': 0x5a020c}
     # Classic Bluetooth and LE, and stopped again
     assert [(op, params) for op, _, params in fake.sent] == [(0x0003, b''), (0x0004, b''), (0x0023, b'\x07'), (0x0024, b'\x07')]

@@ -104,10 +104,14 @@ export const isEndless = s => s.form === 'endless' || s.form === 'ptouch_endless
 export const isPtouch = id => !!SIZES[id] && SIZES[id].models.length > 0 && SIZES[id].models.every(m => m.startsWith('PT-'));
 export const isColorTape = id => !!SIZES[id] && SIZES[id].palette === 'color';
 export const redTape = d => !!(SIZES[d.label_size] && SIZES[d.label_size].red);
-const ANY_PRINTER = { qualities: ['fast', 'quality', 'high'], high_res: true, cutter: true, half_cut: false, chain: false, feed_waste: false, colors: 'black', never_cut: '', leaves_turned: false, lead_mm: 0, vendor: '', manual_cutter: false, cuts_each: false, calibration: false, sensing: false, two_rolls: false, shown_as: '', cut_on_printer: false, sheets: false };
+const ANY_PRINTER = { qualities: ['fast', 'quality', 'high'], high_res: true, cutter: true, half_cut: false, chain: false, feed_waste: false, colors: 'black', never_cut: '', leaves_turned: false, lead_mm: 0, vendor: '', manual_cutter: false, cuts_each: false, calibration: false, sensing: false, two_rolls: false, shown_as: '', cut_on_printer: false, sheets: false, cutter_option: false };
 export const capsOf = model => (C.models || {})[model] || ANY_PRINTER;
-// With what the printer told of itself, e.g. a receipt printer without a cutter
-export const printerCaps = (p = S.printer) => p && p.caps ? Object.assign({}, capsOf(p.model), p.caps) : capsOf(p && p.model);
+// With what the printer told of itself, e.g. a receipt printer without a
+// cutter. A cutter that is an option is there as set, at once when it is set.
+export const printerCaps = (p = S.printer) => {
+    const k = p && p.caps ? Object.assign({}, capsOf(p.model), p.caps) : capsOf(p && p.model);
+    return k.cutter_option ? Object.assign({}, k, { cutter: kept(p).cutter === '1' }) : k;
+};
 export const modelOnly = model => model === 'Unknown' ? '' : capsOf(model).model_shown || (model || '').split('/').pop();
 // The maker and model the server read from the printer, else those of its
 // model, an office printer by what it is
@@ -435,6 +439,9 @@ const leavesSet = (p = S.printer) => kept(p).leaves_first || '';
 export const leavesFirst = (k = printerCaps(), p = S.printer) => leavesSet(p) || (k.leaves_turned ? 'top' : 'bottom');
 export const chainOf = (c, k) => k.chain && (c.chain === '1' || c.cut === 'none');
 export const halfOf = (c, k) => k.half_cut && c.half_cut === '1';
+// Whether the cutter of the printer cuts the labels of a job as one strip after
+// the last: a label alone is lengthened as the cutter needs, so the copies count
+export const cutsOneStrip = (d, p = S.printer) => cutOf(d, p).cut === 'last' && kept(p).cutter === '1';
 export const cutOf = (d, p = S.printer) => d && d.cut ? usableCut({ cut: d.cut, half_cut: d.half_cut || '1', chain: d.chain || '0' }, sizeCaps(d.label_size, p)) : printerCut(p);
 export function cutShort(c, k) {
     if (noCutter(k)) return k.cut_on_printer ? 'As set on the printer' : k.manual_cutter ? 'Cut by hand' : 'Torn off';
@@ -604,9 +611,11 @@ const shownColors = (p = S.printer) => p && p.colors && p.colors.tape && p.color
 // and tells the blanks every line fills (listFilled)
 export async function preview(design, values, copies = 1, perCopy = 0, total = 0, onTapeColors = false, list = '') {
     const asked = Object.assign({}, onTape(design), { high_res: highRes() ? '1' : '0' });
+    // A label the cutter cuts may come out longer, as the server makes it
+    const cut = cutOf(asked, S.printer).cut;
     // On a roll with several labels to a page the server tells how the copies fill the last one,
     // on a sheet of labels also from which label on
-    const sheet = isSheet(asked.label_size) || isPaper(asked.label_size), counted = sheet || withTotal(asked) || !!list;
+    const sheet = isSheet(asked.label_size) || isPaper(asked.label_size), counted = sheet || withTotal(asked) || !!list || cutsOneStrip(asked);
     if (isPaper(asked.label_size) && takesSheets()) asked.sheet_start = String(sheetStartOf(S.printer, asked.label_size));
     const blanks = blankRequest(asked, values || {});
     for (const [name, f] of Object.entries(blanks.fields)) {
@@ -618,7 +627,7 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
     // Several printers can share a path, e.g. simulators of other models
     const colors = onTapeColors ? shownColors() : '';
     const key = JSON.stringify([shown, blanks, S.printer && S.printer.path, S.printer && S.printer.model, dated ? Math.floor(Date.now() / 60000) : 0, S.settings.date_format, S.settings.date_language,
-        counted ? [copies, perCopy, total] : 0, colors, list]);
+        counted ? [copies, perCopy, total] : 0, colors, list, kept(S.printer).cutter || '', cut]);
     if (previewCache.has(key)) {
         const p = previewCache.get(key);
         previewCache.delete(key);
@@ -629,6 +638,7 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
         let r;
         try {
             const fd = formFor(asked, counted ? copies : 1, false, values, true, blanks);
+            fd.set('cut', cut);
             // Each copy prints all files and PDF pages, the preview shows one
             if (counted && perCopy > 0) fd.append('labels_per_copy', String(perCopy));
             if (counted && total > 0) fd.append('total', String(total));

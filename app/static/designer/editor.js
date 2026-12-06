@@ -9,7 +9,7 @@ import {
     fieldType, blankChoices, startOf,
     valuesNow, choicesMissing, printJob, entryName, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
-    loadSaved, roomFrom, isSheet, withTotal, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount
+    loadSaved, roomFrom, isSheet, withTotal, cutsOneStrip, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount
 } from './core.js';
 import { paperLine, openSheet, sheetShown, chosenSheet, sheetHooks } from './sheet.js';
 import { mountField, renderField, markLine, focusLine, closePop } from './field.js';
@@ -727,9 +727,10 @@ function drawSheet(sheet) {
     if (paper) sheetShown();
     if ($('#copies')) $('#copies').max = maxCopies(id);
 }
-// Only pages of several labels, the number of labels and a list preview the copies
+// Only pages of several labels, the number of labels, a list and a strip the
+// cutter cuts after the last label preview the copies
 export function copiesChanged() {
-    if ((ui.last && (isSheet(ui.last.labelSize) || isPaper(ui.last.labelSize))) || (S.edit && (withTotal(S.edit.design) || listOf(S.edit)))) drawPreview();
+    if ((ui.last && (isSheet(ui.last.labelSize) || isPaper(ui.last.labelSize))) || (S.edit && (withTotal(S.edit.design) || listOf(S.edit) || cutsOneStrip(S.edit.design)))) drawPreview();
 }
 
 function previewValues(E) {
