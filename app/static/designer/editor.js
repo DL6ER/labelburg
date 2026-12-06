@@ -9,7 +9,7 @@ import {
     fieldType, blankChoices, startOf,
     valuesNow, choicesMissing, printJob, entryName, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
-    loadSaved, roomFrom, isSheet, withTotal, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins
+    loadSaved, roomFrom, isSheet, withTotal, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount
 } from './core.js';
 import { paperLine, openSheet, sheetShown, chosenSheet, sheetHooks } from './sheet.js';
 import { mountField, renderField, markLine, focusLine, closePop } from './field.js';
@@ -50,6 +50,7 @@ export function setEdit(edit) {
     ui.fixedLength = false;
     ui.customMargins = false;
     ui.customFrame = false;
+    ui.listFilled = [];
 }
 
 // Another label in the editor: one with changes not saved asks first, as New
@@ -314,6 +315,7 @@ export function renderEditor() {
                     <p class="made" id="made" hidden></p>
                     <p class="mnote sheetnote" id="sheetNote" hidden></p>
                     <div class="fill" id="fill" hidden></div>
+                    <div class="fill printlist" id="listBox" hidden></div>
                     <div class="composer">
                         <div class="field" id="field" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Label text" data-ph="Type the label text, [ for blanks and dates"></div>
                         <div class="cbar">
@@ -348,6 +350,7 @@ export function renderEditor() {
     updateActions();
     updateHistoryButtons();
     drawFill();
+    drawList();
     drawTape();
     drawPrinter();
     // Open before another view was shown, e.g. Settings, it is open again
@@ -451,7 +454,7 @@ function pick(p, fromLabel) {
 
 function updateActions() {
     const E = S.edit, empty = isEmptyDesign(E.design), missing = choicesMissing(editItem(E)).length > 0;
-    $('#print').disabled = empty || ui.failed || missing;
+    $('#print').disabled = (empty && !listOf(E)) || ui.failed || missing || !!ui.sending;
     $('#save').disabled = empty || missing;
     $('#save').title = E.origin && E.origin.kind === 'saved' ? `Save "${E.title}"` : 'Save to your labels';
     if (document.activeElement !== $('#title')) $('#title').value = E.title;
@@ -518,9 +521,53 @@ function drawFill() {
         const v = valueOf(inp.dataset.blank);
         if (document.activeElement !== inp && (inp.tagName !== 'SELECT' || [...inp.options].some(o => o.value === v))) inp.value = v;
     });
-    const open = $$('input[data-blank]', box).filter(inp => { const empty = !inp.value.trim(); inp.classList.toggle('need', empty); return empty; }).length;
+    // Those every line of a list fills, as the last preview made told it, wait for nothing
+    const filled = listOf(E) ? ui.listFilled || [] : [];
+    const open = $$('input[data-blank]', box).filter(inp => { const empty = !inp.value.trim() && !filled.includes(inp.dataset.blank); inp.classList.toggle('need', empty); return empty; }).length;
     const n = $('#fillN', box);
     if (n) { n.textContent = `${open} to fill in`; n.hidden = !open; }
+}
+
+// --- A list to print, one label for each line --------------------------------------------
+
+// The list to print, empty where its box is closed or has no line: the print is as without it
+const listOf = E => E && typeof E.list === 'string' && E.list.trim() ? E.list : '';
+// Opened from the menu of Print, a label of the editor keeps it until it is closed
+export function openList() {
+    if (!S.edit || !$('#stage')) return;
+    if (typeof S.edit.list !== 'string') S.edit.list = '';
+    drawList();
+    $('#printList').focus();
+}
+function closeList() {
+    delete S.edit.list;
+    drawList();
+    listChanged();
+}
+function listChanged() {
+    updateActions();
+    drawFill();
+    markBusy();
+    drawPreview();
+}
+function drawList() {
+    const E = S.edit, box = $('#listBox');
+    if (!box) return;
+    box.hidden = typeof E.list !== 'string';
+    if (box.hidden) { box.innerHTML = ''; return; }
+    if (!$('#printList', box)) {
+        box.innerHTML = `<div class="fill-h"><h4><label for="printList">One label per line</label></h4><span class="sp"></span><small class="muted">Add x 3 for 3 labels</small>
+            <button class="iconbtn" type="button" id="listClose" title="Close" aria-label="Close">${icon('x', '')}</button></div>
+            <textarea class="in" id="printList" rows="4" spellcheck="false" autocomplete="off"></textarea>`;
+        $('#printList', box).addEventListener('input', e => {
+            const was = listOf(S.edit);
+            S.edit.list = e.target.value;
+            // The preview shows the first line and counts them all
+            if (listOf(S.edit) !== was) listChanged();
+        });
+        $('#listClose', box).onclick = closeList;
+    }
+    if ($('#printList', box).value !== E.list) $('#printList', box).value = E.list;
 }
 
 function fillField(item, name, value, i) {
@@ -576,14 +623,14 @@ const nextPreview = latest(async () => {
     const E = S.edit;
     if (!E || !$('#labelImg')) return;
     const me = ++seq, upTo = asked;
-    const empty = isEmptyDesign(E.design);
+    const empty = isEmptyDesign(E.design) && !listOf(E);
     // An empty label shows as large as a line of its first size makes it
     const shown = empty ? Object.assign(clone(Object.assign({}, E.design, { image: undefined, more_images: undefined })), { text: E.design.text.slice(0, 1).map(l => Object.assign({}, l, { text: 'Ag' })) })
         : hooks.shown ? hooks.shown(E.design) : E.design;
     const values = previewValues(E);
     let p;
     try {
-        p = await preview(shown, values, copies(), hooks.perCopy ? hooks.perCopy() : 0, 0, true);
+        p = await preview(shown, values, copies(), hooks.perCopy ? hooks.perCopy() : 0, 0, true, listOf(E));
     } catch (e) {
         if (me < shownSeq) return;
         shownSeq = me;
@@ -593,7 +640,7 @@ const nextPreview = latest(async () => {
         $('#labelbox').classList.add('failed');
         $('#picks').innerHTML = '';
         drawSheet(null);
-        fitsNote('', e.message);
+        fitsNote('', e.message, e.ofList);
         updateActions();
         laidOut(true);
         return;
@@ -606,6 +653,8 @@ const nextPreview = latest(async () => {
     shownSeq = me;
     ui.failed = false;
     ui.last = Object.assign({}, p, { w: img.naturalWidth, h: img.naturalHeight, empty });
+    ui.listFilled = p.listFilled;
+    if (listOf(E)) drawFill();
     // A color the tape prints otherwise is said next to it
     const colorsTold = JSON.stringify(S.printedAs) !== JSON.stringify(p.printedAs);
     S.printedAs = p.printedAs;
@@ -678,9 +727,9 @@ function drawSheet(sheet) {
     if (paper) sheetShown();
     if ($('#copies')) $('#copies').max = maxCopies(id);
 }
-// Only pages of several labels and the number of labels preview the copies
+// Only pages of several labels, the number of labels and a list preview the copies
 export function copiesChanged() {
-    if ((ui.last && (isSheet(ui.last.labelSize) || isPaper(ui.last.labelSize))) || (S.edit && withTotal(S.edit.design))) drawPreview();
+    if ((ui.last && (isSheet(ui.last.labelSize) || isPaper(ui.last.labelSize))) || (S.edit && (withTotal(S.edit.design) || listOf(S.edit)))) drawPreview();
 }
 
 function previewValues(E) {
@@ -878,7 +927,8 @@ function layoutProblem(d) {
     if (parts.some(c => c !== 'red')) return 'This tape prints black and red only, other colors print in one of them.';
     return '';
 }
-function fitsNote(warning, error) {
+// ofList: the error is of the list to print, told on its own
+function fitsNote(warning, error, ofList = false) {
     const el = $('#fits'), d = S.edit.design;
     if (warning === null) { el.className = 'fits'; el.innerHTML = ''; return; }
     if (!warning && !error) warning = layoutProblem(onTape(d));
@@ -886,7 +936,7 @@ function fitsNote(warning, error) {
     if (missing.length && !error) warning = `Give [${missing[0]}] its choices: click it in the text.`;
     if (error) {
         el.className = 'fits warn';
-        el.innerHTML = `${icon('warn')}<span><b>Fix the label to print it.</b> ${esc(error)}</span>`;
+        el.innerHTML = `${icon('warn')}<span>${ofList ? '' : '<b>Fix the label to print it.</b> '}${esc(error)}</span>`;
         return;
     }
     // The server finds an image light on color tape, stronger contrast helps
@@ -1282,14 +1332,30 @@ export async function printNow() {
     if ($('#print').disabled) return;
     const item = editItem(E);
     const values = valuesNow(previewValues(E), defaults(item), item);
-    const entry = await printJob({ title: E.title, design: madeDesign(E), values, copies: copies(), source: E.origin }, announce);
-    return entry;
+    const list = listOf(E) ? { list: listOf(E) } : {};
+    // A list is sent once: Print waits for its answer, which a long one takes
+    // a while for. Other prints may follow before, they wait for their turn.
+    const answered = () => {
+        if (!ui.sending) return;
+        ui.sending = false;
+        if ($('#stage')) updateActions();
+    };
+    if (list.list) {
+        ui.sending = true;
+        updateActions();
+    }
+    try {
+        return await printJob({ title: E.title, design: madeDesign(E), values, copies: copies(), source: E.origin, ...list }, announce, S.printer,
+            list.list ? answered : null);
+    } finally {
+        answered();
+    }
 }
 
 function announce(entry) {
     if (untold(entry)) return;
     hideToast();
-    const n = entry.copies, what = `${n} ${n === 1 ? 'label' : 'labels'}`;
+    const n = labelCount(entry), what = `${n} ${n === 1 ? 'label' : 'labels'}`;
     if (entry.state === 'printed') {
         toast(`Printed ${what}: ${entryName(entry)}`, { label: 'Print again', run: () => printJob(Object.assign({}, entry), announce) });
         return;

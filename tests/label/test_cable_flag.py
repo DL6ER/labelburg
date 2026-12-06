@@ -8,7 +8,7 @@ import pytest
 from PIL import Image, ImageChops
 
 from app.labeldesigner import label as label_module
-from app.labeldesigner.cable_flag import wrap_dots
+from app.labeldesigner.cable_flag import flag_size, wrap_dots
 from app.labeldesigner.routes import create_label_from_request
 
 from tests.helpers import _red_square, _upload, EXAMPLE_FORMDATA, make_client, outcome, TEXT
@@ -186,3 +186,19 @@ def test_too_large_flag_is_refused(client, monkeypatch):
     monkeypatch.setattr(label_module, 'MAX_LABEL_PIXELS', 2 * plain.width * plain.height)
     with pytest.raises(ValueError, match='Label is too large'):
         _render(client, cable_flag='1')
+
+
+@pytest.mark.parametrize('orientation', ['standard', 'rotated'])
+def test_the_size_of_a_flag_is_known_before_it_is_drawn(client, orientation):
+    flag, plain = _flag_and_plain(client, orientation=orientation)
+    assert flag_size(plain.size, WRAP, orientation == 'rotated') == flag.size
+
+
+def test_a_check_refuses_a_too_large_flag_without_drawing_it(client, monkeypatch):
+    plain = _render(client)
+    monkeypatch.setattr(label_module, 'MAX_LABEL_PIXELS', 2 * plain.width * plain.height)
+    monkeypatch.setattr(label_module, 'flag_strip', lambda *args: pytest.fail('The flag was drawn'))
+    with client.application.test_request_context():
+        label = create_label_from_request(_data(cable_flag='1'))
+        with pytest.raises(ValueError, match='Label is too large'):
+            label.check()

@@ -56,6 +56,10 @@
                       "fields": {
                         "$ref": "#/components/schemas/BlankSettings"
                       },
+                      "list": {
+                        "type": "string",
+                        "description": "A list as `/labeldesigner/api/print` takes it: the preview shows its first line, `X-Label-Sheet`, `{{total}}` and the whole sheet count all its labels, `X-List-Filled` tells the blanks every line fills. More than `PRINT_MAX_COUNT` labels are refused."
+                      },
                       "mark_blanks": {
                         "type": "string",
                         "enum": [
@@ -132,6 +136,10 @@
                       "fields": {
                         "$ref": "#/components/schemas/BlankSettings"
                       },
+                      "list": {
+                        "type": "string",
+                        "description": "A list as `/labeldesigner/api/print` takes it: the preview shows its first line, `X-Label-Sheet`, `{{total}}` and the whole sheet count all its labels, `X-List-Filled` tells the blanks every line fills. More than `PRINT_MAX_COUNT` labels are refused."
+                      },
                       "mark_blanks": {
                         "type": "string",
                         "enum": [
@@ -199,6 +207,12 @@
               },
               "X-Label-Sheet": {
                 "description": "On a roll of several labels to a page, how `print_count` copies of `labels_per_copy` labels fill the last page, as JSON: `size` of the page and its `labels` as `[x, y, width, height]` in mm as the label is seen upright, in the order they are filled, how many of them are `filled`, and the `print_count` that would `fill` the page, null where it is full or that would be more than `PRINT_MAX_COUNT` labels. On a sheet of labels of an office printer, also of one label, the copies start at label `start` of the first sheet, `sheets` is how many sheets they take, `labels` are as the sheet lies and `filled` is the last label of the last sheet. Not set for other label sizes.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-List-Filled": {
+                "description": "With `list` on a label with blanks, those every line of it fills, as JSON, e.g. `[\"Name\"]`. The label designer asks for the others.",
                 "schema": {
                   "type": "string"
                 }
@@ -300,11 +314,26 @@
             }
           },
           "400": {
-            "description": "Invalid parameters, e.g. \"Font size is required\".",
+            "description": "Invalid parameters, e.g. \"Font size is required\". `of` is `list` where the `list` is refused rather than the label, e.g. for more labels than `PRINT_MAX_COUNT`.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Result"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Result"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "of": {
+                          "type": "string",
+                          "enum": [
+                            "list"
+                          ]
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -903,6 +932,9 @@
                       },
                       "fields": {
                         "$ref": "#/components/schemas/BlankSettings"
+                      },
+                      "list": {
+                        "$ref": "#/components/schemas/PrintList"
                       }
                     }
                   },
@@ -970,6 +1002,9 @@
                       },
                       "fields": {
                         "$ref": "#/components/schemas/BlankSettings"
+                      },
+                      "list": {
+                        "$ref": "#/components/schemas/PrintList"
                       }
                     }
                   },
@@ -3125,6 +3160,9 @@
                       },
                       "blanks": {
                         "$ref": "#/components/schemas/SavedLabelBlanks"
+                      },
+                      "list": {
+                        "$ref": "#/components/schemas/PrintList"
                       }
                     }
                   },
@@ -3198,6 +3236,9 @@
                       },
                       "blanks": {
                         "$ref": "#/components/schemas/SavedLabelBlanks"
+                      },
+                      "list": {
+                        "$ref": "#/components/schemas/PrintList"
                       }
                     }
                   },
@@ -3698,6 +3739,9 @@
                   },
                   "blanks": {
                     "$ref": "#/components/schemas/SavedLabelBlanks"
+                  },
+                  "list": {
+                    "$ref": "#/components/schemas/PrintList"
                   }
                 }
               }
@@ -3761,6 +3805,9 @@
                       },
                       "blanks": {
                         "$ref": "#/components/schemas/SavedLabelBlanks"
+                      },
+                      "list": {
+                        "$ref": "#/components/schemas/PrintList"
                       }
                     }
                   },
@@ -4366,6 +4413,20 @@
       }
     },
     "schemas": {
+      "PrintList": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "One label for each line, e.g. names pasted from a spreadsheet. The cells of a line, split at tabs, fill the blanks of the label in order, those of the text, then those of a code it draws; a label without blanks takes them as its lines of text, each with its settings. A cell is inserted as it is, its templates are none. An empty cell is not given: its blank keeps its value of `blanks` or its default, its line its text, as do those beyond the cells; cells beyond them are left out. Pasted from a spreadsheet, with tabs and a cell that starts with a quote, cells it quotes, e.g. `\"5\"\" pot\"` or one with a line break, are read as it writes them; another list keeps its quotes. A count at the end of a line, in its last cell after a word without digits, e.g. `Basil x 20`, `Basil x20` or `Basil X 20`, prints it that many times; `M3 x 10`, `Box 2 x 3` or a cell of `x 5` alone print once, as written. Each line prints its count times `print_count` labels in a row, each of every file and PDF page as `collate` orders them; `{{counter}}` counts all labels of the list and `{{total}}` is their number. On sheets of labels they fill the labels in order. Empty lines are left out, a list without lines prints as without it. In a JSON body also a list of its lines, any other value, e.g. null, is refused. More than `PRINT_MAX_COUNT` labels are refused, and so is the whole list where one of its lines is, e.g. with a value that is none of the choices of its blank."
+      },
       "ScanRequest": {
         "type": "object",
         "required": ["name", "code"],
