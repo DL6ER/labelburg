@@ -6,6 +6,7 @@ import ipaddress
 import logging
 from urllib.parse import urlsplit
 
+from flask import request
 from werkzeug.sansio.utils import host_is_trusted
 from werkzeug.wrappers import Response
 
@@ -105,6 +106,32 @@ class HostCheck:
         if origin and origin != 'null' and not host_allowed(_origin_host(origin), extra, trusted):
             return origin
         return None
+
+
+def from_another_site() -> bool:
+    """Whether a browser sends the request from another website, as
+    Sec-Fetch-Site tells, else Origin; never one with X-Requested-With."""
+    if request.headers.get('X-Requested-With'):
+        return False
+    site = request.headers.get('Sec-Fetch-Site')
+    if site:
+        return site not in ('same-origin', 'none')
+    origin = request.headers.get('Origin')
+    if not origin:
+        return False
+    # The default port of the scheme of Origin left out on both sides, e.g.
+    # Host name:443 of a proxy that ends https is Origin https://name
+    parts = urlsplit(origin)
+    default = {'http': ':80', 'https': ':443'}.get(parts.scheme)
+    return _compared(parts.netloc, default) != _compared(request.host, default)
+
+
+def _compared(host: str, default: str | None) -> str:
+    """host as hosts are compared: its name as names are, its port where it
+    is not default."""
+    name = _hostname(host)
+    port = host[len(name):]
+    return _normalized(name) + ('' if port == default else port)
 
 
 def install(app):

@@ -3,8 +3,17 @@
   "info": {
     "title": "Labelburg",
     "version": "1",
-    "description": "Everything the label designer does is available through this API. The label designer itself sends the same requests.\n\nRequests that print, save or delete labels are refused when a browser sends them from another website. Scripts and tools like `curl` are not affected. Requests for other host names than those of the home network (see [Host names](https://github.com/DL6ER/labelburg/blob/master/docs/setup.md#host-names)) and of `HOSTS`, also in `Origin`, are refused with status 403; with `TRUSTED_HOSTS` set, those for other names than its own.\n\nErrors are returned with status 400 (or 404, 413, 500) and a JSON object with `message`."
+    "description": "Everything the label designer does is available through this API. The label designer itself sends the same requests.\n\nRequests that print, save or delete labels are refused when a browser sends them from another website. Scripts and tools like `curl` are not affected. Requests for other host names than those of the home network (see [Host names](https://github.com/DL6ER/labelburg/blob/master/docs/setup.md#host-names)) and of `HOSTS`, also in `Origin`, are refused with status 403; with `TRUSTED_HOSTS` set, those for other names than its own.\n\nErrors are returned with status 400 (or 404, 413, 500) and a JSON object with `message`.\n\nWith `LABELBURG_PASSWORD` set, every request but the webhook sends the password as `Authorization: Bearer <password>` or by HTTP Basic with any user name, else it is answered with status 401 and `WWW-Authenticate: Bearer`. After five wrong passwords from one address within a minute, it is refused with status 429 for a minute."
   },
+  "security": [
+    {},
+    {
+      "password": []
+    },
+    {
+      "passwordBasic": []
+    }
+  ],
   "paths": {
     "/labeldesigner/api/preview": {
       "post": {
@@ -329,6 +338,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "413": {
             "description": "The request or the text is too large.",
             "content": {
@@ -338,6 +350,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -413,6 +428,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       },
@@ -551,6 +572,12 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          },
           "500": {
             "description": "Not saved: the file could not be written, or it is not valid and was left as it is.",
             "content": {
@@ -656,6 +683,12 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          },
           "503": {
             "description": "The line of the printer is full, or its waiting jobs hold too many large images, `message` says which. The same request may succeed later.",
             "content": {
@@ -732,6 +765,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -801,6 +840,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "503": {
             "description": "The line of the printer is full, or its waiting jobs hold too many large images, `message` says which. The same request may succeed later.",
@@ -992,6 +1037,12 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          },
           "503": {
             "description": "The line of the printer is full, or its waiting jobs hold too many large images, `message` says which. The same request may succeed later.",
             "content": {
@@ -1048,6 +1099,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1079,6 +1136,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No such job, e.g. it ended long ago and printed labels are not kept.",
             "content": {
@@ -1088,6 +1148,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1120,6 +1183,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No such job, or it has no preview (anymore).",
             "content": {
@@ -1129,6 +1195,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1160,6 +1229,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "409": {
             "description": "The job prints already or is not waiting anymore, `message` says which.",
             "content": {
@@ -1179,6 +1251,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1227,6 +1302,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1277,6 +1358,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1309,6 +1396,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No such label printed, or printed labels are not kept (`history` is 0), `message` says which.",
             "content": {
@@ -1318,6 +1408,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1382,6 +1475,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No such label printed, or printed labels are not kept (`history` is 0), `message` says which.",
             "content": {
@@ -1401,6 +1497,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1465,6 +1564,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No such label printed, or printed labels are not kept (`history` is 0), `message` says which.",
             "content": {
@@ -1484,6 +1586,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "503": {
             "description": "The printer is busy: its queue is full.",
@@ -1513,6 +1618,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "Not cleared, the log of the server names the reason.",
@@ -1564,6 +1675,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No such printer is listed.",
             "content": {
@@ -1573,6 +1687,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1621,6 +1738,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1669,6 +1792,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       },
@@ -1737,6 +1866,12 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          },
           "500": {
             "description": "Not saved: the file could not be written, or it is not valid and was left as it is.",
             "content": {
@@ -1792,6 +1927,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1843,6 +1984,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -1894,6 +2041,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "Not saved: the file could not be written, or it is not valid and was left as it is.",
@@ -1958,6 +2111,12 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          },
           "500": {
             "description": "Not saved: the file could not be written, or it is not valid and was left as it is.",
             "content": {
@@ -1996,6 +2155,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       },
@@ -2045,6 +2210,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "Not saved: the file could not be written, or it is not valid and was left as it is.",
@@ -2161,6 +2332,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -2196,6 +2373,9 @@
           "204": {
             "description": "The family cannot draw its name, e.g. one of symbols."
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "The family is not installed.",
             "content": {
@@ -2205,6 +2385,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -2231,6 +2414,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -2294,6 +2483,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "409": {
             "description": "A label is saved under `name` already and `replace` is false.",
             "content": {
@@ -2303,6 +2495,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "The request was refused, `message` says why.",
@@ -2394,6 +2589,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No label is saved under the name.",
             "content": {
@@ -2403,6 +2601,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "503": {
             "description": "Another label was being saved or deleted for longer than 10 seconds, e.g. on a slow network share. Try again.",
@@ -2453,6 +2654,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "The request was refused, `message` says why.",
             "content": {
@@ -2462,6 +2666,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "The label or its image could not be read. A label is not loaded without an image it names that is there.",
@@ -2536,6 +2743,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "The request was refused, `message` says why.",
             "content": {
@@ -2545,6 +2755,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "The request was refused, `message` says why.",
@@ -2674,6 +2887,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "The request was refused, `message` says why.",
             "content": {
@@ -2683,6 +2899,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "The request was refused, `message` says why.",
@@ -2824,6 +3043,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "The request was refused, `message` says why.",
             "content": {
@@ -2833,6 +3055,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "The request was refused, `message` says why.",
@@ -3046,6 +3271,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "The request was refused, `message` says why.",
             "content": {
@@ -3055,6 +3283,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "The request was refused, `message` says why.",
@@ -3161,6 +3392,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No saved label has that name.",
             "content": {
@@ -3180,6 +3414,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "The saved label could not be read, `message` says why.",
@@ -3280,6 +3517,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -3320,6 +3563,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "The request was refused, `message` says why.",
             "content": {
@@ -3329,6 +3575,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "The request was refused, `message` says why.",
@@ -3434,6 +3683,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "The request was refused, `message` says why.",
             "content": {
@@ -3443,6 +3695,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "The request was refused, `message` says why.",
@@ -3585,6 +3840,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "The request was refused, `message` says why.",
             "content": {
@@ -3594,6 +3852,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "500": {
             "description": "The request was refused, `message` says why.",
@@ -3822,6 +4083,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No saved label of this name.",
             "content": {
@@ -3831,6 +4095,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       },
@@ -3871,6 +4138,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No saved label of this name.",
             "content": {
@@ -3880,6 +4150,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "503": {
             "description": "The line of the printer is full, or its waiting jobs hold too many large images, `message` says which. The same request may succeed later.",
@@ -3964,6 +4237,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No saved label of this name.",
             "content": {
@@ -3973,6 +4249,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       },
@@ -4023,6 +4302,9 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
           "404": {
             "description": "No saved label of this name.",
             "content": {
@@ -4032,6 +4314,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           },
           "503": {
             "description": "The line of the printer is full, or its waiting jobs hold too many large images, `message` says which. The same request may succeed later.",
@@ -4060,6 +4345,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
           }
         }
       }
@@ -4071,6 +4362,54 @@
         "type": "http",
         "scheme": "bearer",
         "description": "The value of `WEBHOOK_PASSWORD`."
+      },
+      "password": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The value of `LABELBURG_PASSWORD`, where it is set."
+      },
+      "passwordBasic": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "The value of `LABELBURG_PASSWORD` as the password, with any user name."
+      }
+    },
+    "responses": {
+      "PasswordRequired": {
+        "description": "With `LABELBURG_PASSWORD` set: the password is missing or wrong.",
+        "headers": {
+          "WWW-Authenticate": {
+            "description": "Always `Bearer`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Result"
+            }
+          }
+        }
+      },
+      "TooManyTries": {
+        "description": "With `LABELBURG_PASSWORD` set: five wrong passwords came from this address within a minute, it is refused for a minute after the last, also with the right one.",
+        "headers": {
+          "Retry-After": {
+            "description": "The seconds to wait, `60`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Result"
+            }
+          }
+        }
       }
     },
     "schemas": {

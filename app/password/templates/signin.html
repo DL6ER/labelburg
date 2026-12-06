@@ -1,0 +1,25 @@
+{% extends 'base.html' %}
+{% block title %}Sign in{% endblock %}
+{% block main %}
+    <main class="signin-page">
+        <section class="signin-card">
+            <h1>Sign in</h1>
+            <form class="signin" id="signin" method="post" action="{{ url_for('password.signin') }}">
+                <input type="hidden" name="next" id="next" value="{{ target }}">
+                <label for="password">Password</label>
+                <input class="in" type="password" id="password" name="password" autocomplete="current-password" required autofocus>
+                {% if told %}<p class="bad" role="alert">{{ told }}</p>{% endif %}
+                <small class="muted">Ask whoever set up Labelburg.</small>
+                <button class="btn primary" type="submit">Sign in</button>
+            </form>
+        </section>
+    </main>
+    <script>
+        // The part of the label designer it was at, e.g. #settings, which the
+        // server never sees: sent with the password, kept after a wrong one
+        (function () {
+            const next = document.getElementById('next');
+            if (location.hash && next.value && !next.value.includes('#')) next.value += location.hash;
+        })();
+    </script>
+{% endblock %}

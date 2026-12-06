@@ -1,6 +1,7 @@
 """The examples of docs/home-assistant.md: each request they send prints on
 the demo printer, as Home Assistant fills in their templates."""
 
+import base64
 import json
 import os
 import re
@@ -19,9 +20,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SPEC = os.path.join(ROOT, 'app', 'labeldesigner', 'openapi.json')
 SAMPLE = 'Tomato soup'
 
+# As in secrets.yaml of Home Assistant
+SECRETS = {'labelburg_password': 'kept in secrets'}
+
+
+class _Loader(yaml.SafeLoader):
+    """YAML as Home Assistant reads it, !secret from SECRETS."""
+
+
+_Loader.add_constructor('!secret', lambda loader, node: SECRETS[loader.construct_scalar(node)])
+
 with open(os.path.join(ROOT, 'docs', 'home-assistant.md'), encoding='utf-8') as _page:
     PAGE = _page.read()
-BLOCKS = [yaml.safe_load(block) for block in re.findall(r'```yaml\n(.*?)```', PAGE, re.S)]
+BLOCKS = [yaml.load(block, Loader=_Loader) for block in re.findall(r'```yaml\n(.*?)```', PAGE, re.S)]
 COMMANDS = next(block['rest_command'] for block in BLOCKS if 'rest_command' in block)
 
 # Templates as Home Assistant renders them, with its own to_json and urlencode
@@ -66,12 +77,19 @@ def saved(client):
         assert client.post(SAVE_URL, json=label).status_code == 200
 
 
+def _auth(config: dict) -> dict:
+    """The header Home Assistant sends for username and password, HTTP Basic."""
+    if not (config.get('username') and config.get('password')):
+        return {}
+    return {'Authorization': 'Basic ' + base64.b64encode(f"{config['username']}:{config['password']}".encode()).decode()}
+
+
 def send(client, command: dict, data: dict) -> dict:
     """What rest_command sends for the action data, and its answer as
     response_variable holds it."""
     url = urlsplit(render(command['url'], data))
     response = client.open(url.path, base_url=f'{url.scheme}://{url.netloc}', method=command['method'].upper(),
-                           data=render(command['payload'], data).encode(), content_type=command['content_type'])
+                           data=render(command['payload'], data).encode(), content_type=command['content_type'], headers=_auth(command))
     content = response.get_json() if response.is_json else response.get_data(as_text=True)
     return {'status': response.status_code, 'content': content, 'headers': dict(response.headers)}
 
@@ -154,7 +172,7 @@ def test_the_printer_sensors_read_the_status(client):
     rest = next(block['rest'] for block in BLOCKS if 'rest' in block)
     for source in rest:
         url = urlsplit(source['resource'])
-        answer = client.get(url.path, base_url=f'{url.scheme}://{url.netloc}')
+        answer = client.get(url.path, base_url=f'{url.scheme}://{url.netloc}', headers=_auth(source))
         assert answer.status_code == 200
         for sensor in source['sensor']:
             assert render(sensor['value_template'], {'value_json': answer.get_json()}) != ''
@@ -187,3 +205,20 @@ def test_the_page_names_only_routes_and_fields_of_the_api():
             assert set(fields) <= set(_properties(operation['requestBody']['content'][command['content_type']]['schema'], spec))
             for line in json.loads(fields.get('text', '[]')):
                 assert set(line) <= set(_properties(spec['components']['schemas']['TextLine'], spec))
+
+
+def test_with_a_password_the_commands_and_sensors_send_it(client, saved, monkeypatch):
+    # The lines the page tells to add to each command and sensor
+    lines = next(block for block in BLOCKS if set(block) == {'username', 'password'})
+    client.application.config['LABELBURG_PASSWORD'] = SECRETS['labelburg_password']
+    for name, command in COMMANDS.items():
+        monkeypatch.setitem(COMMANDS, name, {**command, **lines})
+    for steps, variables in (example.values for example in examples()):
+        sent, said = [], []
+        run(client, steps, dict(variables), sent, said)
+        assert sent and all(answer['status'] == 200 for _, answer in sent), sent
+    resource = urlsplit(next(block['rest'] for block in BLOCKS if 'rest' in block)[0]['resource'])
+    assert client.get(resource.path, headers=_auth(lines)).status_code == 200
+    # Without them, refused
+    assert client.get(resource.path).status_code == 401
+

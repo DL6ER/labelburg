@@ -120,9 +120,11 @@ venv.bak/
 # Simulated label output
 simulated_labels/
 
-# The print queue and the printed labels of a server run from here
+# The print queue, the printed labels and the key of the sign-ins of a server run from here
 labels/.print-queue/
 labels/.print-history/
+labels/.secret_key
+labels/.secret_key.lock
 
 # The project website, built by website/build.py
 _site/
