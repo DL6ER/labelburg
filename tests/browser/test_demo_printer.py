@@ -62,7 +62,7 @@ def test_the_demo_printer_offers_every_model(designer):
     open_settings(designer)
     assert designer.input_value(MODEL) == 'QL-800'
     assert designer.eval_on_selector_all(f'{MODEL} optgroup', 'gs => gs.map(g => g.label)') == [
-        'Brother', 'DYMO', 'Epson', 'Nelko', 'Niimbot', 'Other', 'PUQU', 'TSC', 'Zebra']
+        'Brother', 'Cat printer', 'DYMO', 'Epson', 'Nelko', 'Niimbot', 'Other', 'PUQU', 'TSC', 'Zebra']
     # Once each name: not the models shown as another one, nor "Other printer"
     shown_as = {model for driver in drivers.DRIVERS for model in driver.shown_as}
     assert shown_as == {'Epson/ESC-POS-180', 'TSC/TSPL-300', 'Zebra/ZPL-300', 'DYMO/LabelWriter-SE450',
@@ -81,6 +81,29 @@ def test_the_demo_printer_offers_every_model(designer):
         'D101', 'D110', 'D110_M', 'H1S', 'M2-H', 'N1']
     # An office printer, to try sheets of labels
     assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Other"] option', 'os => os.map(o => o.textContent)') == ['Office printer']
+    assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Cat printer"] option', 'os => os.map(o => o.textContent)') == [
+        'GB01', 'GB02', 'GB03', 'GT01', 'MX05', 'MX06', 'MX08', 'MX09', 'MX10', 'MX11', 'PD01', 'YT01']
+
+
+def test_a_cat_printer_brings_its_paper_and_prints_as_it(designer):
+    open_settings(designer)
+    with designer.expect_response('**/api/settings') as answer:
+        designer.select_option(MODEL, 'Cat/GB01')
+    assert answer.value.ok
+    designer.wait_for_function("() => labelEditor.S.printers[0].model === 'Cat/GB01' && labelEditor.S.tape === 'cat48'")
+    assert 'Cat printer GB01' in designer.inner_text('[data-card="0"]')
+    offered = designer.eval_on_selector_all('[data-card="0"] select[data-k="label_size"] option', 'os => os.map(o => [o.value, o.textContent])')
+    assert offered[1:] == [['cat48', '48 mm endless']] and [value for value, _ in offered] == [''] + tape.takes('Cat/GB01')
+    # Torn off, there is no cutter to set
+    assert 'Torn off' in designer.inner_text('[data-card="0"]')
+    back_to_the_editor(designer)
+    assert designer.text_content('#slot .model') == 'Demo Cat printer GB01'
+    type_label(designer, 'Shelf 3')
+    with designer.expect_request('**/api/print') as request:
+        designer.click('#print')
+    fields = sent(request.value)
+    assert (fields['printer'], fields['model'], fields['label_size']) == ('simulation', 'Cat/GB01', 'cat48')
+    designer.wait_for_selector('#toast:has-text("Printed 1 label")')
 
 
 def test_another_model_comes_with_its_calibration_at_once(designer):

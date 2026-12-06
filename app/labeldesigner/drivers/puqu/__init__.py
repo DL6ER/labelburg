@@ -9,7 +9,7 @@ import re
 
 from PIL import Image
 
-from .. import bitmap, devices, progress
+from .. import bitmap, devices, diecut, progress
 from ..base import Driver, network_status, shown
 from ..labels import FormFactor, Label
 from . import protocol
@@ -45,14 +45,11 @@ NAMES = {label.identifier: f'{label.tape_size[0]} x {label.tape_size[1]} mm die-
 def label_rows(label, label_size: str) -> tuple[Image.Image, list[bytes]]:
     """A label as the printer prints it: rows across the printhead, the
     first one comes out first, black is printed."""
-    img = label.generate()
     # Turned across the printhead: rotated labels, and labels longer than
     # wide, which the label designer draws lying, e.g. 50 x 80 mm as 640 x
     # 384 dots
     across = next(size.dots_printable[0] for size in LABELS if size.identifier == label_size)
-    if img.width != across:
-        img = img.rotate(90, expand=True)
-    img = bitmap.black_and_white(img, label)
+    img = bitmap.black_and_white(diecut.oriented(label.generate(), across, top_first=True), label)
     offset = OFFSETS[label_size] * DOTS_PER_MM
     return img, [(bytes(offset) + row + bytes(protocol.HEAD))[:protocol.HEAD] for row in bitmap.dot_rows(img)]
 
