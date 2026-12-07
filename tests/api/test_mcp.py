@@ -314,6 +314,16 @@ def test_images_are_shown_as_printed(tmp_path, colors):
     assert max(abs(a - b) for a, b in zip(middle(base64.b64decode(printed_['content'][1]['data'])), expected)) <= 3
 
 
+def test_a_gray_preview_is_shown_as_it_is():
+    # Of a label in black alone, its colors print as they are
+    gray, color = io.BytesIO(), io.BytesIO()
+    Image.linear_gradient('L').save(gray, 'PNG')
+    Image.new('RGB', (40, 20), (224, 172, 140)).save(color, 'PNG')
+    assert mcp_tools.as_printed(gray.getvalue(), 'vc25') == gray.getvalue()
+    assert mcp_tools.as_printed(color.getvalue(), '62') == color.getvalue()
+    assert Image.open(io.BytesIO(mcp_tools.as_printed(color.getvalue(), 'vc25'))).getpixel((0, 0)) == _on_paper((224, 172, 140))
+
+
 def test_only_previews_by_address(client):
     import json
     spec = base64.urlsafe_b64encode(json.dumps({'path': '/print', 'data': {}}).encode()).decode()

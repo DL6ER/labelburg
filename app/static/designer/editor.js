@@ -652,13 +652,17 @@ const nextPreview = latest(async () => {
     if (me < shownSeq) return;
     shownSeq = me;
     ui.failed = false;
-    ui.last = Object.assign({}, p, { w: img.naturalWidth, h: img.naturalHeight, empty });
+    const before = ui.last;
+    ui.last = Object.assign({}, p, { w: img.naturalWidth, h: img.naturalHeight, empty, image: shown.image ? imageKey(shown.image) : '' });
     ui.listFilled = p.listFilled;
     if (listOf(E)) drawFill();
     // A color the tape prints otherwise is said next to it
     const colorsTold = JSON.stringify(S.printedAs) !== JSON.stringify(p.printedAs);
     S.printedAs = p.printedAs;
     if (colorsTold) { renderToolbar(); if (ui.adv) renderAdvanced(); }
+    // The colors the server told anew of the image shown, on a tape that
+    // saturates them
+    else if (ui.last.imageColors && ui.last.imageColors !== (before && before.image === ui.last.image ? before.imageColors : '')) renderToolbar();
     const el = $('#labelImg');
     showPreview(el, p.url, p.labelSize);
     paintTape(p.tapeColors);

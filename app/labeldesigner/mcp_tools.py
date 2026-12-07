@@ -21,7 +21,7 @@ from . import sheets, tape
 from .drivers.backends import _same_serial
 from .drivers.ipp import catalog
 from .label import DATE_OFFSET, SMALL_BARCODE_NEXT_TO_IMAGE, SMALL_CODE, SMALL_SIZED_CODE, _iso_date, saturate
-from .label_names import LABELS, label_of, label_saturation
+from .label_names import LABELS, label_of, label_saturation, saturates
 from .refusals import BARCODE_TYPES
 
 logger = logging.getLogger(__name__)
@@ -162,14 +162,14 @@ def label_size_for(model: str | None, label_size: str) -> str:
 def as_printed(png: bytes, label_size: str | None) -> bytes:
     """The image png of a label of label_size as the API makes it, with the
     colors it prints in, e.g., saturated on the tapes of the VC-500W: it is
-    only looked at, never printed."""
-    label = label_of(label_size)
-    factor = label_saturation(label) if label is not None else 1.0
-    if factor == 1:
+    only looked at, never printed. A gray one stays as it is."""
+    if not saturates(label_size):
         return png
     out = BytesIO()
     with Image.open(BytesIO(png)) as image:
-        saturate(image.convert('RGB'), factor).save(out, 'PNG')
+        if image.mode in ('1', 'L', 'LA'):
+            return png
+        saturate(image.convert('RGB'), label_saturation(label_of(label_size))).save(out, 'PNG')
     return out.getvalue()
 
 

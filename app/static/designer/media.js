@@ -162,6 +162,8 @@ async function readImages(list) {
     ed.apply(x => {
         x.image = first;
         if (more.length) x.more_images = more; else delete x.more_images;
+        // Its colors left to the server again
+        setImageColors(x, '');
         if (!withImage(x)) setType(x, withCode(x) ? 'image_qrcode_text' : 'image');
     });
     ed.pick({ part: 'image' });
@@ -602,12 +604,15 @@ function imageBar(bar) {
         return;
     }
     const red = redTape(d), color = isColorTape(d.label_size), fit = fitted(d), rot = +d.image_rotation || 0;
+    // As the server told them of the image shown, none until it answers
+    const looked = shown(d).image, last = ed.ui.last;
+    const shownColors = imageColors(d, last && looked && last.image === imageKey(looked) ? last.imageColors : '');
     const needsRed = v => (v === 'red_and_black' || v === 'colored') && !red && d.image_mode !== v;
     const bw = d.image_mode === 'black_and_white';
     const more = d.image_crop === '1' || rot % 90 !== 0 || d.image_text_gap !== '' || (d.pdf_pages || '') !== ''
         || (bw && !color && +d.image_bw_threshold !== +C.defaults.image_bw_threshold);
     const colors = color
-        ? `<span class="seg" title="Colors">${COLORS.map(([v, n, title]) => `<button type="button" data-icolors="${esc(v)}" class="${imageColors(d) === v ? 'on' : ''}" aria-pressed="${imageColors(d) === v}" title="${esc(title)}">${esc(n)}</button>`).join('')}</span>`
+        ? `<span class="seg" title="Colors">${COLORS.map(([v, n, title]) => `<button type="button" data-icolors="${esc(v)}" class="${shownColors === v ? 'on' : ''}" aria-pressed="${shownColors === v}" title="${esc(title)}">${esc(n)}</button>`).join('')}</span>`
         : `<span class="seg" title="Colors">${MODES.map(([v, n, title]) => `<button type="button" data-imode="${esc(v)}" class="${d.image_mode === v ? 'on' : ''}" aria-pressed="${d.image_mode === v}" title="${esc(needsRed(v) ? 'Needs black and red tape' : title)}"${needsRed(v) ? ' disabled' : ''}>${esc(n)}</button>`).join('')}</span>`;
     bar.innerHTML = `${colors}
         <span class="sep"></span>
@@ -620,7 +625,12 @@ function imageBar(bar) {
         <button type="button" class="tb${more ? ' dot' : ''}" data-more aria-expanded="${!!menu}" title="More for the image" aria-label="More for the image">${icon('more')}</button>
         ${stepperHTML()}`;
     $$('[data-imode]', bar).forEach(b => b.onclick = () => ed.apply(x => { x.image_mode = b.dataset.imode; }));
-    $$('[data-icolors]', bar).forEach(b => b.onclick = () => ed.apply(x => setImageColors(x, b.dataset.icolors)));
+    $$('[data-icolors]', bar).forEach(b => b.onclick = () => {
+        // The one the server chose for the only image changes nothing, of several it sets them all
+        const single = labelFiles(d).length < 2 && M.units.length < 2;
+        if (single && !d.image_colors && d.image_contrast !== '1' && b.dataset.icolors === shownColors) return;
+        ed.apply(x => setImageColors(x, b.dataset.icolors));
+    });
     $$('[data-fit]', bar).forEach(b => b.onclick = async () => {
         const x = S.edit.design;
         if (b.dataset.fit === x.image_fit) return;

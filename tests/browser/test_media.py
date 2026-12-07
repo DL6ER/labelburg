@@ -15,7 +15,7 @@ from tests.browser.test_editor import editor, type_label, wait_for_preview  # no
 from tests.browser.test_gallery import search_and_open
 from tests.browser.test_settings import open_settings
 from tests.browser.test_styles import printer_is
-from tests.helpers import _on_paper
+from tests.helpers import _on_paper, photo_like
 
 PREVIEW = '**/api/preview'
 
@@ -377,12 +377,120 @@ def labeled(page) -> list:
     }""")
 
 
+REBUILT = """() => {
+    window.rebuilt = 0;
+    new MutationObserver(() => window.rebuilt++).observe(document.querySelector('#ltb'), { childList: true });
+}"""
+
+
+def holding(page, action):
+    """The previews an action asks for held back, a function to let them
+    through."""
+    held, holds = [], [True]
+
+    def hold(route):
+        if holds[0]:
+            held.append(route)
+        else:
+            route.continue_()
+    page.route(PREVIEW, hold)
+    action()
+    while not held:
+        page.wait_for_timeout(50)
+
+    def release():
+        holds[0] = False
+        for route in held:
+            route.continue_()
+        page.unroute(PREVIEW, hold)
+    return release
+
+
+def answered(page, action):
+    """How often the answer to the preview an action asks for rebuilds the
+    toolbar."""
+    release = holding(page, action)
+    page.evaluate('() => { window.rebuilt = 0; }')
+    release()
+    wait_for_preview(page)
+    page.wait_for_timeout(200)
+    return page.evaluate('() => window.rebuilt')
+
+
+def test_a_preview_answer_rebuilds_the_toolbar_only_for_colors_told_anew(media):
+    # On a tape that saturates nothing: a new image, a failed preview and the
+    # good one after it leave the toolbar as it is
+    changed(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'one.png', 'mimeType': 'image/png', 'buffer': png()}]))
+    media.wait_for_selector('#ltb [data-imode]')
+    media.evaluate(REBUILT)
+    assert answered(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'two.png', 'mimeType': 'image/png', 'buffer': png(300, 100)}])) == 0
+    media.route(PREVIEW, lambda route: route.fulfill(status=400, json={'success': False, 'message': 'The preview could not be made'}))
+    media.click('#ltb [data-turn]')
+    media.wait_for_selector('#labelbox.failed')
+    media.unroute(PREVIEW)
+    assert answered(media, lambda: media.click('#ltb [data-turn]')) == 0
+
+
 def test_hand_written_image_colors_are_vivid(media):
-    # As the toolbar shows them, the label previews and prints
+    # As the toolbar shows them, the label previews and prints; left out or
+    # auto, the server chooses
     assert media.evaluate("""async () => {
         const core = await import('/static/designer/core.js');
-        return [undefined, null, '', 'bright', 'vivid', 'Natural', ' natural ', 'natural'].map(v => core.normalize({ label_size: 'vc25', image_colors: v }).image_colors);
-    }""") == ['vivid'] * 5 + ['natural'] * 3
+        return [undefined, null, '', 'auto', 'bright', 'Natural', 'vivid', 'natural'].map(v => core.normalize({ label_size: 'vc25', image_colors: v }).image_colors);
+    }""") == [''] * 6 + ['vivid', 'natural']
+    assert media.evaluate("async () => (await import('/static/designer/core.js')).baseDesign('vc25').image_colors") == ''
+
+
+def test_an_image_left_to_the_server_shows_its_choice(media):
+    # A photo natural, until another button is chosen
+    printer_is(media, 'VC-500W', 'vc25')
+    media.evaluate(RECORD)
+    photo = io.BytesIO()
+    photo_like().save(photo, 'PNG')
+    request, _ = changed(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'photo.png', 'mimeType': 'image/png', 'buffer': photo.getvalue()}]))
+    assert request['image_colors'] == ''
+    media.wait_for_selector('#ltb [data-icolors="natural"].on')
+    assert colors_on(media) == ['natural'] and pressed(media, '[data-icolors]') == ['true', 'false', 'false']
+    # The one in effect changes nothing, it stays left to the server
+    sent = media.evaluate('() => sentForms.length')
+    media.click('#ltb [data-icolors="natural"]')
+    media.wait_for_timeout(300)
+    assert media.evaluate('() => [labelEditor.S.edit.design.image_colors, sentForms.length]') == ['', sent]
+    request, _ = changed(media, lambda: media.click('#ltb [data-icolors="vivid"]'))
+    assert request['image_colors'] == 'vivid'
+    assert colors_on(media) == ['vivid']
+    # Another picture is left to the server again
+    other = io.BytesIO()
+    photo_like((320, 240)).save(other, 'PNG')
+    request, _ = changed(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'other.png', 'mimeType': 'image/png', 'buffer': other.getvalue()}]))
+    assert (request['image_colors'], request['image_contrast']) == ('', '0')
+    media.wait_for_selector('#ltb [data-icolors="natural"].on')
+    # A drawing in its place: no button until the server tells, then vivid
+    release = holding(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'drawing.png', 'mimeType': 'image/png', 'buffer': png()}]))
+    media.wait_for_function("() => labelEditor.S.edit.design.image.name === 'drawing.png'")
+    media.wait_for_selector('#ltb [data-icolors]')
+    assert colors_on(media) == [] and pressed(media, '[data-icolors]') == ['false'] * 3
+    release()
+    media.wait_for_selector('#ltb [data-icolors="vivid"].on')
+
+
+def test_the_colors_in_effect_set_several_images_alike(media):
+    # A photo and a drawing left to the server: choosing the natural of the photo sets both
+    printer_is(media, 'VC-500W', 'vc25')
+    media.evaluate(RECORD)
+    photo = io.BytesIO()
+    photo_like().save(photo, 'PNG')
+    request, _ = changed(media, lambda: media.set_input_files('#imageFile', files=[
+        {'name': 'photo.png', 'mimeType': 'image/png', 'buffer': photo.getvalue()},
+        {'name': 'drawing.png', 'mimeType': 'image/png', 'buffer': png()}]))
+    assert request['image_colors'] == ''
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 2")')
+    media.wait_for_selector('#ltb [data-icolors="natural"].on')
+    request, _ = changed(media, lambda: media.click('#ltb [data-icolors="natural"]'))
+    assert request['image_colors'] == 'natural'
+    request, _ = changed(media, lambda: media.click('#ltb [data-unit="1"]'))
+    assert request['image_colors'] == 'natural'
+    media.wait_for_selector('#ltb [data-icolors="natural"].on')
 
 
 @pytest.mark.parametrize('saved, shown', [({}, 'vivid'), ({'image_colors': 'natural'}, 'natural'), ({'image_contrast': True}, 'strong')])

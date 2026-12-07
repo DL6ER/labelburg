@@ -432,7 +432,7 @@ def test_label_with_invalid_blanks_or_their_settings_is_not_saved(tmp_path, valu
     ({'text_wrap': 'yes'}, 'text_wrap must be 0 or 1'),
     ({'mirror': 'yes'}, 'mirror must be 0 or 1'),
     ({'image_mode': 'sepia'}, 'image_mode must be grayscale, black_and_white, red_and_black or colored'),
-    ({'image_colors': 'bright'}, 'image_colors must be natural or vivid'),
+    ({'image_colors': 'bright'}, 'image_colors must be natural, vivid or auto'),
     ({'image_colors': ''}, None),
     ({'label_size': '63'}, 'Unknown label_size'),
     ({'label_size': None}, 'Unknown label_size'),

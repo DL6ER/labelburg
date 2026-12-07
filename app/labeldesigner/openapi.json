@@ -199,6 +199,13 @@
           "200": {
             "description": "The label as it is printed.",
             "headers": {
+              "X-Image-Colors": {
+                "description": "On the tapes of the VC-500W, of a label with an image: the colors it prints in, `natural` or `vivid`, also as chosen for one left to the server.",
+                "schema": {
+                  "type": "string",
+                  "enum": ["natural", "vivid"]
+                }
+              },
               "X-Label-Size": {
                 "description": "The label size the label is made for. The printer may change its colors, as `printed_colors` of its tape in `/labeldesigner/api/printer_status` tells, e.g., the VC-500W saturates them.",
                 "schema": {
@@ -2855,6 +2862,13 @@
           "200": {
             "description": "The label as it is printed.",
             "headers": {
+              "X-Image-Colors": {
+                "description": "On the tapes of the VC-500W, of a label with an image: the colors it prints in, `natural` or `vivid`, also as chosen for one left to the server.",
+                "schema": {
+                  "type": "string",
+                  "enum": ["natural", "vivid"]
+                }
+              },
               "X-Label-Size": {
                 "description": "The label size the label is made for. The printer may change its colors, as `printed_colors` of its tape in `/labeldesigner/api/printer_status` tells, e.g., the VC-500W saturates them.",
                 "schema": {
@@ -3017,6 +3031,13 @@
           "200": {
             "description": "The label as it is printed.",
             "headers": {
+              "X-Image-Colors": {
+                "description": "On the tapes of the VC-500W, of a label with an image: the colors it prints in, `natural` or `vivid`, also as chosen for one left to the server.",
+                "schema": {
+                  "type": "string",
+                  "enum": ["natural", "vivid"]
+                }
+              },
               "X-Label-Size": {
                 "description": "The label size the label is made for. The printer may change its colors, as `printed_colors` of its tape in `/labeldesigner/api/printer_status` tells, e.g., the VC-500W saturates them.",
                 "schema": {
@@ -3673,6 +3694,13 @@
           "200": {
             "description": "The label as it is saved.",
             "headers": {
+              "X-Image-Colors": {
+                "description": "On the tapes of the VC-500W, of a label with an image: the colors it prints in, `natural` or `vivid`, also as chosen for one left to the server.",
+                "schema": {
+                  "type": "string",
+                  "enum": ["natural", "vivid"]
+                }
+              },
               "X-Label-Size": {
                 "description": "The label size the label is made for. The printer may change its colors, as `printed_colors` of its tape in `/labeldesigner/api/printer_status` tells, e.g., the VC-500W saturates them.",
                 "schema": {
@@ -5270,10 +5298,11 @@
             "type": "string",
             "enum": [
               "natural",
-              "vivid"
+              "vivid",
+              "auto"
             ],
-            "default": "vivid",
-            "description": "Checked on every tape, in any case and with spaces around, used on the tapes of the VC-500W, which prints the whole label twice as saturated for its paper: `vivid` leaves the image so, `natural` makes it half as saturated, so it prints in its own colors, e.g., for faces in photos. With `image_contrast` 1 the image is vivid. Text, codes and frames are saturated either way. The preview shows the image as made."
+            "default": "auto",
+            "description": "Left out, empty or `auto`, photos print natural and drawings vivid. Checked on every tape, in any case and with spaces around, used on the tapes of the VC-500W, which prints the whole label twice as saturated for its paper: `vivid` leaves the image so, `natural` makes it half as saturated, so it prints in its own colors, e.g., for faces in photos. With `image_contrast` 1 the image is vivid. Text, codes and frames are saturated either way. The preview shows the image as made."
           },
           "image_scaling_factor": {
             "type": "number",
@@ -5985,9 +6014,11 @@
             "type": "string",
             "enum": [
               "natural",
-              "vivid"
+              "vivid",
+              "auto"
             ],
-            "description": "Checked on every tape, used on the tapes of the VC-500W, vivid with `image_contrast` 1, see the label field of the same name."
+            "default": "vivid",
+            "description": "Left out vivid, as an image sent may be a preview made in its colors already. `auto` prints each photo natural and each drawing vivid. Checked on every tape, used on the tapes of the VC-500W, vivid with `image_contrast` 1, see the label field of the same name."
           },
           "printer": {
             "type": "string",

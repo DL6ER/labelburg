@@ -20,14 +20,14 @@ from app.labeldesigner.label_names import LABELS, PRINTED_COLORS, label_saturati
 from app.labeldesigner.routes import create_label_from_request
 from app.utils import looks_faint
 
-from tests.helpers import _on_paper, _upload, make_client, outcome
+from tests.helpers import _on_paper, _upload, make_client, outcome, photo_like
 from tests.repository.helpers import SAVE_URL
 
 PREVIEW = '/labeldesigner/api/preview'
 WEBHOOK = '/labeldesigner/api/webhook/print'
 # Skin tones, light to dark
 SKIN = [(224, 172, 140), (198, 134, 100), (141, 85, 36), (255, 219, 172), (232, 190, 172)]
-REFUSED = 'image_colors must be natural or vivid'
+REFUSED = 'image_colors must be natural, vivid or auto'
 
 
 def _photo() -> Image.Image:
@@ -153,6 +153,12 @@ def test_the_driver_prints_with_its_own_saturation(tmp_path):
     assert printed.getpixel((printed.width // 2, printed.height // 2)) == _saturated(flat, 1.5).getpixel((0, 0))
 
 
+@pytest.mark.parametrize('label_size', ['vc99', '62', None])
+def test_the_driver_takes_its_saturation_for_any_label_size(label_size):
+    assert VC500W().saturation(None) == vc_image.SATURATION
+    assert VC500W().render(types.SimpleNamespace(label_size=label_size), []) == []
+
+
 @pytest.mark.parametrize('mode', ['RGBA', 'P', 'L', 'CMYK'])
 def test_any_image_takes_natural_colors(tmp_path, mode):
     image = Image.new('RGBA', (60, 40), (0, 0, 0, 0))
@@ -253,7 +259,7 @@ def test_other_image_colors_are_refused_on_every_tape(tmp_path, monkeypatch, lab
         assert (response.status_code, response.get_json()) == (400, refused)
         response = client.post(WEBHOOK, json=dict(payload, image_colors=colors))
         assert (response.status_code, response.get_json()) == (400, refused)
-    for colors in ('natural', 'vivid', '', ' ', 'Natural '):
+    for colors in ('natural', 'vivid', '', ' ', 'Natural ', 'auto'):
         response = client.post(WEBHOOK, json=dict(payload, image_colors=colors))
         assert outcome(client, response) == ('printed', '')
 
@@ -295,7 +301,7 @@ def test_stronger_contrast_is_vivid(tmp_path, monkeypatch, route):
 
 
 @pytest.mark.parametrize('stored, loaded', [('Natural', 'natural'), ('natural ', 'natural'), (' NATURAL', 'natural'), ('natural', 'natural'),
-                                            ('bright', 'vivid'), ('vivid', 'vivid'), (7, 'vivid'), (None, 'vivid')])
+                                            ('vivid', 'vivid'), ('bright', ''), (7, ''), (None, ''), ('', ''), (' Auto', '')])
 def test_saved_labels_have_image_colors_as_the_label_designer_shows_them(tmp_path, monkeypatch, stored, loaded):
     # Written by hand: opened and printed by name alike, not refused
     monkeypatch.setattr(routes.PrinterQueue, 'process_queue', lambda self: '')

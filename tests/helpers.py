@@ -91,6 +91,12 @@ def make_client(tmp_path, empty_repo: bool = False, model: Union[str, None] = No
 TEXT = json.dumps([{'font': 'DejaVu Sans,Book', 'text': 'Test', 'size': '40', 'align': 'center'}])
 
 
+def photo_like(size=(300, 200)) -> Image.Image:
+    """Like a photo: many shades of colors up to its edges."""
+    return Image.merge('RGB', (Image.linear_gradient('L').resize(size), Image.radial_gradient('L').resize(size),
+                               Image.effect_noise(size, 64)))
+
+
 def _on_paper(color: tuple) -> tuple:
     """A color as the VC-500W prints it, saturated for its paper."""
     return saturate(Image.new('RGB', (1, 1), color), vc_image.SATURATION).getpixel((0, 0))

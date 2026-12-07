@@ -75,9 +75,10 @@ class VC500W(Driver):
         return [label.height / protocol.DPI * 25.4 for _, _, label in job]
 
     def render(self, queue, entries, keep=None):
+        from ...label_names import label_of
         job = []
         # The factor natural colors and the label designer take as well
-        saturation = self.saturation(next(label for label in tapes.LABELS if label.identifier == queue.label_size))
+        saturation = self.saturation(label_of(queue.label_size))
         for i, entry in enumerate(entries):
             mode = 'fast' if entry['fast'] else 'quality'
             job.append((entry['cut'], mode, image.label_image(entry['label'], queue.label_size, mode, saturation)))

@@ -49,6 +49,13 @@ def label_saturation(label: Label) -> float:
     return drivers.for_label(label.identifier).saturation(label)
 
 
+def saturates(label_size) -> bool:
+    """Whether printing saturates labels of label_size, e.g., on the tapes of
+    the VC-500W."""
+    label = label_of(label_size)
+    return label is not None and label_saturation(label) != 1
+
+
 # How the colors of the label sizes print where printing changes them, as
 # the values of an SVG feColorMatrix, for the status and the label designer
 PRINTED_COLORS = {label.identifier: printed_matrix(factor) for label in LABELS if (factor := label_saturation(label)) != 1}

@@ -257,7 +257,7 @@ export function baseDesign(size) {
         code_text: '', barcode_type: 'QR', qrcode_size: String(def.qrcode_size), qrcode_correction: 'M',
         margin_top: String(top), margin_bottom: String(bottom), margin_left: String(left), margin_right: String(right),
         border_thickness: '0', border_roundness: '0', border_distance_x: '0', border_distance_y: '0', border_color: 'black',
-        image_mode: def.image_mode, image_bw_threshold: String(def.image_bw_threshold), image_fit: '1', image_crop: '0', image_contrast: '0', image_colors: 'vivid',
+        image_mode: def.image_mode, image_bw_threshold: String(def.image_bw_threshold), image_fit: '1', image_crop: '0', image_contrast: '0', image_colors: '',
         image_scaling_factor: '100', image_rotation: '0', text_fit: 'shrink', text_wrap: '0', print_color: 'black', high_res: '0', pdf_pages: '',
         image_text_gap: '', image_position: '', parts_order: '', parts_direction: '',
         cut: '', half_cut: '', chain: '',
@@ -279,10 +279,10 @@ export function setTextFit(d, fit) {
     delete d.shrink_text;
 }
 // The colors of an image on color tape: natural, vivid, or strong, vivid with
-// stronger contrast
-export const imageColors = d => d.image_contrast === '1' ? 'strong' : d.image_colors === 'natural' ? 'natural' : 'vivid';
+// stronger contrast; left to the server, as it told them of this image, else none
+export const imageColors = (d, told = '') => d.image_contrast === '1' ? 'strong' : d.image_colors || told;
 export function setImageColors(d, colors) {
-    d.image_colors = colors === 'natural' ? 'natural' : 'vivid';
+    d.image_colors = ['natural', ''].includes(colors) ? colors : 'vivid';
     d.image_contrast = colors === 'strong' ? '1' : '0';
 }
 // Why lines cannot wrap where the label does not limit their length
@@ -308,8 +308,8 @@ export function normalize(raw) {
     for (const k of CUT_KEYS) d[k] = !given(raw[k]) ? '' : raw[k] === true ? '1' : raw[k] === false ? '0' : String(raw[k]);
     d.cable_flag = !given(raw.cable_flag) ? '0' : raw.cable_flag === true ? '1' : raw.cable_flag === false ? '0' : String(raw.cable_flag);
     d.image_contrast = !given(raw.image_contrast) ? '0' : [true, 'true'].includes(raw.image_contrast) ? '1' : [false, 'false'].includes(raw.image_contrast) ? '0' : String(raw.image_contrast);
-    // As the toolbar shows it, also a value written by hand
-    d.image_colors = String(raw.image_colors ?? '').trim().toLowerCase() === 'natural' ? 'natural' : 'vivid';
+    // As the server sends it, else left to the server
+    d.image_colors = ['natural', 'vivid'].includes(raw.image_colors) ? raw.image_colors : '';
     if (!given(raw.text_fit) && given(raw.shrink_text)) d.shrink_text = String(raw.shrink_text);
     if (raw.image_data) d.image = { data: raw.image_data, mime: raw.image_mime || 'image/png', name: raw.image_name || 'image.png' };
     if (raw.fields && typeof raw.fields === 'object') d.fields = raw.fields;
@@ -686,6 +686,7 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
             order: r.headers.get('X-Label-Parts-Order') || '', direction: r.headers.get('X-Label-Parts-Direction') || '', faint: r.headers.get('X-Image-Faint') === '1',
             pages: +(r.headers.get('X-PDF-Selected-Pages') || 1), pageCount: +(r.headers.get('X-PDF-Pages') || 0), parts: partsOf(r.headers.get('X-Label-Parts')),
             printedAs: colorsOf(r.headers.get('X-Label-Colors')), labelSize: r.headers.get('X-Label-Size') || asked.label_size, sheet: sheetOf(r.headers.get('X-Label-Sheet')),
+            imageColors: r.headers.get('X-Image-Colors') || '',
             tapeColors: (r.headers.get('X-Label-Tape-Colors') || '').split(',').filter(Boolean), listFilled: namesOf(r.headers.get('X-List-Filled')),
             along: runsAlong(asked)
         };

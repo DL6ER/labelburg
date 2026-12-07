@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 
+import functools
 import re
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 from io import BytesIO
 from typing import BinaryIO
 from PIL.ImageOps import colorize
@@ -45,6 +46,10 @@ CONTRAST_CHROMA = 1.5
 # least this light and less than this share darker than luma 64
 FAINT_MEDIAN = 200
 FAINT_DARK_SHARE = 0.02
+# A photo has more distinct colors (5 bits each) than this and less than this
+# share of its edges near white
+PHOTO_COLORS = 256
+PHOTO_WHITE_EDGES = 0.5
 
 
 def stronger_contrast(image: Image.Image) -> Image.Image:
@@ -66,11 +71,22 @@ def stronger_contrast(image: Image.Image) -> Image.Image:
     return out
 
 
+def looked_at(image: Image.Image) -> Image.Image:
+    """image as looks_faint() and looks_like_photo() look at it: at most 256
+    pixels across, on white. A picture that small already is taken as it is."""
+    if image.mode == 'RGB' and max(image.size) <= 256 and 'transparency' not in image.info:
+        return image
+    small = image.convert('RGBA') if image.mode in ('1', 'P') else image
+    if (longest := max(small.size)) > 256:
+        size = tuple(max(1, round(side * 256 / longest)) for side in small.size)
+        small = small.resize(size, Image.Resampling.BICUBIC, reducing_gap=2.0)
+    return on_white(small).convert('RGB')
+
+
 def looks_faint(image: Image.Image) -> bool:
     """Whether the image is light all over, like a drawing in light washes,
     and would print better with stronger_contrast(). Photos are not."""
-    small = on_white(image).convert('RGB')
-    small.thumbnail((256, 256))
+    small = looked_at(image)
     y, cb, cr = small.convert('YCbCr').split()
     # The content: what is not white paper, darker or with some color
     tinted = [channel.point(lambda v: 255 if abs(v - 128) > 4 else 0) for channel in (cb, cr)]
@@ -80,6 +96,39 @@ def looks_faint(image: Image.Image) -> bool:
     if pixels < 0.05 * small.width * small.height:
         return False
     return _percentile(histogram, 0.5) >= FAINT_MEDIAN and sum(histogram[:64]) < FAINT_DARK_SHARE * pixels
+
+
+def looks_like_photo(image: Image.Image) -> bool:
+    """Whether the image is a photo, many colors up to its edges, rather than
+    a drawing, icon, logo or text on white or of few colors."""
+    small = looked_at(image)
+    if small.point(lambda v: v >> 3).getcolors(PHOTO_COLORS) is not None:
+        return False
+    # The ring along the edges, all of a picture too thin for one
+    edge = max(2, min(small.size) // 32)
+    edges = Image.new('L', small.size, 255)
+    if small.width > 2 * edge and small.height > 2 * edge:
+        ImageDraw.Draw(edges).rectangle((edge, edge, small.width - 1 - edge, small.height - 1 - edge), fill=0)
+    r, g, b = small.split()
+    light = ImageChops.darker(ImageChops.darker(r, g), b).point(lambda v: 255 if v >= 235 else 0)
+    white = ImageChops.multiply(light, edges).histogram()[255]
+    return white < PHOTO_WHITE_EDGES * edges.histogram()[255]
+
+
+class Look:
+    """An image as looked at for its colors: its small picture, made once,
+    and whether it is a photo and faint, each worked out once."""
+
+    def __init__(self, image: Image.Image):
+        self.small = looked_at(image)
+
+    @functools.cached_property
+    def photo(self) -> bool:
+        return looks_like_photo(self.small)
+
+    @functools.cached_property
+    def faint(self) -> bool:
+        return looks_faint(self.small)
 
 
 def _percentile(histogram: list[int], share: float) -> int:
