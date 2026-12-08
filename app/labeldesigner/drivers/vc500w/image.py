@@ -1,13 +1,14 @@
 """A label as the raw RGB image the VC-500W prints."""
 
-from PIL import Image, ImageEnhance
+from PIL import Image
 
-from ...label import LabelOrientation
+from ...label import LabelOrientation, saturate
 from . import protocol
 from .tapes import LABELS
 
 # ZINK paper prints colors duller than a screen shows them. Of 1, 1.5 and 2
 # times the saturation, 2 printed red best, darker colors gain the most.
+# Natural colors invert it up to rounding, see _saturation_for() in routes.py.
 SATURATION = 2.0
 
 # The printer places an image this many dots off the middle of the tape,
@@ -43,7 +44,7 @@ def _color_rows(img: Image.Image, before: int, after: int) -> Image.Image:
     return out
 
 
-def label_image(label, label_size: str, mode: str) -> Image.Image:
+def label_image(label, label_size: str, mode: str, saturation: float) -> Image.Image:
     """A label as the image the VC-500W prints: each row is a line along the
     tape at the lines per inch of the mode, the first row comes out first,
     so standard labels come out top first, rotated ones with the end of
@@ -51,7 +52,7 @@ def label_image(label, label_size: str, mode: str) -> Image.Image:
     edges are repeated beyond those of the tape, so a color at one reaches
     it. Beyond both ends it goes on in the color most of each end has, a
     background without the letters on it, as a cut may leave some of it on
-    the label. Colors are saturated for the paper."""
+    the label. Colors are saturation times as saturated for the paper."""
     img = label.generate().convert('RGB')
     if label.label_orientation == LabelOrientation.STANDARD:
         img = img.rotate(-90, expand=True)
@@ -65,5 +66,5 @@ def label_image(label, label_size: str, mode: str) -> Image.Image:
     img = _repeat_rows(img, top, extra - top).transpose(Image.Transpose.TRANSPOSE)
     ends = round(CUT_MM / 25.4 * lpi)
     img = _color_rows(img, ends, ends).transpose(Image.Transpose.TRANSPOSE)
-    img = ImageEnhance.Color(img).enhance(SATURATION)
+    img = saturate(img, saturation)
     return img.transpose(Image.Transpose.ROTATE_90)

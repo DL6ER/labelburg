@@ -4,7 +4,7 @@
 
 import {
     $, $$, esc, icon, clone, debounce, latest, toast, hideToast, own, load, storeQuiet, forget, S, C, SIZES, L, familyOf, faceOf, familyNamed, isBold, baseDesign, isEmptyDesign, withImage, withCode, labelFiles, codeWithText, textFit, setTextFit, wrapWhy, verticalAlign,
-    hasRoom, NO_ROOM, sizeName, isColorTape, isEndless, redTape, isDieCut, runsAlong, setRunsAlong, flagOn, hasLength, hasFixedLength,
+    hasRoom, NO_ROOM, sizeName, isColorTape, isEndless, setImageColors, showPreview, redTape, isDieCut, runsAlong, setRunsAlong, flagOn, hasLength, hasFixedLength,
     placeEdit, madeDesign, flagLost, placed, tapeKnown, asksLength, thePrinter, isDemo, onTape, preview, dpiOf, dotsToMm, mmToDots, blanksOf, defaults,
     fieldType, blankChoices, startOf,
     valuesNow, choicesMissing, printJob, entryName, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
@@ -652,15 +652,19 @@ const nextPreview = latest(async () => {
     if (me < shownSeq) return;
     shownSeq = me;
     ui.failed = false;
-    ui.last = Object.assign({}, p, { w: img.naturalWidth, h: img.naturalHeight, empty });
+    const before = ui.last;
+    ui.last = Object.assign({}, p, { w: img.naturalWidth, h: img.naturalHeight, empty, image: shown.image ? imageKey(shown.image) : '' });
     ui.listFilled = p.listFilled;
     if (listOf(E)) drawFill();
     // A color the tape prints otherwise is said next to it
     const colorsTold = JSON.stringify(S.printedAs) !== JSON.stringify(p.printedAs);
     S.printedAs = p.printedAs;
     if (colorsTold) { renderToolbar(); if (ui.adv) renderAdvanced(); }
+    // The colors the server told anew of the image shown, on a tape that
+    // saturates them
+    else if (ui.last.imageColors && ui.last.imageColors !== (before && before.image === ui.last.image ? before.imageColors : '')) renderToolbar();
     const el = $('#labelImg');
-    el.src = p.url;
+    showPreview(el, p.url, p.labelSize);
     paintTape(p.tapeColors);
     $('#labelbox').classList.toggle('empty', empty);
     $('#labelbox').classList.remove('failed');
@@ -946,7 +950,7 @@ function fitsNote(warning, error, ofList = false) {
     const turned = ui.last && ui.last.auto ? ' <span class="muted">Turned to fit the label best.</span>' : '';
     if (faint) {
         el.innerHTML = `${icon('warn')}<span><b>This image looks light and may print faint.</b>${turned}</span><button class="btn soft sm" type="button" data-fix="contrast">Stronger contrast</button>`;
-        $('[data-fix]', el).onclick = () => apply(x => { x.image_contrast = '1'; });
+        $('[data-fix]', el).onclick = () => apply(x => setImageColors(x, 'strong'));
         return;
     }
     if (!warning) { el.innerHTML = `${icon('check')}<span>Everything fits${turned}</span>`; return; }

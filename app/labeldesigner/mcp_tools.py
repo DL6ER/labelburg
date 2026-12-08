@@ -11,15 +11,17 @@ import os
 import re
 import threading
 from importlib.util import find_spec
+from io import BytesIO
 
+from PIL import Image
 from werkzeug.wrappers import Response
 
 from app import password
 from . import sheets, tape
 from .drivers.backends import _same_serial
 from .drivers.ipp import catalog
-from .label import DATE_OFFSET, SMALL_BARCODE_NEXT_TO_IMAGE, SMALL_CODE, SMALL_SIZED_CODE, _iso_date
-from .label_names import LABELS, label_of
+from .label import DATE_OFFSET, SMALL_BARCODE_NEXT_TO_IMAGE, SMALL_CODE, SMALL_SIZED_CODE, _iso_date, saturate
+from .label_names import LABELS, label_of, label_saturation, saturates
 from .refusals import BARCODE_TYPES
 
 logger = logging.getLogger(__name__)
@@ -155,6 +157,20 @@ def label_size_for(model: str | None, label_size: str) -> str:
     if len(found) != 1:
         raise ToolError(f'No label size {label_size} for this printer. Ask the user which of its sizes is loaded: {_named(takes)}')
     return found[0]
+
+
+def as_printed(png: bytes, label_size: str | None) -> bytes:
+    """The image png of a label of label_size as the API makes it, with the
+    colors it prints in, e.g., saturated on the tapes of the VC-500W: it is
+    only looked at, never printed. A gray one stays as it is."""
+    if not saturates(label_size):
+        return png
+    out = BytesIO()
+    with Image.open(BytesIO(png)) as image:
+        if image.mode in ('1', 'L', 'LA'):
+            return png
+        saturate(image.convert('RGB'), label_saturation(label_of(label_size))).save(out, 'PNG')
+    return out.getvalue()
 
 
 def preview_address(base_url: str, spec: dict, key: bytes | None = None) -> str:
@@ -388,6 +404,11 @@ class Tools:
         to the API, its headers put into headers."""
         return self._call('POST', spec['path'], headers=headers, **{k: v for k, v in spec.items() if k in ('json', 'data')})
 
+    def shown(self, spec: dict, headers: dict | None = None) -> bytes:
+        """The image of the preview spec as printed, see as_printed()."""
+        headers = {} if headers is None else headers
+        return as_printed(self.preview(spec, headers), headers.get('X-Label-Size'))
+
     def checked(self, spec: dict, small_code_ok: bool = False) -> dict:
         """The headers of the preview spec, what the API tells about the
         label. Refused where the label designer warns about it, e.g. text
@@ -407,8 +428,9 @@ class Tools:
 
     def _printed(self, path: str, **kwargs) -> bytes:
         """Adds a print job to the queue of its printer, the image of its
-        first label as the printer gets it."""
-        return base64.b64decode(self._call('POST', f'{path}?return_format=png', **kwargs)['image'])
+        first label as printed, see as_printed()."""
+        answer = self._call('POST', f'{path}?return_format=png', **kwargs)
+        return as_printed(base64.b64decode(answer['image']), answer.get('label_size'))
 
     def print_label(self, name: str, printer: str, label_size: str | None, fillings: list[dict],
                     count: int, sheet_start: str | None = None, small_code_ok: bool = False) -> tuple[str, list[dict], list[bytes]]:
@@ -532,7 +554,7 @@ def _server(app):
     def preview(name, blanks, lines, label_size, font_size, code, code_type, printer):
         spec = tools.preview_label(name, blanks, lines, label_size, font_size, code, code_type, printer)
         headers = {}
-        image = tools.preview(spec, headers)
+        image = tools.shown(spec, headers)
         warning = headers.get('X-Label-Warning')
         return (f'Preview. {warning}' if warning else 'Preview'), [spec], [image]
 
@@ -683,7 +705,7 @@ class Endpoint:
             return Response('A valid signature is required', 401, {'WWW-Authenticate': 'Bearer'})(environ, start_response)
         try:
             spec = _decoded(encoded)
-            response = Response(Tools(self.app).preview(spec), mimetype='image/png')
+            response = Response(Tools(self.app).shown(spec), mimetype='image/png')
         except (ValueError, ToolError) as e:
             response = Response(str(e), 400)
         return response(environ, start_response)

@@ -304,6 +304,16 @@ def test_flags_of_a_saved_label_are_loaded_as_they_are_printed(tmp_path):
         assert tuple(loaded.get(key) for key in ('image_fit', 'image_crop', 'text_fit', 'shrink_text', 'text_wrap', 'mirror')) == expected, name
 
 
+@pytest.mark.parametrize('colors', ['natural', 'vivid'])
+def test_image_colors_are_saved_and_loaded(tmp_path, colors):
+    client = make_client(tmp_path, empty_repo=True)
+    resp = client.post(SAVE_URL, json={'name': 'Photo.json', 'label_size': 'vc25', 'print_type': 'image', 'text': [],
+                                       'image_colors': colors, 'image_data': _png_b64('#e0ac8c'), 'image_mime': 'image/png'})
+    assert resp.status_code == 200
+    loaded = client.get('/labeldesigner/api/repository/load', query_string={'name': 'Photo.json'}).get_json()
+    assert loaded['image_colors'] == colors
+
+
 def test_cable_flag_is_saved_and_loaded(tmp_path):
     client = make_client(tmp_path, empty_repo=True)
     resp = client.post(SAVE_URL, json={'name': 'Patch.json', 'label_size': '12', 'text': TEXT, 'cable_flag': True, 'cable_diameter': '8'})
@@ -422,6 +432,8 @@ def test_label_with_invalid_blanks_or_their_settings_is_not_saved(tmp_path, valu
     ({'text_wrap': 'yes'}, 'text_wrap must be 0 or 1'),
     ({'mirror': 'yes'}, 'mirror must be 0 or 1'),
     ({'image_mode': 'sepia'}, 'image_mode must be grayscale, black_and_white, red_and_black or colored'),
+    ({'image_colors': 'bright'}, 'image_colors must be natural, vivid or auto'),
+    ({'image_colors': ''}, None),
     ({'label_size': '63'}, 'Unknown label_size'),
     ({'label_size': None}, 'Unknown label_size'),
     ({'cable_flag': True, 'label_size': '62x29'}, 'Cable flags need continuous tape'),

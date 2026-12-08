@@ -180,13 +180,13 @@ def test_line_tells_the_printing_job_and_the_waiting_ones():
     run, started, release = blocked()
     printing = add(USB, run, title='First')
     assert started.wait(WAIT)
-    waiting = add(USB, recorder([], 2), title='Second', source='homebox', preview=b'png')
+    waiting = add(USB, recorder([], 2), title='Second', source='homebox', preview=b'png', label_size='vc25')
     told = print_queue.line(USB)
     assert told['held'] is None
     assert told['printing'] == {'id': printing.id, 'title': 'First', 'labels': 1, 'from': '', 'from_detail': '',
-                                'state': 'printing', 'message': '', 'preview': False}
+                                'state': 'printing', 'message': '', 'preview': False, 'label_size': ''}
     assert told['waiting'] == [{'id': waiting.id, 'title': 'Second', 'labels': 1, 'from': 'Homebox', 'from_detail': '',
-                                'state': 'waiting', 'message': '', 'preview': True}]
+                                'state': 'waiting', 'message': '', 'preview': True, 'label_size': 'vc25'}]
     assert print_queue.line('tcp://192.0.2.5') == {'printing': None, 'waiting': [], 'held': None}
     release.set()
 

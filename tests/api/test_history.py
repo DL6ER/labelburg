@@ -12,6 +12,7 @@ import pytest
 from PIL import Image
 
 from app.labeldesigner import paperless, print_queue, print_store, refusals, routes
+from app.labeldesigner.label import saturate
 from tests.helpers import EXAMPLE_FORMDATA, make_client, printed_days_ago
 
 API = '/labeldesigner/api'
@@ -117,6 +118,54 @@ def test_a_label_printed_is_opened_as_it_was_printed(client):
     with Image.open(io.BytesIO(base64.b64decode(label['image_data']))) as image:
         assert image.size == (200, 100) and image.convert('L').getpixel((5, 5)) == 128
     assert (label['image_mime'], label['image_name']) == ('image/png', 'image.png')
+
+
+def test_a_photo_in_natural_colors_keeps_them_opened_and_printed_again(client):
+    # Its picture is kept as given, the colors are made weaker once for each label
+    skin = (224, 172, 140)
+    photo = io.BytesIO()
+    Image.new('RGB', (200, 100), skin).save(photo, 'PNG')
+    upload = dict(LABEL, label_size='vc25', model='VC-500W', print_type='image', image_colors='natural',
+                  image=(io.BytesIO(photo.getvalue()), 'photo.png'))
+    job = printed(client, data=upload, content_type='multipart/form-data')
+    label = client.get(f'{API}/history/{job}/label').get_json()
+    assert label['image_colors'] == 'natural'
+    with Image.open(io.BytesIO(base64.b64decode(label['image_data']))) as image:
+        assert image.convert('RGB').getpixel((5, 5)) == skin
+    again = printed(client, f'history/{job}/print', data={'printer': 'simulation', 'model': 'VC-500W'})
+    # Shown as made, with the tape the label designer shows them as printed on
+    weaker = saturate(Image.new('RGB', (1, 1), skin), 0.5).getpixel((0, 0))
+    for shown in (job, again):
+        assert entry(client, shown)['label_size'] == 'vc25'
+        with Image.open(io.BytesIO(client.get(f'{API}/history/{shown}/preview.png').data)) as preview:
+            middle = preview.convert('RGB').getpixel((preview.width // 2, preview.height // 2))
+        assert max(abs(a - b) for a, b in zip(middle, weaker)) <= 2
+
+
+def written_into(job, **data):
+    """The label printed of a job with data written into it by hand."""
+    path = os.path.join(print_store.history_folder(), print_store.HISTORY_FILE)
+    with print_store._history_locked():
+        with open(path, encoding='utf-8') as fh:
+            entries = [json.loads(line) for line in fh]
+        for kept in entries:
+            if kept['id'] == job:
+                kept['data'].update(data)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(''.join(json.dumps(kept) + '\n' for kept in entries))
+
+
+def test_a_label_without_image_asks_nothing_of_its_image_colors(client):
+    # A value written by hand into the history, e.g., is no image to ask about
+    job = printed(client, data=dict(LABEL, text=lines('Made {{datetime:%Y-%m-%d}}')))
+    written_into(job, image_colors='bright')
+    assert entry(client, job)['again_asks'] == []
+
+
+def test_a_label_printed_with_its_size_as_a_number_opens_with_its_name(client):
+    job = printed(client, data=LABEL)
+    written_into(job, label_size=62)
+    assert client.get(f'{API}/history/{job}/label').get_json()['label_size'] == '62'
 
 
 def test_printed_again_on_the_printer_chosen_with_the_same_number(client, monkeypatch):
@@ -409,8 +458,8 @@ def test_a_job_is_told_from_the_history_after_a_restart(client, tmp_path):
     print_store.close()
     client = make_client(tmp_path, empty_repo=True)
     told = client.get(f'{API}/queue/{job}').get_json()
-    assert {key: told[key] for key in ('id', 'state', 'message', 'labels', 'from', 'start')} == {
-        'id': job, 'state': 'printed', 'message': '', 'labels': 1, 'from': 'another program', 'start': print_queue.START}
+    assert {key: told[key] for key in ('id', 'state', 'message', 'labels', 'from', 'label_size', 'start')} == {
+        'id': job, 'state': 'printed', 'message': '', 'labels': 1, 'from': 'another program', 'label_size': '62', 'start': print_queue.START}
     assert client.get(told['preview']).mimetype == 'image/png'
     assert client.get(f'{API}/queue/unknown').status_code == 404
 

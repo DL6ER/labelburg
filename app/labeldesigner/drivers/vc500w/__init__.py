@@ -51,6 +51,9 @@ class VC500W(Driver):
     def palette(self, label):
         return 'color'
 
+    def saturation(self, label):
+        return image.SATURATION
+
     def dpi(self, high_res):
         return protocol.DPI
 
@@ -72,10 +75,13 @@ class VC500W(Driver):
         return [label.height / protocol.DPI * 25.4 for _, _, label in job]
 
     def render(self, queue, entries, keep=None):
+        from ...label_names import label_of
         job = []
+        # The factor natural colors and the label designer take as well
+        saturation = self.saturation(label_of(queue.label_size))
         for i, entry in enumerate(entries):
             mode = 'fast' if entry['fast'] else 'quality'
-            job.append((entry['cut'], mode, image.label_image(entry['label'], queue.label_size, mode)))
+            job.append((entry['cut'], mode, image.label_image(entry['label'], queue.label_size, mode, saturation)))
             if keep:
                 keep(job[-1][2], f'vc500w_{i}')
         return job

@@ -70,6 +70,8 @@ class Job:
     state: str = 'waiting'
     message: str = ''
     preview: bytes | None = None
+    # Of the labels, for the label designer to show the preview as printed
+    label_size: str = ''
     # Of the images it holds while it waits, see image_bytes()
     size: int = 0
     created: float = field(default_factory=time.monotonic)
@@ -91,7 +93,7 @@ class Job:
         # Printed once its end hook kept it, e.g. for the labels printed
         state = 'printing' if self.state == 'printed' and not self.done.is_set() else self.state
         return {'id': self.id, 'title': self.title, 'labels': self.labels, 'from': told_from, 'from_detail': detail,
-                'state': state, 'message': self.message, 'preview': self.preview is not None}
+                'state': state, 'message': self.message, 'preview': self.preview is not None, 'label_size': self.label_size}
 
 
 class _Line:
@@ -243,27 +245,27 @@ def _no_room(line, size: int) -> str:
 
 
 def add(device: str, run: Callable[[], str], *, title: str, labels: int, source: str, preview: bytes | None = None,
-        size: int = 0, explain: Callable[[Exception], str], job_id: str | None = None,
+        size: int = 0, explain: Callable[[Exception], str], job_id: str | None = None, label_size: str = '',
         on_start: Callable[[Job], None] | None = None, on_end: Callable[[Job], None] | None = None) -> Job:
     """Queue a job. run() prints and returns '' or the reason it did not
     print, explain() words an error it raises. size is that of the images
     it holds, see image_bytes(). job_id is its id where it has one already,
     on_start and on_end are its hooks, see Job."""
     return _add(device, run, True, title=title, labels=labels, source=source, preview=preview, size=size,
-                explain=explain, job_id=job_id, on_start=on_start, on_end=on_end)
+                explain=explain, job_id=job_id, label_size=label_size, on_start=on_start, on_end=on_end)
 
 
 def restore(device: str, run: Callable[[], str], *, job_id: str, title: str, labels: int, source: str,
-            explain: Callable[[Exception], str], preview: bytes | None = None,
+            explain: Callable[[Exception], str], preview: bytes | None = None, label_size: str = '',
             on_start: Callable[[Job], None] | None = None, on_end: Callable[[Job], None] | None = None) -> Job:
     """Queue a job that waited when the server stopped, with its id, also
     beyond MAX_WAITING, before the jobs added since. Its images are read once
     it prints."""
     return _add(device, run, False, title=title, labels=labels, source=source, preview=preview, size=0,
-                explain=explain, job_id=job_id, on_start=on_start, on_end=on_end)
+                explain=explain, job_id=job_id, label_size=label_size, on_start=on_start, on_end=on_end)
 
 
-def _add(device, run, check: bool, *, title, labels, source, preview, size, explain, job_id, on_start, on_end) -> Job:
+def _add(device, run, check: bool, *, title, labels, source, preview, size, explain, job_id, label_size, on_start, on_end) -> Job:
     key = key_of(device)
     with _lock:
         _prune()
@@ -275,8 +277,8 @@ def _add(device, run, check: bool, *, title, labels, source, preview, size, expl
             raise Full(refused)
         # Told by the latest spelling, the demo printer as the status lists it
         line.device = 'simulation' if key == 'simulation' else device
-        job = Job(job_id or uuid.uuid4().hex, key, title, labels, source, preview=preview, size=size, run=run, explain=explain,
-                  on_start=on_start, on_end=on_end, restored=not check)
+        job = Job(job_id or uuid.uuid4().hex, key, title, labels, source, preview=preview, label_size=label_size, size=size, run=run,
+                  explain=explain, on_start=on_start, on_end=on_end, restored=not check)
         _jobs[job.id] = job
         if job.restored:
             # After those restored before, they are older

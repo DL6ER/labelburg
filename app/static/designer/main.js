@@ -6,7 +6,8 @@ import {
     $, $$, esc, icon, S, C, API, toast, own, load, storeQuiet, refreshPrinters, tapeState, printerState, printerLabel, printerName, isDemo, sizeShort,
     sizeName, rollOf, asksLength, unsizedRoll, ASK_LENGTH, tapeKnown, tapeLeft, loadDemos, loadSaved, demoItem, savedItem, itemDesign, thumbUrl, drawThumb, detectTape, fitsTape, placed,
     allTags, tagsOf, hasTag, openLayer, closeLayer, layerOpen, entryName, savedAs, thePrinter, L, isEmptyDesign, originOf, carryOverLabelSettings,
-    loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending, maxCopies, onTape, tapeColors, withColors, STATUS_WAITS
+    loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending, maxCopies, onTape, tapeColors, withColors, STATUS_WAITS,
+    previewImg
 } from './core.js';
 import { calibrationHTML, bindCalibration } from './calibration.js';
 import { renderEditor, openEditor, stepHistory, printNow, saveNow, printerChanged, drawPrinter, hooks, editorUI, newEdit, setEdit, loadEdit, copiesChanged, openList } from './editor.js';
@@ -265,7 +266,7 @@ function openSearch() {
                     continue;
                 }
                 const sub = it.kind === 'saved' ? savedSub(it) : (it.sub || '') + (placed(it.size) ? ', made for ' + sizeName(it.size) : '');
-                html += `<button class="res" type="button" data-r="${esc(i)}"><span class="ico">${it.kind === 'printed' ? icon('refresh') : it.kind === 'saved' ? `<img alt="" data-thumb="${esc(i)}">` : `<img loading="lazy" alt="" src="${esc(thumbUrl(it))}">`}</span><span class="grow"><b>${esc(it.title)}</b><small>${esc(sub)}</small></span><span class="act">${it.kind === 'printed' ? 'print again' : 'open'}</span></button>`;
+                html += `<button class="res" type="button" data-r="${esc(i)}"><span class="ico">${it.kind === 'printed' ? icon('refresh') : it.kind === 'saved' ? `<img alt="" data-thumb="${esc(i)}">` : previewImg(thumbUrl(it), it.size, ' loading="lazy" alt=""')}</span><span class="grow"><b>${esc(it.title)}</b><small>${esc(sub)}</small></span><span class="act">${it.kind === 'printed' ? 'print again' : 'open'}</span></button>`;
             }
         }
         $('#palRes').innerHTML = html || '<p class="muted pad">Nothing found. Try another word, or &gt; for commands.</p>';

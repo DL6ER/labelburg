@@ -433,6 +433,19 @@ def test_show_only_sends_preview_only(station):
     assert not page.is_checked('#scanShow')
 
 
+def test_the_label_is_shown_as_printed_on_its_tape(station):
+    # The server tells the tape it placed the label on, e.g., one whose colors the VC-500W saturates
+    page = station.page
+    station.answer = (200, {'success': True, 'printed': False, 'label': 'Box', 'filled': {'code': 'A-17'}, 'image': IMAGE, 'label_size': 'vc9'})
+    station.scan('A-17')
+    page.wait_for_selector('#scanResult img')
+    assert page.eval_on_selector('#scanResult img', 'img => getComputedStyle(img).filter').startswith('url("#printed-')
+    station.answer = None
+    station.scan('B-2')
+    page.wait_for_function("() => document.querySelector('#scanResult .scan-code').textContent === 'B-2' && document.querySelector('#scanResult img')")
+    assert page.eval_on_selector('#scanResult img', 'img => getComputedStyle(img).filter') == 'none'
+
+
 def test_refusal_is_shown_without_an_image(station):
     page = station.page
     message = 'The label has several blanks and none named code.'

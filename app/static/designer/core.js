@@ -103,6 +103,22 @@ export function fmtTime(ts) {
 export const isEndless = s => s.form === 'endless' || s.form === 'ptouch_endless';
 export const isPtouch = id => !!SIZES[id] && SIZES[id].models.length > 0 && SIZES[id].models.every(m => m.startsWith('PT-'));
 export const isColorTape = id => !!SIZES[id] && SIZES[id].palette === 'color';
+// Every label preview is the label as made, marked with its label size: one
+// style shows it as printed with the color matrix the server tells, if any
+export const previewImg = (url, size, attrs = '') => `<img${attrs} src="${esc(url)}" data-label-size="${esc(size || '')}">`;
+export function showPreview(img, url, size) {
+    img.src = url;
+    img.dataset.labelSize = size || '';
+}
+(() => {
+    const printed = Object.values(SIZES).filter(s => s.printed_colors), matrices = [...new Set(printed.map(s => s.printed_colors.join(' ')))];
+    if (!printed.length) return;
+    document.body.insertAdjacentHTML('beforeend', `<svg aria-hidden="true" width="0" height="0" style="position:absolute">${matrices.map((values, i) =>
+        `<filter id="printed-${i}" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="${esc(values)}"/></filter>`).join('')}</svg>`);
+    const style = document.createElement('style');
+    style.textContent = printed.map(s => `img[data-label-size="${CSS.escape(s.id)}"] { filter: url(#printed-${matrices.indexOf(s.printed_colors.join(' '))}); }`).join('\n');
+    document.head.append(style);
+})();
 export const redTape = d => !!(SIZES[d.label_size] && SIZES[d.label_size].red);
 const ANY_PRINTER = { qualities: ['fast', 'quality', 'high'], high_res: true, cutter: true, half_cut: false, chain: false, feed_waste: false, colors: 'black', never_cut: '', leaves_turned: false, lead_mm: 0, vendor: '', manual_cutter: false, cuts_each: false, calibration: false, sensing: false, two_rolls: false, shown_as: '', cut_on_printer: false, sheets: false, cutter_option: false };
 export const capsOf = model => (C.models || {})[model] || ANY_PRINTER;
@@ -241,7 +257,7 @@ export function baseDesign(size) {
         code_text: '', barcode_type: 'QR', qrcode_size: String(def.qrcode_size), qrcode_correction: 'M',
         margin_top: String(top), margin_bottom: String(bottom), margin_left: String(left), margin_right: String(right),
         border_thickness: '0', border_roundness: '0', border_distance_x: '0', border_distance_y: '0', border_color: 'black',
-        image_mode: def.image_mode, image_bw_threshold: String(def.image_bw_threshold), image_fit: '1', image_crop: '0', image_contrast: '0',
+        image_mode: def.image_mode, image_bw_threshold: String(def.image_bw_threshold), image_fit: '1', image_crop: '0', image_contrast: '0', image_colors: '',
         image_scaling_factor: '100', image_rotation: '0', text_fit: 'shrink', text_wrap: '0', print_color: 'black', high_res: '0', pdf_pages: '',
         image_text_gap: '', image_position: '', parts_order: '', parts_direction: '',
         cut: '', half_cut: '', chain: '',
@@ -261,6 +277,13 @@ export const textFit = d => d.text_fit || (d.shrink_text === '1' ? 'shrink' : 'n
 export function setTextFit(d, fit) {
     d.text_fit = fit;
     delete d.shrink_text;
+}
+// The colors of an image on color tape: natural, vivid, or strong, vivid with
+// stronger contrast; left to the server, as it told them of this image, else none
+export const imageColors = (d, told = '') => d.image_contrast === '1' ? 'strong' : d.image_colors || told;
+export function setImageColors(d, colors) {
+    d.image_colors = ['natural', ''].includes(colors) ? colors : 'vivid';
+    d.image_contrast = colors === 'strong' ? '1' : '0';
 }
 // Why lines cannot wrap where the label does not limit their length
 export function wrapWhy(d) {
@@ -285,6 +308,8 @@ export function normalize(raw) {
     for (const k of CUT_KEYS) d[k] = !given(raw[k]) ? '' : raw[k] === true ? '1' : raw[k] === false ? '0' : String(raw[k]);
     d.cable_flag = !given(raw.cable_flag) ? '0' : raw.cable_flag === true ? '1' : raw.cable_flag === false ? '0' : String(raw.cable_flag);
     d.image_contrast = !given(raw.image_contrast) ? '0' : [true, 'true'].includes(raw.image_contrast) ? '1' : [false, 'false'].includes(raw.image_contrast) ? '0' : String(raw.image_contrast);
+    // As the server sends it, else left to the server
+    d.image_colors = ['natural', 'vivid'].includes(raw.image_colors) ? raw.image_colors : '';
     if (!given(raw.text_fit) && given(raw.shrink_text)) d.shrink_text = String(raw.shrink_text);
     if (raw.image_data) d.image = { data: raw.image_data, mime: raw.image_mime || 'image/png', name: raw.image_name || 'image.png' };
     if (raw.fields && typeof raw.fields === 'object') d.fields = raw.fields;
@@ -660,7 +685,8 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
             auto: r.headers.get('X-Label-Orientation') === 'auto', gap: +(r.headers.get('X-Label-Image-Text-Gap') || 0),
             order: r.headers.get('X-Label-Parts-Order') || '', direction: r.headers.get('X-Label-Parts-Direction') || '', faint: r.headers.get('X-Image-Faint') === '1',
             pages: +(r.headers.get('X-PDF-Selected-Pages') || 1), pageCount: +(r.headers.get('X-PDF-Pages') || 0), parts: partsOf(r.headers.get('X-Label-Parts')),
-            printedAs: colorsOf(r.headers.get('X-Label-Colors')), labelSize: asked.label_size, sheet: sheetOf(r.headers.get('X-Label-Sheet')),
+            printedAs: colorsOf(r.headers.get('X-Label-Colors')), labelSize: r.headers.get('X-Label-Size') || asked.label_size, sheet: sheetOf(r.headers.get('X-Label-Sheet')),
+            imageColors: r.headers.get('X-Image-Colors') || '',
             tapeColors: (r.headers.get('X-Label-Tape-Colors') || '').split(',').filter(Boolean), listFilled: namesOf(r.headers.get('X-List-Filled')),
             along: runsAlong(asked)
         };
@@ -1084,7 +1110,7 @@ export function drawThumb(img, item, make = (design, values) => ({ design, value
             if (img.isConnected) {
                 const design = await itemDesign(item), shown = make(design, defaults({ design }));
                 const p = await preview(shown.design, shown.values, 1, 0, shown.total || 0);
-                if (img.isConnected) img.src = p.url;
+                if (img.isConnected) showPreview(img, p.url, p.labelSize);
             }
         } catch (e) { img.classList.add('failed'); }
         thumbsRunning--;

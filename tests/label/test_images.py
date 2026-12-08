@@ -477,6 +477,19 @@ def test_pdf_pages_make_several_labels_of_image_labels_only(tmp_path):
     assert len(os.listdir(printer.SIMULATED_LABELS_DIR)) == 1
 
 
+@pytest.mark.parametrize('print_type, shows_image', [('text', False), ('qrcode', False), ('qrcode_text', False),
+                                                     ('image', True), ('image_qrcode_text', True), ('other', True)])
+def test_a_label_that_shows_its_image_prints_each_page(tmp_path, print_type, shows_image):
+    # One rule for showing the image and loading its pages
+    from app.labeldesigner import printer
+    client = make_client(tmp_path)
+    text = json.dumps([{'font': 'DejaVu Sans,Book', 'text': 'Text', 'size': '40'}])
+    data = _pdf_label(pdf_pages='all', printer='simulation', print_type=print_type, text=text, code_text='123')
+    response = client.post('/labeldesigner/api/print', data=data)
+    assert response.status_code == 200, response.get_json()
+    assert len(os.listdir(printer.SIMULATED_LABELS_DIR)) == (3 if shows_image else 1)
+
+
 def _transparent_corners(mode: str) -> Image.Image:
     """A light gray square in the middle of an image that is transparent
     around it, black where it is transparent."""

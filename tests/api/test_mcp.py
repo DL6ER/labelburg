@@ -13,7 +13,7 @@ from PIL import Image
 from app import password
 from app.labeldesigner import mcp_tools, print_queue, printer, printer_settings, tape
 from app.labeldesigner.label import SMALL_CODE, SMALL_SIZED_CODE
-from tests.helpers import make_client
+from tests.helpers import _on_paper, make_client
 
 HEADERS = {'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-06-18'}
 
@@ -287,6 +287,41 @@ def test_previews_also_by_their_address(client, prefix):
     image = client.get(address.removeprefix(f'http://localhost{prefix}'))
     assert image.mimetype == 'image/png'
     assert image.data == base64.b64decode(result['content'][1]['data'])
+
+
+@pytest.mark.parametrize('colors', ['natural', 'vivid'])
+def test_images_are_shown_as_printed(tmp_path, colors):
+    # Only looked at, unlike the images of the API, which print as they are
+    client = make_client(tmp_path, empty_repo=True)
+    client.application.config['PRINTERS'] = [('VC-500W', 'simulation', 'Color')]
+    assert client.post('/labeldesigner/api/settings', data={'printer': 'simulation', 'label_size': 'vc25'}).status_code == 200
+    skin = (224, 172, 140)
+    png = io.BytesIO()
+    Image.new('RGB', (300, 200), skin).save(png, 'PNG')
+    assert client.post('/labeldesigner/api/repository/save', json={
+        'name': 'Face.json', 'label_size': 'vc25', 'print_type': 'image', 'image_fit': 1, 'text': [], 'image_colors': colors,
+        'image_data': base64.b64encode(png.getvalue()).decode('ascii'), 'image_mime': 'image/png'}).status_code == 200
+    expected = skin if colors == 'natural' else _on_paper(skin)
+
+    def middle(data):
+        image = Image.open(io.BytesIO(data)).convert('RGB')
+        return image.getpixel((image.width // 2, image.height // 2))
+    shown = tool(client, 'preview_label', name='Face.json', printer='Color')
+    data = base64.b64decode(shown['content'][1]['data'])
+    assert max(abs(a - b) for a, b in zip(middle(data), expected)) <= 3
+    assert client.get(_address(shown).removeprefix('http://localhost')).data == data
+    printed_ = tool(client, 'print_label', name='Face.json', printer='Color', count=1)
+    assert max(abs(a - b) for a, b in zip(middle(base64.b64decode(printed_['content'][1]['data'])), expected)) <= 3
+
+
+def test_a_gray_preview_is_shown_as_it_is():
+    # Of a label in black alone, its colors print as they are
+    gray, color = io.BytesIO(), io.BytesIO()
+    Image.linear_gradient('L').save(gray, 'PNG')
+    Image.new('RGB', (40, 20), (224, 172, 140)).save(color, 'PNG')
+    assert mcp_tools.as_printed(gray.getvalue(), 'vc25') == gray.getvalue()
+    assert mcp_tools.as_printed(color.getvalue(), '62') == color.getvalue()
+    assert Image.open(io.BytesIO(mcp_tools.as_printed(color.getvalue(), 'vc25'))).getpixel((0, 0)) == _on_paper((224, 172, 140))
 
 
 def test_only_previews_by_address(client):

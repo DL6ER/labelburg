@@ -1,13 +1,21 @@
 """Codes and images in the label designer at /labeldesigner/: adding
 them, their toolbars, and several files or PDF pages."""
+import base64
+import contextlib
 import io
 import json
+import os
 
 import pytest
 from PIL import Image
 
-from tests.browser.helpers import png
+from app.labeldesigner import printer_settings
+from tests.browser.helpers import clear_printed, png
 from tests.browser.test_editor import editor, type_label, wait_for_preview  # noqa: F401
+from tests.browser.test_gallery import search_and_open
+from tests.browser.test_settings import open_settings
+from tests.browser.test_styles import printer_is
+from tests.helpers import _on_paper, photo_like
 
 PREVIEW = '**/api/preview'
 
@@ -152,8 +160,12 @@ def test_add_an_image_and_change_its_colors_and_size(media):
     media.wait_for_selector('#ltb [data-imode]')
     request, _ = changed(media, lambda: media.click('#ltb [data-imode="black_and_white"]'))
     assert request['image_mode'] == 'black_and_white'
-    # Red and color need black and red tape
+    # Red and color need black and red tape, the colors of color tape are not offered
     assert media.is_disabled('#ltb [data-imode="red_and_black"]') and media.is_disabled('#ltb [data-imode="colored"]')
+    assert media.locator('#ltb [data-icolors]').count() == 0
+    assert pressed(media, '[data-imode]') == ['true', 'false', 'false', 'false']
+    # Printed as made, shown so
+    assert media.eval_on_selector('#labelImg', 'img => getComputedStyle(img).filter') == 'none'
     # Scaled, it starts as large as it was fitted
     fitted = part(media, 'image')
     media.click('#ltb [data-fit="0"]')
@@ -233,3 +245,281 @@ def test_a_light_image_offers_stronger_contrast(media):
     request, _ = changed(media, lambda: media.click('#fits [data-fix="contrast"]'))
     assert request['image_contrast'] == '1'
     assert 'Everything fits' in media.inner_text('#fits')
+
+
+def colors_on(page) -> list:
+    return page.eval_on_selector_all('#ltb [data-icolors].on', 'bs => bs.map(b => b.dataset.icolors)')
+
+
+def pressed(page, buttons) -> list:
+    return page.eval_on_selector_all(f'#ltb {buttons}', 'bs => bs.map(b => b.getAttribute("aria-pressed"))')
+
+
+def with_photo_on_color_tape(page):
+    printer_is(page, 'VC-500W', 'vc25')
+    page.evaluate(RECORD)
+    changed(page, lambda: page.set_input_files('#imageFile', files=[{'name': 'photo.png', 'mimeType': 'image/png', 'buffer': png()}]))
+    page.wait_for_selector('#ltb [data-icolors]')
+
+
+def test_an_image_on_color_tape_prints_natural_vivid_or_strong(media):
+    with_photo_on_color_tape(media)
+    assert media.eval_on_selector_all('#ltb [data-icolors]', 'bs => bs.map(b => [b.textContent, b.title])') == [
+        ['Natural', 'Colors as in the photo'], ['Vivid', 'Brighter colors'], ['Strong', 'Stronger contrast, for light drawings']]
+    assert media.get_attribute('#ltb .seg:has([data-icolors])', 'title') == 'Colors'
+    assert colors_on(media) == ['vivid'] and media.locator('#ltb [data-imode], #ltb [data-contrast]').count() == 0
+    assert 'Full color' not in media.inner_text('#ltb')
+    assert pressed(media, '[data-icolors]') == ['false', 'true', 'false']
+    for choice, colors, contrast in (('natural', 'natural', '0'), ('strong', 'vivid', '1')):
+        request, _ = changed(media, lambda: media.click(f'#ltb [data-icolors="{choice}"]'))
+        assert (request['image_colors'], request['image_contrast']) == (colors, contrast)
+        assert colors_on(media) == [choice]
+        assert pressed(media, '[data-icolors]') == [str(choice == v).lower() for v in ('natural', 'vivid', 'strong')]
+    # Shown before, its preview is kept
+    media.click('#ltb [data-icolors="vivid"]')
+    media.wait_for_function("() => labelEditor.S.edit.design.image_colors === 'vivid' && labelEditor.S.edit.design.image_contrast === '0'")
+    assert colors_on(media) == ['vivid']
+
+
+def test_a_label_on_color_tape_is_shown_as_printed(media):
+    # The server sends it as made, the printer saturates it, the page shows
+    # it so with the colors the server tells
+    with_photo_on_color_tape(media)
+    assert media.eval_on_selector('#labelImg', 'img => getComputedStyle(img).filter') == 'url("#printed-0")'
+    colors = [(224, 172, 140), (198, 134, 100), (70, 110, 200), (90, 150, 100), (128, 128, 128)]
+    shown = media.evaluate("""colors => {
+        const canvas = document.createElement('canvas');
+        canvas.width = colors.length;
+        canvas.height = 1;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.filter = getComputedStyle(document.querySelector('#labelImg')).filter;
+        colors.forEach(([r, g, b], i) => { ctx.fillStyle = `rgb(${r}, ${g}, ${b})`; ctx.fillRect(i, 0, 1, 1); });
+        const data = ctx.getImageData(0, 0, colors.length, 1).data;
+        return colors.map((_, i) => [data[4 * i], data[4 * i + 1], data[4 * i + 2]]);
+    }""", colors)
+    for color, seen in zip(colors, shown):
+        assert max(abs(a - b) for a, b in zip(seen, _on_paper(color))) <= 2, (color, seen)
+
+
+def filters(page, selector) -> list:
+    page.wait_for_function('s => [...document.querySelectorAll(s)].some(img => img.complete && img.naturalWidth)', arg=selector)
+    return page.eval_on_selector_all(selector, 'imgs => [...new Set(imgs.map(img => getComputedStyle(img).filter))]')
+
+
+def test_every_label_shown_of_color_tape_is_shown_as_printed(media, server):
+    # Wherever a picture of a label is: the editor, the templates saved,
+    # printed and of the demos, the search, the labels printed and the queue
+    clear_printed(server)
+    with_photo_on_color_tape(media)
+    printed = 'url("#printed-0")'
+    assert filters(media, '#labelImg') == [printed]
+    with media.expect_request('**/api/print'):
+        media.click('#print')
+    media.wait_for_function("() => labelEditor.S.history.length && labelEditor.S.history.every(h => h.state !== 'printing')")
+    media.click('#save')
+    media.fill('#saveName', 'Photo as printed')
+    media.click('#saveGo')
+    media.wait_for_function("() => labelEditor.S.saved.some(s => s.title === 'Photo as printed')")
+    media.click('#templates')
+    media.click('.tpl-nav [data-cat="saved"]')
+    assert filters(media, '.tpl-grid .thumb img[data-label-size="vc25"]') == [printed]
+    media.click('.tpl-nav [data-cat="printed"]')
+    assert filters(media, '.tpl-grid .thumb img') == [printed]
+    media.click('.tpl-nav [data-cat="kids"]')
+    assert printed in filters(media, '.tpl-grid .thumb img[data-label-size^="vc"]')
+    media.keyboard.press('Escape')
+    media.keyboard.press('Control+k')
+    media.wait_for_selector('.palette #palQ:focus')
+    media.keyboard.type('Unicorn')
+    assert filters(media, '#palRes img[data-label-size^="vc"]') == [printed]
+    media.keyboard.press('Escape')
+    open_settings(media, 'printed')
+    assert filters(media, '#setHist .set-thumb img') == [printed]
+    # A job waiting, by its label size
+    rows = media.evaluate("""async () => {
+        const queue = await import('/static/designer/queue.js');
+        const box = document.createElement('div');
+        box.innerHTML = ['vc25', '62'].map(size => queue.jobRow({ id: size, title: 'Jam', labels: 1, from: '', preview: '/x.png', label_size: size })).join('');
+        document.body.append(box);
+        const shown = [...box.querySelectorAll('img')].map(img => getComputedStyle(img).filter);
+        box.remove();
+        return shown;
+    }""")
+    assert rows == [printed, 'none']
+
+
+def test_a_preview_for_the_loaded_tape_is_shown_as_printed(media, server, app):
+    # Without a label size the server makes it for the tape loaded and tells which
+    assert media.request.post(server + '/labeldesigner/api/settings', form={'printer': 'simulation', 'demo_model': 'VC-500W'}).ok
+    printer_is(media, 'VC-500W', 'vc25')
+    try:
+        size, shown = labeled(media)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(app.config['LABEL_REPOSITORY_DIR'], printer_settings.FILE))
+    assert size.startswith('vc') and shown == 'url("#printed-0")'
+
+
+def labeled(page) -> list:
+    """The label size of a preview of no size and the filter it is shown with."""
+    return page.evaluate("""async () => {
+        const core = await import('/static/designer/core.js');
+        const design = Object.assign(core.baseDesign('vc25'), { text: [core.L('Jam', 40)] });
+        design.label_size = '';
+        const p = await core.preview(design, {});
+        const img = document.createElement('img');
+        document.body.append(img);
+        core.showPreview(img, p.url, p.labelSize);
+        await img.decode();
+        const filter = getComputedStyle(img).filter;
+        img.remove();
+        return [p.labelSize, filter];
+    }""")
+
+
+REBUILT = """() => {
+    window.rebuilt = 0;
+    new MutationObserver(() => window.rebuilt++).observe(document.querySelector('#ltb'), { childList: true });
+}"""
+
+
+def holding(page, action):
+    """The previews an action asks for held back, a function to let them
+    through."""
+    held, holds = [], [True]
+
+    def hold(route):
+        if holds[0]:
+            held.append(route)
+        else:
+            route.continue_()
+    page.route(PREVIEW, hold)
+    action()
+    while not held:
+        page.wait_for_timeout(50)
+
+    def release():
+        holds[0] = False
+        for route in held:
+            route.continue_()
+        page.unroute(PREVIEW, hold)
+    return release
+
+
+def answered(page, action):
+    """How often the answer to the preview an action asks for rebuilds the
+    toolbar."""
+    release = holding(page, action)
+    page.evaluate('() => { window.rebuilt = 0; }')
+    release()
+    wait_for_preview(page)
+    page.wait_for_timeout(200)
+    return page.evaluate('() => window.rebuilt')
+
+
+def test_a_preview_answer_rebuilds_the_toolbar_only_for_colors_told_anew(media):
+    # On a tape that saturates nothing: a new image, a failed preview and the
+    # good one after it leave the toolbar as it is
+    changed(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'one.png', 'mimeType': 'image/png', 'buffer': png()}]))
+    media.wait_for_selector('#ltb [data-imode]')
+    media.evaluate(REBUILT)
+    assert answered(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'two.png', 'mimeType': 'image/png', 'buffer': png(300, 100)}])) == 0
+    media.route(PREVIEW, lambda route: route.fulfill(status=400, json={'success': False, 'message': 'The preview could not be made'}))
+    media.click('#ltb [data-turn]')
+    media.wait_for_selector('#labelbox.failed')
+    media.unroute(PREVIEW)
+    assert answered(media, lambda: media.click('#ltb [data-turn]')) == 0
+
+
+def test_hand_written_image_colors_are_vivid(media):
+    # As the toolbar shows them, the label previews and prints; left out or
+    # auto, the server chooses
+    assert media.evaluate("""async () => {
+        const core = await import('/static/designer/core.js');
+        return [undefined, null, '', 'auto', 'bright', 'Natural', 'vivid', 'natural'].map(v => core.normalize({ label_size: 'vc25', image_colors: v }).image_colors);
+    }""") == [''] * 6 + ['vivid', 'natural']
+    assert media.evaluate("async () => (await import('/static/designer/core.js')).baseDesign('vc25').image_colors") == ''
+
+
+def test_an_image_left_to_the_server_shows_its_choice(media):
+    # A photo natural, until another button is chosen
+    printer_is(media, 'VC-500W', 'vc25')
+    media.evaluate(RECORD)
+    photo = io.BytesIO()
+    photo_like().save(photo, 'PNG')
+    request, _ = changed(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'photo.png', 'mimeType': 'image/png', 'buffer': photo.getvalue()}]))
+    assert request['image_colors'] == ''
+    media.wait_for_selector('#ltb [data-icolors="natural"].on')
+    assert colors_on(media) == ['natural'] and pressed(media, '[data-icolors]') == ['true', 'false', 'false']
+    # The one in effect changes nothing, it stays left to the server
+    sent = media.evaluate('() => sentForms.length')
+    media.click('#ltb [data-icolors="natural"]')
+    media.wait_for_timeout(300)
+    assert media.evaluate('() => [labelEditor.S.edit.design.image_colors, sentForms.length]') == ['', sent]
+    request, _ = changed(media, lambda: media.click('#ltb [data-icolors="vivid"]'))
+    assert request['image_colors'] == 'vivid'
+    assert colors_on(media) == ['vivid']
+    # Another picture is left to the server again
+    other = io.BytesIO()
+    photo_like((320, 240)).save(other, 'PNG')
+    request, _ = changed(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'other.png', 'mimeType': 'image/png', 'buffer': other.getvalue()}]))
+    assert (request['image_colors'], request['image_contrast']) == ('', '0')
+    media.wait_for_selector('#ltb [data-icolors="natural"].on')
+    # A drawing in its place: no button until the server tells, then vivid
+    release = holding(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'drawing.png', 'mimeType': 'image/png', 'buffer': png()}]))
+    media.wait_for_function("() => labelEditor.S.edit.design.image.name === 'drawing.png'")
+    media.wait_for_selector('#ltb [data-icolors]')
+    assert colors_on(media) == [] and pressed(media, '[data-icolors]') == ['false'] * 3
+    release()
+    media.wait_for_selector('#ltb [data-icolors="vivid"].on')
+
+
+def test_the_colors_in_effect_set_several_images_alike(media):
+    # A photo and a drawing left to the server: choosing the natural of the photo sets both
+    printer_is(media, 'VC-500W', 'vc25')
+    media.evaluate(RECORD)
+    photo = io.BytesIO()
+    photo_like().save(photo, 'PNG')
+    request, _ = changed(media, lambda: media.set_input_files('#imageFile', files=[
+        {'name': 'photo.png', 'mimeType': 'image/png', 'buffer': photo.getvalue()},
+        {'name': 'drawing.png', 'mimeType': 'image/png', 'buffer': png()}]))
+    assert request['image_colors'] == ''
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 2")')
+    media.wait_for_selector('#ltb [data-icolors="natural"].on')
+    request, _ = changed(media, lambda: media.click('#ltb [data-icolors="natural"]'))
+    assert request['image_colors'] == 'natural'
+    request, _ = changed(media, lambda: media.click('#ltb [data-unit="1"]'))
+    assert request['image_colors'] == 'natural'
+    media.wait_for_selector('#ltb [data-icolors="natural"].on')
+
+
+@pytest.mark.parametrize('saved, shown', [({}, 'vivid'), ({'image_colors': 'natural'}, 'natural'), ({'image_contrast': True}, 'strong')])
+def test_a_saved_image_shows_its_colors(media, server, saved, shown):
+    # Saved without image_colors it is vivid, with stronger contrast strong
+    printer_is(media, 'VC-500W', 'vc25')
+    title = f'Photo in {shown} colors'
+    label = {'name': f'Photo_{shown}.json', 'title': title, 'label_size': 'vc25', 'print_type': 'image', 'text': [],
+             'image_data': base64.b64encode(png()).decode('ascii'), 'image_mime': 'image/png', 'image_name': 'photo.png', **saved}
+    media.request.post(server + '/labeldesigner/api/repository/save', headers={'Content-Type': 'application/json'}, data=json.dumps(label))
+    search_and_open(media, title)
+    media.wait_for_function('t => labelEditor.S.edit.title === t', arg=title)
+    wait_for_preview(media)
+    media.click('#picks .pk[data-part="image"]')
+    media.wait_for_selector('#ltb [data-icolors]')
+    assert colors_on(media) == [shown]
+
+
+def test_a_light_image_on_color_tape_gets_strong(media):
+    def faint(route):
+        response = route.fetch()
+        route.fulfill(response=response, headers={**response.headers, 'x-image-faint': '1'})
+    media.route(PREVIEW, faint)
+    with_photo_on_color_tape(media)
+    media.wait_for_selector('#fits:has-text("This image looks light")')
+    media.unroute(PREVIEW)
+    request, _ = changed(media, lambda: media.click('#fits [data-fix="contrast"]'))
+    assert (request['image_colors'], request['image_contrast']) == ('vivid', '1')
+    assert 'Everything fits' in media.inner_text('#fits')
+    media.click('#picks .pk[data-part="image"]')
+    media.wait_for_selector('#ltb [data-icolors]')
+    assert colors_on(media) == ['strong']

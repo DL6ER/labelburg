@@ -5,7 +5,7 @@ from app.fonts import EMOJI_FONT_PATH, font_info, has_glyphs
 from .dates import LANGUAGES as DATE_LANGUAGES, format_date
 import os
 import uuid
-from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageOps, features
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageChops, ImageOps, features
 import logging
 from barcode.errors import BarcodeError
 import calendar
@@ -99,6 +99,22 @@ DATETIME_TEMPLATE = re.compile(r"\{\{datetime([+-]\d{1,6}(?:min|[hdwmy]))?:([^}]
 class TextTooLong(ValueError):
     """Text longer than a label may have, or a date format that would make
     it so: a request too large."""
+
+
+# The luma ImageEnhance.Color blends a color with, as Image.convert('L')
+LUMA = (0.299, 0.587, 0.114)
+
+
+def saturate(img: Image.Image, factor: float) -> Image.Image:
+    """img with its colors factor times as saturated, ImageEnhance.Color."""
+    return ImageEnhance.Color(img).enhance(factor)
+
+
+def printed_matrix(factor: float) -> tuple[float, ...]:
+    """saturate() by factor as the values of an SVG feColorMatrix, for the
+    label designer to show labels as printed."""
+    rows = [[LUMA[column] * (1 - factor) + (factor if row == column else 0) for column in range(3)] + [0, 0] for row in range(3)]
+    return tuple(round(value, 6) for row in rows for value in row) + (0, 0, 0, 1, 0)
 
 
 def on_white(img: Image.Image) -> Image.Image:
@@ -419,6 +435,7 @@ class SimpleLabel:
         date_format: str = '%Y-%m-%d',
         fallback_fonts: tuple[str, ...] = (),
         date_language: str = '',
+        image_saturation: float = 1.0,
     ):
         """Initialize a SimpleLabel object. warnings are problems found
         before, e.g. a font that is not installed. blanks are the values
@@ -437,7 +454,9 @@ class SimpleLabel:
         name. date_format writes the dates of blanks without a format of
         their own, date_language names months and weekdays in its language
         (see dates.py), English if empty. fallback_fonts draw what the font
-        of a line has no glyph for, the first that has it."""
+        of a line has no glyph for, the first that has it. image_saturation
+        is that of the image as placed on the label, e.g., 0.5 for half as
+        saturated."""
         # Input validation
         if width < 0 or height < 0:
             raise ValueError("Width and height must be non-negative.")
@@ -464,6 +483,7 @@ class SimpleLabel:
         self._qr_size = qr_size
         self.qr_correction = qr_correction
         self._image = image
+        self._image_saturation = image_saturation
         self._image_fit = image_fit
         self._image_crop = image_crop
         self._image_scaling_factor = image_scaling_factor
@@ -1281,17 +1301,23 @@ class SimpleLabel:
         return img.resize(new_size, Image.Resampling.LANCZOS), scale
 
     def _sized_image(self, img: Image.Image, width: int, height: int, parts: int, between: int = 0) -> tuple[Image.Image, float]:
-        """_sized() of the image, made once for the copies of a print job:
-        the layouts they share keep the last image sized, a job of many
+        """_sized() of the image, or of a code in its place, with the
+        image_saturation of an image, made once for the copies of a print
+        job: the layouts they share keep the last image sized, a job of many
         pages one of them."""
+        def made():
+            sized, scale = self._sized(img, width, height, parts, between=between)
+            if self._image_saturation != 1 and self._label_content in IMAGE_CONTENTS:
+                sized = saturate(sized.convert('RGB'), self._image_saturation)
+            return sized, scale
         if self._shared_layouts is None:
-            return self._sized(img, width, height, parts, between=between)
+            return made()
         key = (id(img), width, height, parts, between, self._label_margin, self._image_crop, self._image_rotation,
-               self._image_fit, self._image_scaling_factor, self._grows(), self._arrangement()[1])
+               self._image_fit, self._image_scaling_factor, self._grows(), self._arrangement()[1], self._image_saturation)
         kept = self._shared_layouts.get('image')
         if kept is None or kept[0] != key:
             # img is kept along, so that no other image gets its id
-            kept = self._shared_layouts['image'] = (key, img, self._sized(img, width, height, parts, between=between))
+            kept = self._shared_layouts['image'] = (key, img, made())
         return kept[2]
 
     @staticmethod

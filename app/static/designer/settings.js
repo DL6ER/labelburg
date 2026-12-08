@@ -4,7 +4,7 @@
 
 import {
     $, $$, esc, icon, S, C, API, familyOf, chosenFamily, saveLabelSettings, toast, hideToast, own, load, storeQuiet, post, capsOf, modelOnly,
-    printerLabel, printerName, isDemo, printerState, tapeLeft, sizeName, asksLength, isPtouch, isColorTape, detectTape, tapeState, CUTS, noCutter, cutShort,
+    printerLabel, printerName, isDemo, printerState, tapeLeft, sizeName, asksLength, isPtouch, isColorTape, detectTape, tapeState, CUTS, noCutter, cutShort, previewImg,
     neverWhy, halfOf, chainOf, baseDesign, L, runsAlong, printerCaps, printJob, browserDateFormat, dateCodeExamples, settingsSaves,
     itemDesign, demoItem, originOf, kept, printerCut, cutText, leavesFirst, announcePrint, lineBusy, followJob, QUEUE, UNREACHABLE, SOURCE,
     openLayer, closeLayer, loadPrinted, keptSub, printKeptAgain, IMAGE_GONE, keptLabel, withColors, SIZES, isPaper, changedHere, byPath
@@ -699,7 +699,7 @@ async function drawHistory(before = '') {
     const more = told.entries.length >= 60 ? '<button class="btn ghost sm" type="button" id="setMore">Show more</button>' : '';
     box.innerHTML = !told.enabled ? '<p class="set-empty muted">Printed labels are not remembered.</p>' : printed.length ? printed.map(h => {
         const failed = h.state !== 'printed';
-        return `<div class="set-hrow${failed ? ' failed' : ''}"><span class="set-thumb">${h.preview ? `<img alt="" loading="lazy" src="${esc(h.preview)}">` : ''}</span>
+        return `<div class="set-hrow${failed ? ' failed' : ''}"><span class="set-thumb">${h.preview ? previewImg(h.preview, h.label_size, ' alt="" loading="lazy"') : ''}</span>
             <div class="grow"><b>${esc(h.title)}</b><small class="${failed ? 'set-bad' : 'muted'}"${h.from_detail ? ` title="${esc(h.from_detail)}"` : ''}>${esc(keptSub(h))}</small></div>
             ${h.open ? `<button class="btn ghost sm" type="button" data-h="${esc(h.id)}" data-open>Open</button>` : ''}
             <button class="btn soft sm" type="button" data-h="${esc(h.id)}" data-again${h.again ? '' : ` disabled title="${esc(IMAGE_GONE)}"`}>${icon('refresh')}Print again</button></div>`;
