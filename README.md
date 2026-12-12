@@ -63,7 +63,7 @@ Their labels and connections: [Printers](docs/printers.md).
 - **Text, codes and pictures:** any font, QR codes and barcodes, photos and PDFs, 7400 icons and emoji.
 - **Filled in when printing:** a name to type in, counters like "Box 1 of 6", today's date or a best-before date [in your language](docs/languages.md).
 - **Ready-made labels:** about 740 in English and German, e.g., addresses, safety signs, name badges and pictures for kids.
-- **Printing:** copies, cutting, a print queue, and every label printed can be printed again.
+- **Printing:** copies, "Print a list" for one label per line, cutting, a print queue, and every label printed can be printed again.
 - **Everywhere:** on phones too, installed like an app, in dark mode.
 - **Several printers:** on USB, the network or Bluetooth, most found by themselves, the others added in the Settings.
 - **[Scan to print](docs/scan.md):** a barcode scanner or the camera prints a label for each code.
@@ -80,4 +80,4 @@ All features in detail, with screenshots: [Features](docs/features.md).
 
 ## Credits and license
 
-Labelburg, called brother_ql_web until v3.0.0, is a fork of [`pklaus/brother_ql_web`](https://github.com/pklaus/brother_ql_web) and carries the printer code of [`pklaus/brother_ql`](https://github.com/pklaus/brother_ql). It is published under the GPLv3, see [LICENSE](./LICENSE). Brother, P-touch and PUQU are trademarks of their owners, Labelburg is not affiliated with them. The projects it builds on and the licenses of its parts: [Credits](docs/credits.md).
+Labelburg, called brother_ql_web until v3.0.0, is a fork of [`pklaus/brother_ql_web`](https://github.com/pklaus/brother_ql_web) and carries the printer code of [`pklaus/brother_ql`](https://github.com/pklaus/brother_ql). It is published under the GPLv3, see [LICENSE](./LICENSE). Names of products and companies mentioned here are trademarks of their owners. Labelburg is not affiliated with any of them. The projects it builds on and the licenses of its parts: [Credits](docs/credits.md).
