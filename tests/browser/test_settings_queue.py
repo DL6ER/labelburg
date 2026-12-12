@@ -4,7 +4,7 @@ from urllib.parse import parse_qs
 
 from tests.browser.helpers import png
 from tests.browser.test_editor import editor  # noqa: F401
-from tests.browser.test_print_queue import BOX, JAR, LP8, LP9, SHELF, START, choose, printer, queued
+from tests.browser.test_print_queue import BOX, JAR, LP8, LP9, SHELF, START, changed_when_asked, choose, printer, queued
 from tests.browser.test_shell import phone  # noqa: F401
 
 LP7 = 'file:///dev/usb/lp7'
@@ -67,11 +67,13 @@ def test_a_waiting_label_is_removed_on_the_page(editor):  # noqa: F811
     lines = [two_lines()[0]]
     answer_all(editor, [lines])
     removed = []
-    editor.route('**/api/queue/*/remove', lambda route: (removed.append(route.request), route.fulfill(json={'success': True})))
+
+    def remove(request):
+        lines[0] = dict(lines[0], waiting=[BOX])
+    changed_when_asked(editor, '**/api/queue/*/remove', remove, removed)
     choose(editor, printer())
     editor.evaluate("() => { location.hash = 'settings/queue'; }")
     editor.wait_for_selector('.q-card .q-row >> nth=2')
-    lines[0] = dict(lines[0], waiting=[BOX])
     editor.click('.q-card [data-remove="j2"]')
     editor.wait_for_function("() => document.querySelectorAll('.q-card .q-row').length === 2")
     assert [(r.method, r.url.split('/api')[1], r.headers.get('x-requested-with')) for r in removed] == [('POST', '/queue/j2/remove', 'XMLHttpRequest')]

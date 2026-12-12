@@ -224,6 +224,17 @@ def answer_lines(page, lines):
     page.route('**/api/queue/*/preview.png', lambda route: route.fulfill(body=png(120, 40), content_type='image/png'))
 
 
+def changed_when_asked(page, url, change, asked=None):
+    """A POST to url done, the queue changed by change(request) only then, as
+    the server does: a read of the queue before still has it as it was."""
+    def handle(route):
+        if asked is not None:
+            asked.append(route.request)
+        change(route.request)
+        route.fulfill(json={'success': True})
+    page.route(url, handle)
+
+
 # Whether what is at the middle of the queue belongs to selector, i.e. is above it
 COVERED = """sel => { const r = document.querySelector('#queue').getBoundingClientRect();
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -301,12 +312,11 @@ def test_a_waiting_label_is_removed_with_its_button(editor):  # noqa: F811
     lines = {None: line(SHELF, [JAR, BOX])}
     answer_lines(editor, lines)
     removed = []
-    editor.route('**/api/queue/*/remove', lambda route: (removed.append(route.request), route.fulfill(json={'success': True})))
+    changed_when_asked(editor, '**/api/queue/*/remove', lambda request: lines.update({None: line(SHELF, [BOX])}), removed)
     choose(editor, printer(printing=True, waiting=2))
     editor.click('#queue [aria-expanded]')
     button = editor.locator('#queue .q-row >> nth=0 >> button')
     assert (button.get_attribute('title'), button.get_attribute('aria-label')) == ('Remove from the queue', 'Remove from the queue')
-    lines[None] = line(SHELF, [BOX])
     button.click()
     editor.wait_for_function("() => document.querySelectorAll('#queue .q-row').length === 1")
     assert [(r.method, r.url.split('/api')[1], r.headers.get('x-requested-with')) for r in removed] == [
@@ -319,12 +329,12 @@ def test_a_held_queue_continues(editor):  # noqa: F811
     lines = {None: line(None, [JAR, BOX], 'The tape is used up')}
     answer_lines(editor, lines)
     continued = []
-    editor.route('**/api/queue/continue', lambda route: (continued.append(route.request), route.fulfill(json={'success': True})))
+    changed_when_asked(editor, '**/api/queue/continue',
+                       lambda request: lines.update({None: line(queued('j2', 'Spice jar', state='printing'), [BOX])}), continued)
     choose(editor, printer(waiting=2, held=True))
     editor.wait_for_selector('#queue:not([hidden])')
     assert editor.inner_text('#queue .q-line > span') == 'Not printed: The tape is used up. 2 waiting.'
     assert editor.locator('#print:text-is("Print")').count() == 1
-    lines[None] = line(queued('j2', 'Spice jar', state='printing'), [BOX])
     editor.click('#queue button:text-is("Continue")')
     editor.wait_for_selector('#queue .q-line > span:text-is("Printing Spice jar")')
     assert [(r.method, parse_qs(r.post_data)['printer'], r.headers.get('x-requested-with')) for r in continued] == [
@@ -335,7 +345,12 @@ def test_a_waiting_label_is_removed_from_a_held_line(editor):  # noqa: F811
     # Removing the last one ends the hold, as the server does
     lines = {None: line(None, [JAR, BOX], 'The tape is used up')}
     answer_lines(editor, lines)
-    editor.route('**/api/queue/*/remove', lambda route: route.fulfill(json={'success': True}))
+
+    def remove(request):
+        job_id = request.url.rsplit('/', 2)[-2]
+        waiting = [j for j in lines[None]['waiting'] if j['id'] != job_id]
+        lines[None] = line(None, waiting, 'The tape is used up') if waiting else line()
+    changed_when_asked(editor, '**/api/queue/*/remove', remove)
     choose(editor, printer(waiting=2, held=True))
     editor.wait_for_selector('#queue .held [aria-expanded="false"]:text-is("2 waiting")')
     editor.eval_on_selector('#queue [role=alert]', 'e => { e.dataset.kept = "1"; }')
@@ -344,11 +359,9 @@ def test_a_waiting_label_is_removed_from_a_held_line(editor):  # noqa: F811
     # Opened in place: the hold is not told again
     assert editor.eval_on_selector('#queue [role=alert]', 'e => e.dataset.kept') == '1'
     assert editor.locator('#queue button:text-is("Continue")').count() == 1
-    lines[None] = line(None, [BOX], 'The tape is used up')
     editor.click('#queue [data-remove="j2"]')
     editor.wait_for_selector('#queue [role=alert]:text-is("Not printed: The tape is used up. 1 waiting.")')
     assert editor.locator('#queue .q-row b').all_inner_texts() == ['Box 7']
-    lines[None] = line()
     editor.click('#queue [data-remove="j3"]')
     editor.wait_for_selector('#queue', state='hidden')
     assert editor.locator('#print:text-is("Print")').count() == 1
