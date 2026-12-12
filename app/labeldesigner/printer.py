@@ -470,7 +470,7 @@ _cached_hints = []
 _cached_unknown = []
 
 
-def _usblp_printers() -> tuple[dict[str, tuple | None], list[dict], list[str]]:
+def _usblp_printers() -> tuple[dict[str, tuple], list[dict], list[str]]:
     """usblp's devices to ask, the label printers no driver prints on and hints
     for the rest. Brother's status request goes only to Brother printers of
     its raster commands: another printer may print it, a receipt printer cuts."""
@@ -483,8 +483,8 @@ def _usblp_printers() -> tuple[dict[str, tuple | None], list[dict], list[str]]:
 
 def _sort_usb(spec: str, device_id: str, asked: dict, other: list, hints: list):
     """Sorts a printer on usblp or PyUSB into those to ask, with their driver
-    and model where a driver knows them, the label printers no driver prints
-    on and the hints for the rest."""
+    and model, Unknown where no driver knows it, the label printers no driver
+    prints on and the hints for the rest. device_id: the one read already."""
     fields = devices.device_id_fields(device_id)
     ids = devices.usb_ids(spec)
     # Before a driver is looked for: an office printer gets no request of one
@@ -492,7 +492,7 @@ def _sort_usb(spec: str, device_id: str, asked: dict, other: list, hints: list):
         logger.debug('Not asking %s, an office printer', spec)
         return
     # As any other printer the search finds: the model it names is no configured one
-    driver, found = drivers.resolve(spec, 'Unknown')
+    driver, found = drivers.resolve(spec, 'Unknown', device_id=device_id)
     # On PyUSB only where its driver reaches it, a VC-500W only through usblp
     if spec.startswith('usb://') and not any(pattern.fullmatch(spec) for pattern in driver.device_patterns):
         return
@@ -502,7 +502,7 @@ def _sort_usb(spec: str, device_id: str, asked: dict, other: list, hints: list):
         # Other devices have its IDs too, see Driver.usb_serial_ids: printed on only where configured
         logger.debug('Not asking %s, a serial port printed on only where configured', spec)
     elif unknown.asks_brother(device_id, ids):
-        asked[spec] = None
+        asked[spec] = driver, found
     elif unknown.label_printer(fields, ids):
         other.append(unknown.on_usb(device_id, ids))
     else:
@@ -747,7 +747,7 @@ def get_ptr_status(config: Config, added=()):
                             # The configured model need not be the model of this
                             # printer. If it is busy before it ever answered, its
                             # model is unknown.
-                            driver, model = resolved or drivers.resolve(spec, 'Unknown')
+                            driver, model = resolved
                             printer_state = driver.status(spec, model)
                             printer_state.setdefault('path', spec)
                             found_list.append(printer_state)

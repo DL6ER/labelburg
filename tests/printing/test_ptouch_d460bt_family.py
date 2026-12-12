@@ -202,7 +202,7 @@ class Answering(UsbBrother):
         super().__init__(UNNAMED)
         self.messages = messages
 
-    def write(self, data: bytes):
+    def write(self, data: bytes, timeout=None, request=False):
         if len(data) <= 3:
             return super().write(data)
         for status_type, errors in self.messages:

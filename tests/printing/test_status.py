@@ -1,6 +1,7 @@
 """The status of a printer that answers late or only after a reset."""
 
 import functools
+import socket
 
 import pytest
 
@@ -14,7 +15,7 @@ class FakeSlowPrinter:
         self.response = response
         self.written = b''
 
-    def write(self, data: bytes):
+    def write(self, data: bytes, timeout=None, request=False):
         self.written += data
 
     def read(self, length: int) -> bytes:
@@ -52,7 +53,7 @@ class FakeHoldingPrinter:
         # With cleared_at, the error is cleared while that request waits
         self.cleared_at = None
 
-    def write(self, data: bytes):
+    def write(self, data: bytes, timeout=None, request=False):
         if data.endswith(b'\x1b\x69\x53'):
             if self.holding:
                 self.held += 1
@@ -218,8 +219,8 @@ def test_error_told_unasked_is_held(held, told):
     else:
         write, sent = held.write, []
 
-        def writing(data):
-            write(data)
+        def writing(data, timeout=None, request=False):
+            write(data, timeout, request)
             if held.held and not sent:
                 sent.append(error)
                 held.unread = bytes(error)
@@ -325,9 +326,9 @@ def polled(monkeypatch):
     printer.clock, printer.writes = clock, []
     write = printer.write
 
-    def writing(data):
+    def writing(data, timeout=None, request=False):
         printer.writes.append((clock.now, data))
-        write(data)
+        write(data, timeout, request)
     printer.write = writing
     printer.asked = lambda: [at for at, data in printer.writes if data.endswith(b'\x1b\x69\x53')]
     monkeypatch.setattr(usb, 'get_printer', lambda device: printer)
@@ -398,7 +399,7 @@ class FakeQL560:
     def __init__(self, clock):
         self.clock, self.writes, self.unread, self.reset = clock, [], b'', False
 
-    def write(self, data):
+    def write(self, data, timeout=None, request=False):
         self.writes.append((self.clock.now, data))
         if data.endswith(b'\x1b\x40'):
             self.reset = True
@@ -533,3 +534,71 @@ def test_every_error_has_its_own_words():
     from app.labeldesigner.drivers.brother import status
     assert sorted(status.ERROR_MESSAGES) == sorted(_raw_names())
     assert status.plain_errors(['Something new']) == [status.UNKNOWN_ERROR]
+
+
+class TakingOneRequest:
+    """A printer that takes the first status request, answers none and takes
+    nothing after it."""
+
+    def __init__(self):
+        self.tried = []
+
+    def write(self, data, timeout=None, request=False):
+        self.tried.append(data)
+        if len(self.tried) > 1:
+            raise socket.timeout('not sent')
+
+    def read(self, length=32):
+        return b''
+
+    def dispose(self):
+        pass
+
+
+def test_a_request_taken_before_a_retry_that_is_not_stays_outstanding(monkeypatch):
+    from app.labeldesigner.drivers.brother import usb
+    printer = TakingOneRequest()
+    monkeypatch.setattr(usb, 'get_printer', lambda device: printer)
+    monkeypatch.setattr(usb, 'get_status', functools.partial(usb.get_status, timeout=0.1))
+    monkeypatch.setattr(usb, 'OWED_WAIT', 0.1)
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            usb.query_status('file:///dev/usb/lp0')
+    # One request outstanding, the next poll sends none
+    assert printer.tried == [b'\x1b\x69\x53', b'\x00' * 200 + b'\x1b\x40']
+
+
+@pytest.mark.parametrize('given_up, opened_again', [(False, True), (True, False)], ids=['kept', 'given up'])
+def test_a_printer_that_takes_no_status_request_over_a_link_given_up_is_not_opened_again_for_a_while(
+        monkeypatch, given_up, opened_again):
+    # Over USB/IP each try gives up the link, whose host resets the printer
+    from app.labeldesigner.drivers import backends
+    from app.labeldesigner.drivers.brother import usb
+    printer, opened = TakingOneRequest(), []
+    printer.tried.append(None)
+    monkeypatch.setattr(usb, 'get_printer', lambda device: opened.append(device) or printer)
+    monkeypatch.setattr(usb, 'get_status', functools.partial(usb.get_status, timeout=0.1))
+    monkeypatch.setattr(backends, 'given_up', lambda printer: given_up)
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            usb.query_status('file:///dev/usb/lp0')
+    assert len(opened) == 1 + opened_again
+    # Asked again after a while
+    monkeypatch.setattr(usb, 'ASK_AGAIN', 0)
+    with pytest.raises(TimeoutError):
+        usb.query_status('file:///dev/usb/lp0')
+    assert len(opened) == 2 + opened_again
+
+
+@pytest.mark.parametrize('given_up, owed', [(False, 1), (True, 0)], ids=['kept', 'given up'])
+def test_a_request_before_a_retry_not_taken_is_owed_unless_the_link_was_given_up(monkeypatch, given_up, owed):
+    # Over USB/IP the host resets the printer as the link is given up
+    from app.labeldesigner.drivers import backends
+    from app.labeldesigner.drivers.brother import usb
+    printer = TakingOneRequest()
+    monkeypatch.setattr(usb, 'get_printer', lambda device: printer)
+    monkeypatch.setattr(usb, 'get_status', functools.partial(usb.get_status, timeout=0.1))
+    monkeypatch.setattr(backends, 'given_up', lambda printer: given_up)
+    with pytest.raises(TimeoutError):
+        usb.query_status('file:///dev/usb/lp0')
+    assert usb._unanswered['/dev/usb/lp0'] == owed and usb._outstanding('/dev/usb/lp0')

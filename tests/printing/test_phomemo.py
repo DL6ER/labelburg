@@ -8,10 +8,8 @@ import json
 import os
 import socket
 import struct
-import sys
 import termios
 import time
-import types
 
 import pytest
 from PIL import Image, ImageOps
@@ -22,6 +20,7 @@ from app.labeldesigner.drivers import backends, devices, phomemo, transports
 from app.labeldesigner.drivers.phomemo import protocol
 from app.labeldesigner.label import LabelOrientation
 from tests.helpers import make_client, outcome
+from tests.printing.test_usb_backends import Device, _stuck, pyusb  # noqa: F401
 
 MAC = '00:00:5E:00:53:01'
 DEVICE = f'bt://{MAC}'
@@ -441,26 +440,19 @@ def test_status_query_a_link_on_usb_or_a_serial_port_does_not_take_in_time_tells
 
 
 @pytest.fixture
-def pyusb_timeout(monkeypatch):
-    """PyUSB's timeout of a transfer, an OSError with ETIMEDOUT but no
-    TimeoutError, as its usb.core raises it."""
-    from tests.printing.test_usb_backends import USBTimeoutError
-    monkeypatch.setitem(sys.modules, 'usb.core', types.SimpleNamespace(USBTimeoutError=USBTimeoutError))
-    return USBTimeoutError(errno.ETIMEDOUT, 'Operation timed out')
+def stuck_on_usb(pyusb):  # noqa: F811
+    """An M110 on usb:// through PyUSB whose transfers time out, which
+    PyUSB raises as an OSError that is no TimeoutError."""
+    m110 = Device(0x8760, vendor=0x0493)
+    m110.endpoints[1].write = _stuck
+    pyusb.append(m110)
 
 
-def test_status_a_printer_on_usb_takes_not_in_time_through_pyusb_tells_busy(monkeypatch, pyusb_timeout):
-    printer = Unwritable()
-    printer.error = pyusb_timeout
-    monkeypatch.setattr(transports, 'usb_link', lambda device: printer)
+def test_status_a_printer_on_usb_takes_not_in_time_through_pyusb_tells_busy(stuck_on_usb):
     assert phomemo.DRIVER.status('usb://0x0493:0x8760', 'Phomemo/M110')['status_type'] == devices.BUSY_STATUS_TYPE
 
 
-def test_job_a_printer_on_usb_takes_no_more_of_through_pyusb_stalls(monkeypatch, pyusb_timeout):
-    class TakingNone(Fake):
-        def sendall(self, data, timeout=None, request=False):
-            raise pyusb_timeout
-    monkeypatch.setattr(transports, 'usb_link', lambda device: TakingNone())
+def test_job_a_printer_on_usb_takes_no_more_of_through_pyusb_stalls(stuck_on_usb):
     with pytest.raises(protocol.Stalled), protocol.connect('usb://0x0493:0x8760') as c:
         protocol.print_labels(c, [b'job'], lambda n: None)
 

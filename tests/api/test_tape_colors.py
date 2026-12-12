@@ -31,7 +31,7 @@ class FakePtouch:
     def __init__(self, status: bytes):
         self.status, self.unread = status, b''
 
-    def write(self, data: bytes):
+    def write(self, data: bytes, timeout=None, request=False):
         if data.endswith(b'\x1b\x69\x53'):
             self.unread += self.status
 

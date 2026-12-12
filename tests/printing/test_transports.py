@@ -431,7 +431,7 @@ def test_niimbot_that_is_a_serial_port_on_usb_is_found(pyusb, monkeypatch):
     monkeypatch.setattr(backends, '_shared_bus_ids', set)
     # The kernel's serial driver holds it, it is taken from it to print
     pyusb.extend([SerialDevice(0x0003), SerialDevice(0x0001, vendor=0x1234), _with_printer_interface(SerialDevice(0x0002, bound=()))])
-    found, _ = backends.found_printers(backends.listing())
+    found, _, _ = backends.found_printers(backends.listing())
     assert sorted(found) == [('usb://0x3513:0x0002/TEST0001', ''), ('usb://0x3513:0x0003/TEST0001', '')]
 
 

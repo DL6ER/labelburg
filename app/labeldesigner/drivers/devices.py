@@ -372,6 +372,9 @@ USB_DESCRIPTOR = '/sys/class/usbmisc/{name}/device/../{field}'
 
 # The device IDs of printers on usb://, which do not change, asked once
 _usb_device_ids: dict[str, str] = {}
+# The bus ID of the first device of each address several devices answered
+# to in the last search, see found_usb_printers()
+_usb_firsts: dict[str, str] = {}
 
 
 def _usb_key(device_specifier: str) -> str:
@@ -530,9 +533,21 @@ def usb_listing():
 def found_usb_printers(listed) -> tuple[list[tuple[str, str]], list[str]]:
     """The printers of the listing that no driver of the kernel holds, as
     usb://... with the device ID they told, those told kept, and the bus IDs
-    of those Linux shares over USB/IP."""
+    of those Linux shares over USB/IP. Of several devices on one address,
+    e.g. of the same IDs without a serial number, the first, which it opens."""
+    global _usb_firsts
     from . import backends
-    printers, shared = backends.found_printers(listed)
+    printers, shared, several = backends.found_printers(listed)
+    firsts = {_usb_key(spec): bus_id for spec, bus_id in several.items()}
+    # Such an address keeps the device ID of its first device only while
+    # that is the same one: else it may be of another device
+    for key, bus_id in firsts.items():
+        if not bus_id or _usb_firsts.get(key) != bus_id:
+            _usb_device_ids.pop(key, None)
+    # One that left an address of several devices may have been its first
+    for key in _usb_firsts.keys() - firsts.keys():
+        _usb_device_ids.pop(key, None)
+    _usb_firsts = firsts
     for spec, told in printers:
         if told:
             _usb_device_ids[_usb_key(spec)] = told

@@ -42,7 +42,7 @@ class ExclusiveUsbPrinter:
         self.is_open = True
         self.responses = []
 
-    def write(self, data):
+    def write(self, data, timeout=None, request=False):
         if data == b'\x1b\x69\x53':  # Status information request
             time.sleep(self.status_seconds)
             self.responses.append(_status_packet(0x00))
@@ -396,7 +396,7 @@ def test_only_status_errors_without_plain_words_are_logged_as_warnings(caplog):
 
 
 def test_print_error_of_the_printer_is_reported(client, monkeypatch):
-    def replace_media(self, data):
+    def replace_media(self, data, timeout=None, request=False):
         # Error information 2, bit 0: "Replace media error"
         packet = bytearray(_status_packet(0x02))
         packet[9] = 0x01
@@ -408,7 +408,7 @@ def test_print_error_of_the_printer_is_reported(client, monkeypatch):
 
 def test_error_of_a_job_is_told_until_it_is_cleared_at_the_printer(client, monkeypatch):
     # A QL-1100 answers no status request while it holds the error
-    def refused(self, data):
+    def refused(self, data, timeout=None, request=False):
         # Only the end of a job is answered, status requests and resets are not
         if data.endswith(b'\x1a'):
             # Error information 2, bit 0: "Replace media error"
@@ -425,7 +425,7 @@ def test_error_of_a_job_is_told_until_it_is_cleared_at_the_printer(client, monke
     response = client.post('/labeldesigner/api/print', data=EXAMPLE_FORMDATA)
     assert outcome(client, response) == ('failed', 'The printer reports: The loaded labels do not fit the job')
     # Cleared, asked again once the request it held counts as lost
-    monkeypatch.setattr(ExclusiveUsbPrinter, 'write', lambda self, data: self.responses.append(_status_packet(0x00)))
+    monkeypatch.setattr(ExclusiveUsbPrinter, 'write', lambda self, data, timeout=None, request=False: self.responses.append(_status_packet(0x00)))
     monkeypatch.setattr(usb, 'ASK_AGAIN', 0)
     assert client.get('/labeldesigner/api/printer_status').get_json()['errors'] == []
 
@@ -518,7 +518,7 @@ def test_printer_of_unknown_model_is_asked_before_printing(client, monkeypatch):
         packet[3], packet[4] = 0x34, 0x35
         return bytes(packet)
 
-    def answer(self, data):
+    def answer(self, data, timeout=None, request=False):
         self.responses += [ql700(0x00)] if data == b'\x1b\x69\x53' else [ql700(0x01), ql700(0x06)]
     monkeypatch.setattr(ExclusiveUsbPrinter, 'write', answer)
     queues = []
@@ -528,7 +528,7 @@ def test_printer_of_unknown_model_is_asked_before_printing(client, monkeypatch):
     assert outcome(client, client.post('/labeldesigner/api/print', data=data)) == ('printed', '')
     assert queues[0].model == 'QL-700'
     # One that tells no model this server knows
-    monkeypatch.setattr(ExclusiveUsbPrinter, 'write', lambda self, data: self.responses.append(_status_packet(0x00)))
+    monkeypatch.setattr(ExclusiveUsbPrinter, 'write', lambda self, data, timeout=None, request=False: self.responses.append(_status_packet(0x00)))
     response = client.post('/labeldesigner/api/print', data=data)
     assert (response.status_code, response.get_json()['message']) == (400, refusals.UNKNOWN_MODEL)
 
@@ -555,7 +555,7 @@ def test_detected_pt_e550w_prints(client, monkeypatch):
         packet[10], packet[11], packet[24], packet[25] = 12, 0x01, 0x01, 0x08  # 12 mm laminated, white, black text
         return bytes(packet)
 
-    def answer(self, data):
+    def answer(self, data, timeout=None, request=False):
         self.responses += [ptouch(0x00)] if data == b'\x1b\x69\x53' else [ptouch(0x01), ptouch(0x06)]
     monkeypatch.setattr(ExclusiveUsbPrinter, 'write', answer)
     _only_lp0(monkeypatch)

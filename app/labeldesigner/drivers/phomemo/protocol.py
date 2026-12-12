@@ -21,7 +21,7 @@ import struct
 import termios
 import time
 
-from .. import backends, devices, transports
+from .. import devices, transports
 
 DOTS_PER_MM = 8
 
@@ -262,7 +262,7 @@ class Connection:
             # transports._drops() tells it; else also that of a transfer on USB
             if self.kept and (type(e) is not socket.timeout or e.errno is not None):
                 raise
-            if not (isinstance(e, TimeoutError) or backends.is_usb_timeout(e)):
+            if not isinstance(e, TimeoutError):
                 raise
             # A kept connection may have taken a part, the next job's header would come after it
             if self.kept:

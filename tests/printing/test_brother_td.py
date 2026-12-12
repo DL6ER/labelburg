@@ -438,7 +438,7 @@ def test_labels_printed_through_the_api(clock, monkeypatch, tmp_path):
             super().__init__(clock, [])
             jobs.append(self)
 
-        def write(self, data):
+        def write(self, data, timeout=None, request=False):
             super().write(data)
             if self.written.endswith(b'\x1a' + ESC_I + b'\x61\xff'):
                 self.messages = page() * self.written.count(ESC_I + b'\x7a')
@@ -460,7 +460,7 @@ class _Answering:
     def __init__(self, status):
         self.status, self.unread = status, b''
 
-    def write(self, data):
+    def write(self, data, timeout=None, request=False):
         if data.endswith(ESC_I + b'\x53'):
             self.unread += self.status
 
@@ -514,7 +514,7 @@ def test_cuts_only_with_the_cutter_attached(clock, monkeypatch, tmp_path, attach
             super().__init__(clock, [])
             jobs.append(self)
 
-        def write(self, data):
+        def write(self, data, timeout=None, request=False):
             super().write(data)
             if self.written.endswith(b'\x1a' + ESC_I + b'\x61\xff'):
                 self.messages = page()
@@ -547,7 +547,7 @@ def test_fed_and_cut_only_with_the_cutter_attached(clock, monkeypatch, tmp_path,
             super().__init__(clock, [])
             jobs.append(self)
 
-        def write(self, data):
+        def write(self, data, timeout=None, request=False):
             super().write(data)
             if self.written.endswith(b'\x1a' + ESC_I + b'\x61\xff'):
                 self.messages = page()
@@ -679,7 +679,7 @@ def test_a_label_the_cutter_cuts_is_made_as_long_as_it_prints(clock, monkeypatch
             super().__init__(clock, [])
             jobs.append(self)
 
-        def write(self, data):
+        def write(self, data, timeout=None, request=False):
             super().write(data)
             if self.written.endswith(b'\x1a' + ESC_I + b'\x61\xff'):
                 self.messages = page() * self.written.count(ESC_I + b'\x7a')
@@ -730,7 +730,7 @@ def test_feed_reads_the_printer_settings_once(clock, monkeypatch, tmp_path):
         def __init__(self, device_specifier):
             super().__init__(clock, [])
 
-        def write(self, data):
+        def write(self, data, timeout=None, request=False):
             super().write(data)
             if self.written.endswith(b'\x1a' + ESC_I + b'\x61\xff'):
                 self.messages = page()
@@ -856,7 +856,7 @@ def test_a_cable_flag_is_shown_as_long_as_the_cutter_cuts_it(clock, monkeypatch,
             super().__init__(clock, [])
             jobs.append(self)
 
-        def write(self, data):
+        def write(self, data, timeout=None, request=False):
             super().write(data)
             if self.written.endswith(b'\x1a' + ESC_I + b'\x61\xff'):
                 self.messages = page()
@@ -882,7 +882,7 @@ def test_a_list_is_shown_and_printed_as_the_cutter_cuts_it(clock, monkeypatch, t
             super().__init__(clock, [])
             jobs.append(self)
 
-        def write(self, data):
+        def write(self, data, timeout=None, request=False):
             super().write(data)
             if self.written.endswith(b'\x1a' + ESC_I + b'\x61\xff'):
                 self.messages = page() * self.written.count(ESC_I + b'\x7a')

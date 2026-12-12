@@ -942,11 +942,11 @@ def test_found_on_usb_also_on_hid(pyusb, tmp_path, monkeypatch):
     # showing a USB drive only
     hid, held, drive = Device(0x1001, [8, 3], serial='A1'), Device(0x1004, [7, 8, 3], serial='B2'), Device(0x1005, [8], serial='C3')
     pyusb.extend([hid, held, drive])
-    assert backends.found_printers(backends.listing()) == ([('usb://0x0922:0x1001/A1', ''), ('usb://0x0922:0x1005/C3', '')], [])
+    assert backends.found_printers(backends.listing()) == ([('usb://0x0922:0x1001/A1', ''), ('usb://0x0922:0x1005/C3', '')], [], {})
     # Only those of a driver that lists them, see Driver.usb_hid_ids
     listed = labelmanager.DRIVER.usb_hid_ids
     monkeypatch.setattr(labelmanager.DRIVER, 'usb_hid_ids', frozenset())
-    assert backends.found_printers(backends.listing()) == ([], [])
+    assert backends.found_printers(backends.listing()) == ([], [], {})
     monkeypatch.setattr(labelmanager.DRIVER, 'usb_hid_ids', listed)
     monkeypatch.setattr(devices, 'found_usb_printers', FOUND_USB_PRINTERS)
     monkeypatch.setattr(devices, 'usb_listing', USB_LISTING)
@@ -975,7 +975,7 @@ def test_the_search_goes_through_the_usb_devices_once(pyusb, monkeypatch):
     find = usb.core.find
     monkeypatch.setattr(usb.core, 'find', lambda **kwargs: looked.append(kwargs) or find(**kwargs))
     # The one switched to printing is held by usblp
-    assert backends.found_printers(backends.listing()) == ([('usb://0x0922:0x1001/A1', '')], [])
+    assert backends.found_printers(backends.listing()) == ([('usb://0x0922:0x1001/A1', '')], [], {})
     assert len(looked) == 1
 
 
