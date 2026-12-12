@@ -220,7 +220,8 @@ class Connection:
             transports.release(self.device, self.s)
             return
         if self.serial:
-            # However the job or status ended, a job's labels were drained, see _drain()
+            # However the job or status ended: a job's labels were drained, see
+            # _drain(), or it failed and what is left is dropped
             self.s.close(drop=True)
         else:
             self.s.close()

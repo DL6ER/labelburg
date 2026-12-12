@@ -177,7 +177,7 @@ class Connection:
         if isinstance(self.s, (transports.LeLink, transports.RfcommLink)):
             transports.release(self.device, self.s)
             return
-        if isinstance(self.s, transports.SerialLink):
+        if self.serial:
             # The close waits up to 30 s for what a printer that failed or
             # stopped answering left queued; one that printed is let drain
             self.s.close(drop=failed is not None or self.unanswered)
@@ -189,6 +189,11 @@ class Connection:
     unread = ()
     # Whether a packet went unanswered, also where the caller went on
     unanswered = False
+
+    @property
+    def serial(self) -> bool:
+        """Whether the printer is on a serial port, see transports.SerialLink."""
+        return isinstance(self.s, transports.SerialLink)
 
     def send(self, data: bytes):
         self.unread = []
@@ -221,7 +226,7 @@ class Connection:
                 break
             if not data:
                 # A serial port that hung up, e.g. the printer unplugged: gone, not silent
-                if isinstance(self.s, transports.SerialLink):
+                if self.serial:
                     raise transports.HungUp()
                 break
             self.unread, self.received = parse(self.received + data)
