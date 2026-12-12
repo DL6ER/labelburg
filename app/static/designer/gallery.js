@@ -15,7 +15,9 @@ import { paperLine, openSheet, sheetShown, chosenSheet } from './sheet.js';
 
 let ctx = null;
 // printed: the labels printed as the server lists them, null where it keeps none
-const G = { cat: 'saved', fitsOnly: true, typed: '', typedCat: false, sel: null, printed: [] };
+// hand: the blanks of the label shown set by hand, which the text typed does
+// not change; follow: puts the text typed into the label shown
+const G = { cat: 'saved', fitsOnly: true, typed: '', typedCat: false, sel: null, hand: {}, follow: null, printed: [] };
 
 // When a saved label was saved, e.g. "today, 14:05", "Nov 3"
 function savedWhen(mtime) {
@@ -36,16 +38,18 @@ export function savedSub(it) {
 const typedLines = () => G.typed.split('\n').map(t => t.trim()).filter(Boolean).map(t => t.replace(/\[([^\]\n]+)\]/g, (m, n) => templateOf(n)));
 // The text typed goes into the blanks of a template, or into its lines if
 // it has no blanks, as applyTyped() does
-function applyTyped(item, design, values) {
+// hand: blanks set by hand, which keep their values, the text typed passes over them
+function applyTyped(item, design, values, hand = {}) {
     values = values || defaults({ design });
-    const typed = typedLines();
+    const typed = typedLines(), blanks = blanksOf(design), byHand = b => Object.hasOwn(hand, b);
     if (typed.length && ['demo', 'saved'].includes(item.kind)) {
-        const blanks = blanksOf(design);
         if (blanks.length) {
             let k = 0;
-            for (const b of blanks) if (fieldType({ design }, b) === 'text' && k < typed.length) values[b] = typed[k++];
+            for (const b of blanks) if (!byHand(b) && fieldType({ design }, b) === 'text' && k < typed.length) values[b] = typed[k++];
         } else typed.forEach((t, i) => { if (design.text[i]) design.text[i].text = t; });
     }
+    // Also over the blanks the lines typed brought in
+    for (const b of blanksOf(design)) if (byHand(b)) values[b] = hand[b];
     return { design, values };
 }
 // The six looks: the text typed as a label of its own
@@ -70,14 +74,16 @@ const LOOKS = [
         d.text = lines.map((t, i) => L(t, i ? 60 : 100, i === 0, 'left'));
     }],
 ];
+// Look i of the text typed, null where there is none
+function lookItem(i, lines = typedLines()) {
+    if (!lines.length || !LOOKS[i]) return null;
+    const [name, make] = LOOKS[i], design = baseDesign(S.tape);
+    make(lines, design);
+    return { kind: 'look', id: 'look' + i, look: i, title: name, design, size: S.tape, sub: 'Your text' };
+}
 function lookItems() {
     const lines = typedLines();
-    if (!lines.length) return [];
-    return LOOKS.map(([name, make], i) => {
-        const design = baseDesign(S.tape);
-        make(lines, design);
-        return { kind: 'look', id: 'look' + i, title: name, design, size: S.tape, sub: 'Your text' };
-    });
+    return lines.length ? LOOKS.map((_, i) => lookItem(i, lines)) : [];
 }
 // Ctrl Enter prints the text typed in the first look; one with blanks asks
 // for them first
@@ -111,17 +117,18 @@ export function mountGallery(context) { ctx = context; }
 
 export function openTemplates(cat) {
     if (cat) { G.cat = cat; G.typedCat = false; }
-    G.sel = null;
+    unselect();
     openLayer(`<div class="dialog wide tpl" role="dialog" aria-label="Templates">
         <div class="dialog-h"><h2>Templates</h2>
             <textarea class="in tpl-typed" id="tplText" rows="1" placeholder="What should the label say? Type it to see it in the templates" aria-label="Text for the templates" spellcheck="false">${esc(G.typed)}</textarea>
             <div class="tpl-bar" id="tplBar"></div><button class="iconbtn" type="button" data-close aria-label="Close">${icon('x', '')}</button></div>
         <div class="tpl-body"><nav class="tpl-nav" id="tplNav" aria-label="Label groups"></nav><div class="tpl-grid" id="tplGrid"></div><aside class="tpl-detail" id="tplDetail" hidden></aside></div></div>`, 'center',
-    () => { if (/^#(templates|fill)/.test(location.hash)) history.replaceState(null, '', '#edit'); });
+    () => { unselect(); if (/^#(templates|fill)/.test(location.hash)) history.replaceState(null, '', '#edit'); });
     const typed = $('#tplText');
     const grow = () => { typed.rows = Math.min(4, Math.max(1, typed.value.split('\n').length)); };
     grow();
-    const later = debounce(() => { drawGrid(); if (G.sel) showDetail(G.sel); }, 250);
+    // The label shown follows the text in place
+    const later = debounce(() => { drawGrid(); if (G.follow) G.follow(); }, 250);
     typed.addEventListener('input', () => { G.typed = typed.value; G.typedCat = !!typedLines().length; grow(); later(); });
     typed.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!e.repeat) printFirstLook(); } });
     drawTemplates();
@@ -184,7 +191,10 @@ const printedItems = () => (G.printed || []).map(h => ({ kind: 'printed', id: h.
 
 // Saved labels and those with the text typed are drawn here, ready-made
 // ones as typed and printed ones come from the server
-const typedThumb = item => (design, values) => applyTyped(item, clone(design), values);
+const typedThumb = item => (design, values) => applyTyped(item, clone(design), values, handOf(item));
+// The same label, e.g. drawn anew; the blanks set by hand in it where it is shown
+const keyOf = item => item.kind + ':' + item.id;
+const handOf = item => (G.sel && keyOf(G.sel) === keyOf(item) ? G.hand : {});
 let shownItems = [];
 function drawGrid() {
     const grid = $('#tplGrid');
@@ -193,7 +203,7 @@ function drawGrid() {
     const items = shownItems = gridItems(), typed = typedLines().length > 0;
     const shot = (it, i) => it.kind === 'printed' ? (it.entry.preview ? previewImg(it.entry.preview, it.entry.label_size, ' loading="lazy" alt=""') : '')
         : it.kind === 'demo' && !typed ? previewImg(thumbUrl(it), it.size, ' loading="lazy" alt=""') : `<img alt="" data-thumb="${esc(i)}">`;
-    grid.innerHTML = items.length ? items.map((it, i) => `<button type="button" class="thumb${G.sel && G.sel.kind === it.kind && G.sel.id === it.id ? ' sel' : ''}" data-i="${esc(i)}"><span class="bed">${shot(it, i)}</span>
+    grid.innerHTML = items.length ? items.map((it, i) => `<button type="button" class="thumb${G.sel && keyOf(G.sel) === keyOf(it) ? ' sel' : ''}" data-i="${esc(i)}"><span class="bed">${shot(it, i)}</span>
         <b>${esc(it.title)}</b><small>${esc(it.kind === 'saved' ? savedSub(it) : placed(it.size) ? 'Made for ' + sizeName(it.size) : it.sub || '')}</small></button>`).join('')
         : `<p class="muted pad">${G.typedCat ? 'No template matches the text.' : G.cat === 'saved' ? 'Labels you save show up here.' : G.cat === 'printed' ? 'Labels you print show up here.' : 'No labels here.'}</p>`;
     grid.scrollTop = 0;
@@ -207,8 +217,11 @@ const RESULT = { printed: 'Printed', failed: 'Not printed', unknown: 'Maybe not 
 function selectItem(item) {
     const box = $('#tplDetail');
     if (!box) return null;
+    const key = keyOf(item);
+    if (!G.sel || keyOf(G.sel) !== key) G.hand = {};
     G.sel = item;
-    $$('#tplGrid .thumb').forEach(b => b.classList.toggle('sel', shownItems[+b.dataset.i] === item));
+    G.follow = null;
+    $$('#tplGrid .thumb').forEach(b => b.classList.toggle('sel', keyOf(shownItems[+b.dataset.i]) === key));
     $('.tpl').classList.add('has-detail');
     box.hidden = false;
     return box;
@@ -243,10 +256,12 @@ function showPrinted(item) {
     $$('[data-cp]', box).forEach(b => b.onclick = () => { $('#tplCopies').value = copiesOf(S.tape, +b.dataset.cp); });
     $('#tplPrint').onclick = () => printKeptAgain(h, printedDone, { copies: copiesOf(S.tape) });
 }
-async function showDetail(item, values = null) {
+// hand: blanks given as set by hand, e.g. by an address
+async function showDetail(item, values = null, hand = {}) {
     if (item.kind === 'printed' && !item.entry.open) { showPrinted(item); return; }
     const box = selectItem(item);
     if (!box) return;
+    Object.assign(G.hand, hand);
     box.innerHTML = `<div class="dialog-h"><h3>${esc(item.title)}</h3><span class="sp"></span><button class="iconbtn" type="button" data-unsel aria-label="Close">${icon('x', '')}</button></div><p class="muted">Loading...</p>`;
     $('[data-unsel]', box).onclick = hideDetail;
     let design;
@@ -255,18 +270,29 @@ async function showDetail(item, values = null) {
         if (item.kind === 'printed' && !item.opened) item.opened = await keptLabel(item.entry);
         design = clone(item.kind === 'printed' ? item.opened.design : await itemDesign(item));
     } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
-    if (G.sel !== item) return;
+    // Chosen anew or Templates closed meanwhile
+    if (G.sel !== item || !box.isConnected) return;
     const starts = defaults({ design });
     // A label printed shows the days its date blanks showed as it printed
     const printedDates = item.kind === 'printed' ? item.opened.printedDates : {};
-    const work = applyTyped(item, design, values || item.values || Object.assign({}, starts, printedDates));
-    const blanks = blanksOf(work.design), saved = item.kind === 'saved', before = item.kind === 'printed' ? item.entry : null;
+    // The label with the text typed now and the blanks set by hand, a look as
+    // the one of the text; null for a look while there is no text
+    const base = clone(design), opened = Object.assign({}, values || item.values || Object.assign({}, starts, printedDates));
+    const typedInto = () => {
+        const look = item.kind === 'look' && lookItem(item.look);
+        if (item.kind === 'look' && !look) return null;
+        const next = applyTyped(item, clone(look ? look.design : base), Object.assign({}, opened), G.hand);
+        next.values = Object.assign(defaults({ design: next.design }), next.values);
+        return next;
+    };
+    const work = typedInto() || { design: base, values: Object.assign({}, opened) };
+    const saved = item.kind === 'saved', before = item.kind === 'printed' ? item.entry : null;
     box.innerHTML = `<div class="dialog-h"><h3>${esc(item.title)}</h3><span class="sp"></span><button class="iconbtn" type="button" data-unsel aria-label="Close">${icon('x', '')}</button></div>
         <div class="tpl-shot"><img alt="Preview" id="tplShot"></div>
         ${placed(work.design.label_size) ? `<p class="mnote">${icon('warn')}<span>Made for ${esc(sizeName(work.design.label_size))}, prints on the ${esc(sizeName(S.tape))}</span></p>` : ''}
-        ${blanks.length ? `<div class="tpl-fields" id="tplFields">${blanks.map((b, i) => blankField({ design: work.design }, b, work.values[b], i)).join('')}</div>` : ''}
+        <div class="tpl-fields" id="tplFields" hidden></div>
         <div class="tpl-print">${copiesHTML(before ? before.copies || 1 : 1)}
-            <button class="btn primary" type="button" id="tplPrint"${before && !before.again ? ` disabled title="${esc(IMAGE_GONE)}"` : ''}>${icon(before ? 'refresh' : 'printer')}${before ? 'Print again' : blanks.length ? 'Fill in and print' : 'Print'}</button></div>
+            <button class="btn primary" type="button" id="tplPrint"${before && !before.again ? ` disabled title="${esc(IMAGE_GONE)}"` : ''}>${before ? `${icon('refresh')}Print again` : ''}</button></div>
         ${before ? '<div class="tpl-ask" id="tplAsk" role="group" aria-label="Print again" hidden></div>' : ''}
         <p class="mnote sheetnote" id="tplSheet" hidden></p>
         <div class="tpl-acts">
@@ -329,14 +355,37 @@ async function showDetail(item, values = null) {
         const entry = await printJob({ title: item.title, design: work.design, values: now, copies, source: { kind: item.kind, id: item.id } }, null, undefined, () => {
             accepted();
             // Ready for the next one: the first text blank is emptied, unless typed into meanwhile
-            if (saved && first && first.isConnected && first.value === typed) { first.value = ''; work.values[first.dataset.blank] = ''; first.focus(); later(); }
+            if (saved && first && first.isConnected && first.value === typed) { first.value = opened[first.dataset.blank] = work.values[first.dataset.blank] = ''; delete G.hand[first.dataset.blank]; first.focus(); later(); }
         });
         if (!untold(entry)) toast(entry.state === 'printed' ? `${RESULT.printed} ${copies === 1 ? '1 label' : copies + ' labels'}: ${entryName(entry)}` : `${RESULT[entry.state]}: ${entry.message}`, null, 6000);
     };
-    $$('#tplFields [data-blank]').forEach(inp => {
-        inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', () => { work.values[inp.dataset.blank] = inp.value; later(); });
-        inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) print(); } });
-    });
+    // The fields of its blanks, drawn again only where the blanks change
+    const drawFields = () => {
+        const blanks = blanksOf(work.design), fields = $('#tplFields');
+        fields.innerHTML = blanks.map((b, i) => blankField({ design: work.design }, b, work.values[b], i)).join('');
+        fields.hidden = !blanks.length;
+        if (!before) $('#tplPrint').innerHTML = `${icon('printer')}${blanks.length ? 'Fill in and print' : 'Print'}`;
+        $$('[data-blank]', fields).forEach(inp => {
+            inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', () => { work.values[inp.dataset.blank] = G.hand[inp.dataset.blank] = inp.value; later(); });
+            inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) print(); } });
+        });
+    };
+    drawFields();
+    // The text typed later goes into it in place, its copies, focus and what
+    // is open stay
+    G.follow = () => {
+        if (!box.isConnected || G.sel !== item) return;
+        const next = typedInto();
+        // A look stays as it is while there is no text
+        if (!next) return;
+        // Its values and lines, not its pictures
+        if (JSON.stringify([next.values, next.design.text]) === JSON.stringify([work.values, work.design.text])) return;
+        const fieldsChange = blanksOf(next.design).join('\n') !== blanksOf(work.design).join('\n');
+        Object.assign(work, next);
+        if (fieldsChange) drawFields();
+        else $$('#tplFields [data-blank]').forEach(inp => { const v = work.values[inp.dataset.blank] ?? ''; if (inp.value !== v) inp.value = v; });
+        later();
+    };
     $$('[data-cp]', box).forEach(b => b.onclick = () => { $('#tplCopies').value = copiesOf(onTape(work.design).label_size, +b.dataset.cp); later(); });
     $('#tplCopies').addEventListener('input', later);
     const fillTo = n => { $('#tplCopies').value = n; shot(); };
@@ -358,6 +407,7 @@ async function showDetail(item, values = null) {
                 design = applyTyped(open, clone(now.design), clone(work.values)).design;
             } catch (e) { toast(e.message); return; }
         }
+        unselect();
         closeLayer(true);
         // A label printed opens as the saved label it was printed from, its
         // days as printed following the day again
@@ -374,8 +424,13 @@ async function showDetail(item, values = null) {
     const first = $('#tplFields input');
     if (first && values) first.focus();
 }
+// No label shown, nothing set in it, nothing following the text
+function unselect() {
+    G.sel = G.follow = null;
+    G.hand = {};
+}
 function hideDetail() {
-    G.sel = null;
+    unselect();
     const box = $('#tplDetail');
     if (box) { box.hidden = true; box.innerHTML = ''; }
     const tpl = $('.tpl');
@@ -480,13 +535,14 @@ export async function openFill(name, params) {
     const item = savedItem(s);
     let design;
     try { design = await itemDesign(item); } catch (e) { toast(e.message); return; }
-    const values = defaults({ design });
+    const values = defaults({ design }), given = {};
     for (const [k, v] of params.entries()) {
         if (!blanksOf(design).includes(k)) continue;
         if (fieldType({ design }, k) === 'choice' && !blankChoices({ design }, k).includes(v)) { toast(`"${v}" is none of the choices for ${k}.`); continue; }
-        values[k] = v;
+        values[k] = given[k] = v;
     }
     G.typed = '';
     openTemplates('saved');
-    showDetail(item, values);
+    // Given by the address, as if set by hand
+    showDetail(item, values, given);
 }
