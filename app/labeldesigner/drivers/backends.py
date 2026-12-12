@@ -15,6 +15,7 @@ import select
 import socket
 import struct
 import sys
+import threading
 import time
 from typing import NamedTuple
 
@@ -352,13 +353,50 @@ class UsbipPrinter(Printer):
     write_timeout = 15.
 
     def __init__(self, device_specifier: str):
+        self.device_specifier = device_specifier
         self.dev = usbip.connect(device_specifier)
+        # Whether the first write runs, and set once it ended, see _read()
+        self._first_running = False
+        self._first_ended = threading.Event()
 
     def _write(self, data: bytes, timeout: float | None = None, request: bool = False):
-        self.dev.write(data, self.write_timeout if timeout is None else timeout, request)
+        timeout = self.write_timeout if timeout is None else timeout
+        deadline = time.monotonic() + timeout
+        first = self._first_running = not self._first_ended.is_set()
+        try:
+            self.dev.write(data, deadline - time.monotonic(), request)
+        except usbip.Unsent:
+            # Given up for a request before: nothing of this went out yet,
+            # so all of it goes out on a new connection, in the same time
+            if not first:
+                raise
+            try:
+                self.dev = usbip.connect(self.device_specifier, deadline)
+            except TimeoutError as e:
+                # Not a printer that took nothing of it, which drivers tell as
+                # stalled or busy: Unsent is no TimeoutError
+                raise usbip.Unsent(errno.ETIMEDOUT, 'The printer was not reached again in time') from e
+            # Data that ends right after its first piece would leave a part of
+            # it in the printer; a request stays submitted, see SharedPrinter.write()
+            if not request and deadline - time.monotonic() < timeout / 2:
+                raise usbip.Unsent(errno.ETIMEDOUT, 'The printer was reached again too late to send it')
+            self.dev.write(data, deadline - time.monotonic(), request)
+        finally:
+            self._first_running = False
+            self._first_ended.set()
 
     def _read(self, length: int) -> bytes:
-        return self.dev.read(length, self.read_timeout)
+        dev = self.dev
+        try:
+            return dev.read(length, self.read_timeout)
+        except OSError:
+            # Given up while the first write runs: it raises the error, or
+            # goes on with a new connection, read from then
+            if dev.broken and self._first_running:
+                self._first_ended.wait()
+            if dev is not self.dev:
+                return b''
+            raise
 
     def _dispose(self):
         usbip.release(self.dev)

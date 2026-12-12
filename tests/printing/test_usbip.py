@@ -315,6 +315,153 @@ def test_printer_that_takes_no_data(host, monkeypatch):
     assert host.devices[0].imports == 2
 
 
+@pytest.mark.parametrize('busid', ['', '1-1'])
+def test_printer_is_imported_again_right_after_its_connection_failed(host, busid):
+    # The host tells it used, and lists it no longer, until it noticed the closed connection
+    host.release_after = 0.3
+    FakeQL(host.devices[0])
+    usb.query_status(host.address(busid))
+    usbip.connect(host.address(busid))._fail(OSError(errno.EIO, 'Writing to the printer failed (-71)'))
+    assert usb.query_status(host.address(busid))['errors'] == []
+    assert host.devices[0].imports == 2 and not usbip.unreachable(host.address(busid))
+
+
+def test_printer_another_client_took_is_not_waited_for(host):
+    FakeQL(host.devices[0])
+    given_up = usbip.connect(host.address('1-1'))
+    given_up.close()
+    deadline = time.monotonic() + 5
+    while host.devices[0].used and time.monotonic() < deadline:
+        time.sleep(0.01)
+    other = usbip.SharedPrinter(host.address('1-1'))
+    try:
+        given_up.given_up -= usbip.RELEASE_WAIT
+        started = time.monotonic()
+        with pytest.raises(OSError) as error:
+            usbip.connect(host.address('1-1'))
+        assert error.value.errno == errno.EBUSY and time.monotonic() - started < 1
+    finally:
+        other.close()
+
+
+def test_printer_let_go_is_imported_again_right_after(host):
+    host.release_after = 0.3
+    FakeQL(host.devices[0])
+    usbip.connect(host.address())
+    usbip.disconnect(host.address())
+    assert usb.query_status(host.address())['errors'] == []
+    assert host.devices[0].imports == 2 and not usbip.unreachable(host.address())
+
+
+def test_printer_shared_at_another_bus_id_right_after_its_connection_failed(host):
+    # E.g., plugged in again at another port of the host
+    FakeQL(host.devices[0])
+    usbip.connect(host.address())._fail(OSError(errno.ENODEV, 'Writing to the printer failed, the printer is gone (-19)'))
+    deadline = time.monotonic() + 5
+    while host.devices[0].used and time.monotonic() < deadline:
+        time.sleep(0.01)
+    host.devices[0].busid = '1-2'
+    assert usb.query_status(host.address())['errors'] == []
+    assert host.devices[0].imports == 2
+
+
+def test_printer_plugged_in_again_at_another_bus_id_is_told_from_another_printer(host):
+    host.devices.append(SharedDevice(busid='1-2', product=0x2100, device_id=VC500W_ID))
+    FakeQL(host.devices[0])
+    usbip.connect(host.address())._fail(OSError(errno.ENODEV, 'Writing to the printer failed, the printer is gone (-19)'))
+    deadline = time.monotonic() + 5
+    while host.devices[0].used and time.monotonic() < deadline:
+        time.sleep(0.01)
+    # Listed after the other printer once it is plugged in again
+    ql = host.devices.pop(0)
+    ql.busid = '1-3'
+    host.devices.append(ql)
+    assert usbip.connect(host.address()).busid == '1-3'
+
+
+def test_printer_plugged_out_is_not_taken_for_another_one_of_other_ids(host, monkeypatch):
+    # E.g., a VC-500W, then a QL-1100 listed once the first is gone. Not
+    # plugged in again while it is waited for.
+    monkeypatch.setattr(usbip, 'RELEASE_WAIT', 0.5)
+    host.devices.insert(0, SharedDevice(busid='1-1', product=0x2100, device_id=VC500W_ID))
+    host.devices[1].busid = '1-2'
+    FakeQL(host.devices[1])
+    usbip.connect(host.address())._fail(OSError(errno.ENODEV, 'Writing to the printer failed, the printer is gone (-19)'))
+    deadline = time.monotonic() + 5
+    while host.devices[0].used and time.monotonic() < deadline:
+        time.sleep(0.01)
+    host.devices[0].unplug()
+    with pytest.raises(usbip.NotShared):
+        usbip.connect(host.address())
+    assert host.devices[1].imports == 0
+
+
+def test_printer_without_a_bus_id_is_the_one_let_go_by_its_bus_id(host, monkeypatch):
+    # E.g., the Settings asking the host what it shares right after
+    host.devices.append(SharedDevice(busid='1-2'))
+    host.release_after = 0.3
+    FakeQL(host.devices[0])
+    FakeQL(host.devices[1])
+    usbip.connect(host.address('1-1'))
+    usbip.disconnect(host.address('1-1'))
+
+    def listed_again(*args):
+        raise AssertionError('Listed once more')
+    # Taken from the list it waited for
+    monkeypatch.setattr(usbip, '_printer_busid', listed_again)
+    assert usbip.connect(host.address()).busid == '1-1'
+
+
+def test_printer_imported_again_by_its_bus_id_is_not_waited_for_without_it(host):
+    host.devices.append(SharedDevice(busid='1-2'))
+    host.release_after = 0.3
+    FakeQL(host.devices[0])
+    FakeQL(host.devices[1])
+    usbip.connect(host.address('1-1'))
+    usbip.disconnect(host.address('1-1'))
+    # E.g., by its status poll
+    usbip.connect(host.address('1-1'))
+    started = time.monotonic()
+    assert usbip.connect(host.address()).busid == '1-2'
+    assert time.monotonic() - started < 1
+
+
+def test_printer_plugged_in_again_a_moment_later_at_another_bus_id_is_imported(host):
+    FakeQL(host.devices[0])
+    usbip.connect(host.address())._fail(OSError(errno.ENODEV, 'Writing to the printer failed, the printer is gone (-19)'))
+    deadline = time.monotonic() + 5
+    while host.devices[0].used and time.monotonic() < deadline:
+        time.sleep(0.01)
+    device = host.devices[0]
+    device.unplug()
+
+    def plug_in():
+        time.sleep(0.3)
+        device.busid = '1-3'
+        device.plug_in()
+    threading.Thread(target=plug_in, daemon=True).start()
+    assert usbip.connect(host.address()).busid == '1-3'
+
+
+def test_printer_another_client_took_right_after_is_asked_a_few_times(host, monkeypatch):
+    monkeypatch.setattr(usbip, 'RELEASE_WAIT', 1)
+    FakeQL(host.devices[0])
+    given_up = usbip.connect(host.address('1-1'))
+    given_up.close()
+    deadline = time.monotonic() + 5
+    while host.devices[0].used and time.monotonic() < deadline:
+        time.sleep(0.01)
+    other = usbip.SharedPrinter(host.address('1-1'))
+    try:
+        given_up.given_up = time.monotonic()
+        seen = len(host.connections)
+        with pytest.raises(OSError) as error:
+            usbip.connect(host.address('1-1'))
+        assert error.value.errno == errno.EBUSY and len(host.connections) - seen <= 6
+    finally:
+        other.close()
+
+
 def test_status_request_the_printer_does_not_take_in_time_keeps_the_connection(host):
     # One transfer the host keeps: the printer may take it whole later
     FakeQL(host.devices[0])
@@ -328,6 +475,24 @@ def test_status_request_the_printer_does_not_take_in_time_keeps_the_connection(h
     with pytest.raises(TimeoutError):
         printer_.write(b'job', 0.2)
     assert not usbip.connected(host.address())
+
+
+@pytest.mark.parametrize('data, asking, status', [(b'\0' * (usbip.WRITE_SIZE + 1), False, -71),
+                                                  (b'\0' * (usbip.WRITE_SIZE + 1), False, -32),
+                                                  (b'\x1biS', True, -71)])
+def test_failed_transfer_of_a_write_gives_up_the_connection(data, asking, status):
+    # The printer may hold what came before: the host resets it as the connection closes
+    failed = []
+    printer_ = object.__new__(usbip.SharedPrinter)
+    printer_._write_lock, printer_._left, printer_._out = threading.Lock(), None, 2
+    answers = {1: (status, b'')} if asking else {1: (0, b''), 2: (status, b'')}
+    seqnums = iter(list(answers))
+    printer_._wait = lambda seqnum, timeout: answers.pop(seqnum, None)
+    printer_._submit = lambda endpoint, direction, length, data: next(seqnums)
+    printer_._fail = failed.append
+    with pytest.raises(OSError) as error:
+        printer_.write(data, 0.2, asking)
+    assert error.value.errno == errno.EIO and len(failed) == 1 and not answers
 
 
 def _left_over(late: int, failed: list):
@@ -361,6 +526,20 @@ def test_late_answer_of_a_request_telling_the_printer_gone_fails_the_next_write(
 
 
 def test_job_after_a_late_error_of_a_request_goes_out_on_a_new_connection(host):
+    ql = FakeQL(host.devices[0])
+    printer_ = usbip.connect(host.address())
+    host.silent = True
+    with pytest.raises(TimeoutError):
+        printer_.write(b'\x1f\x11\x11', 0.2, request=True)
+    host.silent = False
+    host.answer_held(-71)
+    job = b'job\x1a'
+    info = usb.send_job(job, host.address(), [30])
+    assert info['did_print'] and ql.received == job
+    assert usbip.connect(host.address()) is not printer_ and host.devices[0].imports == 2
+
+
+def test_late_error_of_a_request_given_up_has_the_next_connect_import_anew(host):
     FakeQL(host.devices[0])
     printer_ = usbip.connect(host.address())
     host.silent = True
@@ -368,16 +547,301 @@ def test_job_after_a_late_error_of_a_request_goes_out_on_a_new_connection(host):
         printer_.write(b'\x1f\x11\x11', 0.2, request=True)
     host.silent = False
     host.answer_held(-71)
-    with pytest.raises(OSError):
-        printer_.write(b'job', 1)
-    assert not usbip.connected(host.address())
-    # The host lets the printer go only once it noticed the closed connection
-    deadline = time.monotonic() + 5
-    while host.devices[0].used and time.monotonic() < deadline:
+    deadline = time.monotonic() + 2
+    while usbip.connected(host.address()) and time.monotonic() < deadline:
         time.sleep(0.01)
-    again = usbip.connect(host.address())
-    again.write(b'job', 1)
-    assert again is not printer_ and host.devices[0].imports == 2
+    assert usbip.connect(host.address()) is not printer_ and host.devices[0].imports == 2
+
+
+def test_read_error_of_a_working_connection_is_raised_during_the_first_write(monkeypatch):
+    raised = []
+
+    class Working:
+        broken = False
+
+        def read(self, length, timeout):
+            raise OSError(errno.EIO, 'Reading from the printer failed (-71)')
+
+        def write(self, data, timeout, request):
+            # A job is read while it is written
+            try:
+                printer_.read(32)
+            except OSError as e:
+                raised.append(e)
+    monkeypatch.setattr(usbip, 'connect', lambda address: Working())
+    printer_ = backends.UsbipPrinter('usbip://127.0.0.1')
+    printer_.write(b'job', 1)
+    assert len(raised) == 1
+
+
+def test_read_of_a_connection_given_up_fails_no_job_a_new_one_took(monkeypatch):
+    reading, written = threading.Event(), threading.Event()
+
+    class GivenUp:
+        broken = True
+
+        def read(self, length, timeout):
+            reading.set()
+            written.wait(2)
+            raise OSError(errno.EIO, 'Writing to the printer failed (-71)')
+
+        def write(self, data, timeout, request):
+            raise usbip.Unsent(errno.EIO, 'Writing to the printer failed (-71)')
+
+        def close(self):
+            pass
+
+    class New:
+        broken = False
+
+        def write(self, data, timeout, request):
+            pass
+
+        def read(self, length, timeout):
+            return b''
+    connections = iter((GivenUp(), New()))
+    monkeypatch.setattr(usbip, 'connect', lambda address, deadline=None: next(connections))
+    printer_ = backends.UsbipPrinter('usbip://127.0.0.1')
+    read = []
+    reader = threading.Thread(target=lambda: read.append(printer_.read(32)), daemon=True)
+    reader.start()
+    reading.wait(2)
+    printer_.write(b'job', 1)
+    written.set()
+    reader.join(2)
+    assert read == [b'']
+
+
+def test_late_error_of_a_request_fails_a_job_that_sent_a_part_on_its_connection(host):
+    # The printer took the part on the connection the host resets
+    FakeQL(host.devices[0])
+    job = backends.open_printer(host.address())
+    job.write(b'start', 1)
+    host.silent = True
+    with pytest.raises(TimeoutError):
+        job.dev.write(b'\x1f\x11\x11', 0.2, request=True)
+    host.silent = False
+    host.answer_held(-71)
+    with pytest.raises(OSError):
+        job.write(b'end', 1)
+    assert host.devices[0].imports == 1
+
+
+def test_job_after_a_late_error_of_a_request_is_sent_within_its_timeout(host):
+    # The host lets the printer go only after a while, more than the job may take
+    host.release_after = 2
+    FakeQL(host.devices[0])
+    job = backends.open_printer(host.address())
+    host.silent = True
+    with pytest.raises(TimeoutError):
+        job.dev.write(b'\x1biS', 0.2, request=True)
+    host.silent = False
+    host.answer_held(-71)
+    started = time.monotonic()
+    with pytest.raises(OSError):
+        job.write(b'job', 0.5)
+    assert time.monotonic() - started < 1.5
+    # Its time ran out, the printer was not found unreachable
+    assert not usbip.unreachable(host.address())
+
+
+def test_job_sent_anew_waits_for_another_import_only_within_its_timeout(host):
+    FakeQL(host.devices[0])
+    job = backends.open_printer(host.address())
+    host.silent = True
+    with pytest.raises(TimeoutError):
+        job.dev.write(b'\x1biS', 0.2, request=True)
+    host.silent = False
+    host.answer_held(-71)
+    # E.g., device_id() importing it, which takes up to its handshake
+    lock, held, done = usbip._lock(usbip.key(host.address())), threading.Event(), threading.Event()
+
+    def hold():
+        with lock:
+            held.set()
+            done.wait(5)
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    held.wait(1)
+    started = time.monotonic()
+    try:
+        with pytest.raises(OSError):
+            job.write(b'job', 0.5)
+        assert time.monotonic() - started < 1.5
+    finally:
+        done.set()
+        holder.join(5)
+
+
+def test_printer_whose_import_fails_right_after_is_not_taken_for_another_one(host):
+    # The host closes the connection instead of telling the printer used
+    host.devices.append(SharedDevice(busid='1-2'))
+    host.release_after, host.closes_used = 0.5, True
+    FakeQL(host.devices[0])
+    FakeQL(host.devices[1])
+    usbip.connect(host.address())._fail(OSError(errno.EIO, 'Writing to the printer failed (-71)'))
+    with pytest.raises(OSError):
+        usbip.connect(host.address())
+    assert host.devices[1].imports == 0
+
+
+def test_printer_let_go_is_tried_again_after_a_failed_import(host, monkeypatch):
+    host.release_after = 0.5
+    FakeQL(host.devices[0])
+    usbip.connect(host.address())
+    usbip.disconnect(host.address())
+    real, calls = usbip.SharedPrinter, []
+
+    def reset_once(*args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise OSError(errno.ECONNRESET, 'Connection reset by peer')
+        return real(*args, **kwargs)
+    monkeypatch.setattr(usbip, 'SharedPrinter', reset_once)
+    with pytest.raises(OSError):
+        usbip.connect(host.address())
+    # Let go a moment ago still: the host is waited for
+    assert usbip.connect(host.address()).busid == '1-1'
+
+
+def test_printer_let_go_by_another_spelling_is_imported_again_right_after(host):
+    host.release_after = 0.3
+    FakeQL(host.devices[0])
+    usbip.connect(host.address())
+    usbip.disconnect(host.address())
+    assert usb.query_status(host.address('1-1'))['errors'] == []
+
+
+def test_printer_shared_without_a_bus_id_is_not_taken_for_another_one_let_go(host):
+    host.devices.append(SharedDevice(busid='1-2'))
+    host.release_after = 0.5
+    FakeQL(host.devices[0])
+    FakeQL(host.devices[1])
+    usbip.connect(host.address('1-2'))
+    usbip.disconnect(host.address('1-2'))
+    # The printer the host shares first, not the one let go
+    assert usbip.connect(host.address()).busid == '1-1'
+
+
+def test_read_of_a_connection_given_up_waits_for_the_first_write(monkeypatch):
+    reads, writing = [], threading.Event()
+
+    class Gone:
+        broken = True
+
+        def read(self, length, timeout):
+            writing.wait(1)
+            reads.append(length)
+            raise OSError(errno.ENODEV, 'Reading from the printer failed, the printer is gone (-19)')
+
+        def write(self, data, timeout, request):
+            # A while before it raises, the job is read meanwhile
+            writing.set()
+            time.sleep(0.3)
+            raise OSError(errno.ENODEV, 'The printer is gone')
+    monkeypatch.setattr(usbip, 'connect', lambda address, deadline=None: Gone())
+    with pytest.raises(OSError):
+        usb._write_reading(backends.UsbipPrinter('usbip://127.0.0.1'), b'job')
+    assert len(reads) == 1
+
+
+def test_connection_tells_whether_it_is_broken_while_a_transfer_holds_it(host):
+    FakeQL(host.devices[0])
+    printer_ = usbip.connect(host.address())
+    told = []
+    with printer_._lock:
+        checking = threading.Thread(target=lambda: told.append(printer_.broken), daemon=True)
+        checking.start()
+        checking.join(0.5)
+        assert told == [False]
+
+
+def _left_failed_late(host):
+    """The printer of the host on a connection whose request left over was
+    answered with an error after the write gave up waiting for it."""
+    printer_ = usbip.connect(host.address())
+    host.silent = True
+    with pytest.raises(TimeoutError):
+        printer_.write(b'\x1biS', 0.2, request=True)
+    host.silent = False
+    host.answer_held(-71)
+    deadline = time.monotonic() + 2
+    while not printer_.broken and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return printer_
+
+
+def test_connection_whose_request_failed_late_is_told_broken_until_it_is_given_up(host):
+    FakeQL(host.devices[0])
+    printer_ = _left_failed_late(host)
+    told, written = [], printer_._written
+
+    def checked(answer, request):
+        told.append(printer_.broken)
+        written(answer, request)
+    printer_._written = checked
+    with pytest.raises(usbip.Unsent):
+        printer_.write(b'job', 1)
+    assert told == [True]
+
+
+def test_job_sent_anew_with_no_time_left_is_not_sent(host, monkeypatch):
+    ql = FakeQL(host.devices[0])
+    job = backends.open_printer(host.address())
+    _left_failed_late(host)
+    connect = usbip.connect
+
+    def late(address, deadline=None):
+        # Imported again right before the time of the write ends
+        time.sleep(max(0.0, deadline - time.monotonic() - 0.05))
+        return connect(address)
+    monkeypatch.setattr(usbip, 'connect', late)
+    with pytest.raises(OSError) as error:
+        job.write(b'job', 0.5)
+    assert not isinstance(error.value, TimeoutError) and ql.received == b''
+    assert devices.unanswered_reason(error.value) == 'The printer does not answer'
+
+
+def test_job_whose_printer_is_not_imported_again_in_time_is_told_not_sent(host, monkeypatch):
+    # Not a printer that took nothing of it, which a driver tells as stalled or busy
+    FakeQL(host.devices[0])
+    job = backends.open_printer(host.address())
+    _left_failed_late(host)
+
+    def timed_out(address, deadline=None):
+        raise TimeoutError(errno.ETIMEDOUT, 'The host took too long to answer')
+    monkeypatch.setattr(usbip, 'connect', timed_out)
+    with pytest.raises(OSError) as error:
+        job.write(b'job', 0.5)
+    assert not isinstance(error.value, TimeoutError)
+    # Not one taken for switched off, which is not asked again for a while
+    assert devices.unanswered_reason(error.value) == 'The printer does not answer'
+
+
+def test_status_request_sent_anew_late_still_goes_out(host, monkeypatch):
+    # It stays submitted where it is not taken in time, no part of a job is left
+    ql = FakeQL(host.devices[0])
+    query = backends.open_printer(host.address())
+    _left_failed_late(host)
+    connect = usbip.connect
+
+    def late(address, deadline=None):
+        time.sleep(max(0.0, deadline - time.monotonic() - 0.3))
+        return connect(address)
+    monkeypatch.setattr(usbip, 'connect', late)
+    query.write(b'\x1biS', 1, request=True)
+    deadline = time.monotonic() + 2
+    while ql.received != b'\x1biS' and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert ql.received == b'\x1biS'
+
+
+def test_connection_that_failed_is_let_go_once_released(host):
+    FakeQL(host.devices[0])
+    printer_ = usbip.connect(host.address())
+    printer_._fail(OSError(errno.EIO, 'Writing to the printer failed (-71)'))
+    usbip.release(printer_)
+    assert usbip.key(host.address()) not in usbip._printers
 
 
 def test_answer_between_queries_is_kept(host):
