@@ -226,6 +226,17 @@ export function renderField(keep = null) {
         root.focus({ preventScroll: true });
         placeCaret(Math.min(at.line, d.text.length - 1), at.at);
     }
+    updateTip();
+}
+
+// The bracket tip shows once the text changed since the field got the focus,
+// in a label with text and no chips, while no menu or pop of the field is open
+let tipEl = null, focusText = null;
+const textNow = () => JSON.stringify(design().text.map(l => l.text));
+function updateTip() {
+    if (!tipEl) return;
+    tipEl.classList.toggle('on', !menu && !pop && root.contains(document.activeElement) && textNow() !== focusText
+        && design().text.some(l => String(l.text).length) && !root.querySelector('.chip:not(.break)'));
 }
 
 export function markLine(i) {
@@ -382,6 +393,7 @@ function onInput() {
         else closeMenu();
     } else closeMenu();
     ctx.changed(rebuilt);
+    updateTip();
 }
 
 function onPaste(e) {
@@ -436,11 +448,13 @@ function showMenu(line, start, query) {
     menu.el.innerHTML = items.map((m, k) => `<button type="button" role="option" data-m="${esc(k)}" class="${k === menu.sel ? 'on' : ''}">${icon(m.icon)}<span>${esc(m.name)}</span>${m.note ? `<small>${esc(m.note)}</small>` : ''}</button>`).join('');
     const r = caretRect();
     if (r) placePop(menu.el, r);
+    updateTip();
 }
 function closeMenu() {
     if (!menu) return;
     menu.el.remove();
     menu = null;
+    updateTip();
 }
 function menuKeys(e) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -518,6 +532,7 @@ export function closePop() {
     $$('.chip.picked', root).forEach(c => c.classList.remove('picked'));
     document.removeEventListener('mousedown', pop.outside, true);
     pop = null;
+    updateTip();
 }
 // The options take the focus where they were opened by the user, or where
 // they had it when drawn again; inserted chips leave it in the text
@@ -540,6 +555,7 @@ function openPop(place, html, cls = '') {
         if (chip && chip.isConnected) chip.focus(); else root.focus();
     });
     pop = { el, place, outside };
+    updateTip();
     anchor();
     const first = focus && $('input, select, textarea, button', el);
     if (first) first.focus({ preventScroll: true });
@@ -895,6 +911,7 @@ async function openSymbols(place, tpl) {
 export function mountField(el, context) {
     root = el;
     ctx = context;
+    tipEl = context.tip;
     root.addEventListener('keydown', onKeyDown);
     root.addEventListener('input', onInput);
     root.addEventListener('paste', onPaste);
@@ -903,6 +920,16 @@ export function mountField(el, context) {
         const chip = e.target.closest('.chip');
         if (chip) openChip(placeOf(chip), false, true);
     });
+    // Another window taking the focus for a while leaves the tip as it is
+    root.addEventListener('focusin', e => {
+        if (!root.contains(e.relatedTarget) && !(tipEl && tipEl.classList.contains('on'))) focusText = textNow();
+        updateTip();
+    });
+    root.addEventListener('focusout', e => {
+        if (tipEl && !root.contains(e.relatedTarget) && document.hasFocus()) tipEl.classList.remove('on');
+    });
+    // A click on the row of the tip goes to the end of the text, as below it
+    if (tipEl) tipEl.addEventListener('mousedown', e => { e.preventDefault(); focusLine(design().text.length - 1); });
     root.addEventListener('blur', () => setTimeout(() => { if (menu && !root.contains(document.activeElement)) closeMenu(); }, 100));
     // The field is mounted again after another view, the page listens once
     if (mounted) return;

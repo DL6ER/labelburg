@@ -518,7 +518,10 @@ textarea.in { width: 100%; resize: vertical; }
 .composer:has(> .field:focus) { border-color: var(--select); box-shadow: 0 0 0 3px var(--select-soft), var(--sh); }
 .field .ln { border-radius: 6px; padding: 0 6px; margin: 0 -6px; }
 .field .ln.on { background: var(--select-soft); }
-.field.empty .ln:first-child::before { content: attr(data-ph); content: "Type the label text, [ for blanks and dates"; color: var(--muted); pointer-events: none; position: absolute; }
+.field.empty .ln:first-child::before { content: "Type the label text"; color: var(--muted); pointer-events: none; position: absolute; }
+/* The bracket tip has its row in the card, so nothing moves when it shows */
+.ftip { height: 16px; margin: -4px 16px 4px; font-size: 12px; line-height: 16px; color: var(--muted); visibility: hidden; }
+.ftip.on { visibility: visible; }
 .chip { display: inline-flex; align-items: center; gap: 4px; background: var(--select-soft); color: var(--select); border-radius: 7px; padding: 0 7px; margin: 0 1px; font-size: 15px; font-weight: 600; line-height: 1.6; cursor: pointer; user-select: none; vertical-align: 1px; }
 .chip:hover, .chip.picked { box-shadow: 0 0 0 2px var(--select); }
 .chip.break { background: var(--surface-2); color: var(--muted); padding: 0 4px; }
@@ -745,6 +748,7 @@ textarea.scan-field { width: 100%; min-height: 96px; resize: none; padding: 14px
     .stage.adv-open .center { margin-right: 0; }
     .composer { margin-top: 26px; width: 100%; }
     .field { font-size: 17px; line-height: 2.1; padding: 10px 14px 6px; }
+    .ftip { margin: -2px 14px 4px; }
     .cbar #advBtn { display: none; }
     .cbar .btn { min-height: 40px; }
 
