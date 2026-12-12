@@ -173,15 +173,29 @@ class Connection:
     def __enter__(self):
         return self
 
-    def __exit__(self, *args):
+    def __exit__(self, failed, *args):
         if isinstance(self.s, (transports.LeLink, transports.RfcommLink)):
             transports.release(self.device, self.s)
+            return
+        if self.serial:
+            # The close waits up to 30 s for what is queued: dropped where the
+            # job failed or a packet is unanswered since the printer last
+            # answered, else let drain, e.g. after a job that printed
+            self.s.close(drop=failed is not None or self.unanswered)
         else:
             self.s.close()
 
     # Packets received after the answer to the last one sent, e.g. a page
     # index told along with the end of the page
     unread = ()
+    # Whether a packet went unanswered since the printer last answered, also
+    # where the caller went on
+    unanswered = False
+
+    @property
+    def serial(self) -> bool:
+        """Whether the printer is on a serial port, see transports.SerialLink."""
+        return isinstance(self.s, transports.SerialLink)
 
     def send(self, data: bytes):
         self.unread = []
@@ -199,6 +213,8 @@ class Connection:
         while True:
             while self.unread:
                 reply, content = self.unread.pop(0)
+                if reply in replies or reply in (ERROR, NOT_SUPPORTED):
+                    self.unanswered = False
                 if reply == ERROR:
                     raise NiimbotError(f'error 0x{content[0]:02x} on 0x{command:02x}', content[0])
                 if reply == NOT_SUPPORTED:
@@ -213,8 +229,12 @@ class Connection:
             except socket.timeout:
                 break
             if not data:
+                # A serial port that hung up, e.g. the printer unplugged: gone, not silent
+                if self.serial:
+                    raise transports.HungUp()
                 break
             self.unread, self.received = parse(self.received + data)
+        self.unanswered = True
         raise NoAnswer(f'no answer to 0x{command:02x}')
 
     def ok(self, command: int, data: bytes, reply: int):

@@ -399,10 +399,19 @@ class UsbLink:
         self.printer.dispose()
 
 
+class HungUp(ConnectionResetError):
+    """A serial port that hung up, e.g. as its printer was unplugged: told
+    as a printer that closed the connection."""
+
+    def __init__(self):
+        super().__init__(errno.ECONNRESET, 'the serial port hung up')
+
+
 class SerialLink:
     """A printer on a serial port, serial:///dev/ttyACM<N> as Linux names
     one on USB, read and written like a socket: raw at 115200 baud 8N1,
-    with DTR and RTS on."""
+    with DTR and RTS on. A read ends empty once it hung up, a write raises
+    HungUp."""
 
     # Seconds a write may take where none is given, whatever an answer may take
     write_timeout = 15.
@@ -412,7 +421,7 @@ class SerialLink:
         import termios
         import tty
         self.fd = os.open(device.removeprefix('serial://'), os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        self.timeout = CONNECT_WAIT
+        self.device, self.timeout = device, CONNECT_WAIT
         try:
             mode = termios.tcgetattr(self.fd)
             tty.cfmakeraw(mode)
@@ -443,6 +452,10 @@ class SerialLink:
                 data = data[os.write(self.fd, data):]
             except BlockingIOError:
                 pass
+            except OSError as e:
+                if e.errno == errno.EIO:
+                    raise HungUp() from e
+                raise
 
     def recv(self, size: int) -> bytes:
         deadline = time.monotonic() + self.timeout
@@ -451,10 +464,44 @@ class SerialLink:
                 return os.read(self.fd, size)
             except BlockingIOError:
                 pass
+            except OSError as e:
+                # Hanging up: EIO until the hang-up is through, then an end of file
+                if e.errno == errno.EIO:
+                    return b''
+                raise
         raise socket.timeout('no answer')
 
-    def close(self):
-        os.close(self.fd)
+    def queued(self) -> int:
+        """Bytes the port holds that it did not send yet (TIOCOUTQ), HungUp
+        once it hung up."""
+        import fcntl
+        import termios
+        try:
+            return struct.unpack('i', fcntl.ioctl(self.fd, termios.TIOCOUTQ, bytes(4)))[0]
+        except OSError as e:
+            if e.errno == errno.EIO:
+                raise HungUp() from e
+            raise
+
+    def flush(self):
+        """Drop what the port did not send yet (TCOFLUSH): closing it would
+        wait up to 30 s (closing_wait) for the rest to drain, then drop it all
+        the same. One that hung up has nothing left, another error is logged."""
+        import termios
+        try:
+            termios.tcflush(self.fd, termios.TCOFLUSH)
+        except termios.error as e:
+            if e.args[0] != errno.EIO:
+                logger.warning('The queue of %s was not flushed: %s', self.device, e.args[-1])
+
+    def close(self, drop: bool = False):
+        """With drop, what the port holds unsent is dropped first, see
+        flush(); else the close sends it."""
+        try:
+            if drop:
+                self.flush()
+        finally:
+            os.close(self.fd)
 
 
 def usb_link(device: str):
