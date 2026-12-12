@@ -221,7 +221,8 @@ class Connection:
             return
         if self.serial:
             # However the job or status ended: a job's labels were drained, see
-            # _drain(), or it failed and what is left is dropped
+            # _drain(); what is left, e.g. of a failed job or of unanswered
+            # status queries, is dropped
             self.s.close(drop=True)
         else:
             self.s.close()

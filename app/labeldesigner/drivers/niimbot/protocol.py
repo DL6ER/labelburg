@@ -178,8 +178,9 @@ class Connection:
             transports.release(self.device, self.s)
             return
         if self.serial:
-            # The close waits up to 30 s for what a printer that failed or
-            # stopped answering left queued; one that printed is let drain
+            # The close waits up to 30 s for what is queued: dropped where the
+            # job failed or a packet is unanswered since the printer last
+            # answered, else let drain, e.g. after a job that printed
             self.s.close(drop=failed is not None or self.unanswered)
         else:
             self.s.close()
@@ -187,7 +188,8 @@ class Connection:
     # Packets received after the answer to the last one sent, e.g. a page
     # index told along with the end of the page
     unread = ()
-    # Whether a packet went unanswered, also where the caller went on
+    # Whether a packet went unanswered since the printer last answered, also
+    # where the caller went on
     unanswered = False
 
     @property
@@ -211,6 +213,8 @@ class Connection:
         while True:
             while self.unread:
                 reply, content = self.unread.pop(0)
+                if reply in replies or reply in (ERROR, NOT_SUPPORTED):
+                    self.unanswered = False
                 if reply == ERROR:
                     raise NiimbotError(f'error 0x{content[0]:02x} on 0x{command:02x}', content[0])
                 if reply == NOT_SUPPORTED:

@@ -345,21 +345,39 @@ def _on_serial(monkeypatch):
             os.close(printer_end)
 
 
-@pytest.mark.parametrize('how', ['failed', 'unanswered meanwhile', 'printed'])
-def test_b1_on_a_serial_port_is_flushed_at_its_close_only_where_it_failed(monkeypatch, how):
+@pytest.mark.parametrize('how, dropped', [('failed', True), ('refused', True), ('unanswered meanwhile', True),
+                                         ('answered after one unanswered', False),
+                                         ('refused after one unanswered, and caught', False), ('printed', False)])
+def test_b1_on_a_serial_port_is_flushed_at_its_close_only_where_it_failed(monkeypatch, how, dropped):
     # Else the close waits up to 30 s for what is queued; one that printed lets it drain
-    with _on_serial(monkeypatch):
+    with _on_serial(monkeypatch) as printer_end:
         flushed, flush = [], termios.tcflush
         monkeypatch.setattr(termios, 'tcflush', lambda fd, queue: flushed.append(queue) or flush(fd, queue))
-        with contextlib.suppress(protocol.NoAnswer), protocol.connect('usb://0x3513:0x0002') as c:
-            assert isinstance(c.s, transports.SerialLink)
+        with contextlib.suppress(protocol.NiimbotError), protocol.connect('usb://0x3513:0x0002') as c:
+            assert c.serial
             if how == 'failed':
                 protocol.heartbeat(c)
+            elif how == 'refused':
+                # The printer answered, with an error that fails the job
+                os.write(printer_end, protocol.packet(protocol.ERROR, b'\x01'))
+                c.ask(0x40, b'\x01', 0x48)
             elif how == 'unanswered meanwhile':
                 # E.g. a model ID that is not told, the status goes on without it
                 with contextlib.suppress(protocol.NoAnswer):
                     protocol.heartbeat(c)
-        assert flushed == ([] if how == 'printed' else [termios.TCOFLUSH])
+            elif how == 'answered after one unanswered':
+                with contextlib.suppress(protocol.NoAnswer):
+                    protocol.heartbeat(c)
+                os.write(printer_end, protocol.packet(0x48, b'\x01'))
+                c.ask(0x40, b'\x01', 0x48)
+            elif how == 'refused after one unanswered, and caught':
+                # An error answer tells the printer reads as well, e.g. one a status goes on after
+                with contextlib.suppress(protocol.NoAnswer):
+                    protocol.heartbeat(c)
+                os.write(printer_end, protocol.packet(protocol.ERROR, b'\x01'))
+                with contextlib.suppress(protocol.NiimbotError):
+                    c.ask(0x40, b'\x01', 0x48)
+        assert flushed == ([termios.TCOFLUSH] if dropped else [])
 
 
 def test_b1_whose_serial_port_hangs_up_is_told_as_gone_not_as_silent(monkeypatch):
