@@ -99,6 +99,8 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(printer, '_status_queries', {})
     monkeypatch.setattr(devices, 'status_cache', {})
     monkeypatch.setattr(brother_network, '_told_models', {})
+    monkeypatch.setattr(brother_network, '_snmp_unavailable', {})
+    monkeypatch.setattr(brother_network, '_answered_by', {})
     monkeypatch.setattr(devices, 'saving_energy', frozenset())
     monkeypatch.setattr(base, '_last_answers', {})
     monkeypatch.setattr(transports, '_kept', {})

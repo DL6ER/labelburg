@@ -5,6 +5,7 @@ import http.client
 import logging
 import socket
 import time
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from ... import ipp, snmp
@@ -51,10 +52,20 @@ SNMP_TIMEOUT = 3.0
 # A printer without SNMP is asked again after this many seconds
 SNMP_RETRY = 60
 _snmp_unavailable = {}
-# The model each printer told last in its status, by its lock key: it stays
-# that model until it tells another, also while it does not answer
+# The model each printer told last, by lock key: kept while it does not answer
 _told_models: dict[str, str] = {}
-devices.forgetting.append(lambda key: _told_models.pop(key, None))
+# By the same key, the hardware address of the device that answered last
+_answered_by: dict[str, str] = {}
+
+
+def _forget(key: str):
+    _told_models.pop(key, None)
+    _answered_by.pop(key, None)
+    if key.startswith('tcp://'):
+        _snmp_unavailable.pop(urlsplit(key).hostname, None)
+
+
+devices.forgetting.append(_forget)
 
 
 def send(data: bytes, device_specifier: str):
@@ -104,27 +115,62 @@ def job_result(device_specifier: str, model: str, page_lengths: list) -> str:
             return 'The printer did not report that it finished the label, check whether it was printed'
 
 
-def _snmp_network_status(device_specifier: str, host: str, default_model: str) -> dict | None:
+class _Query(NamedTuple):
+    """A status query of a network printer: its device, host and lock key,
+    the hardware address the ARP table had for it and when it began."""
+    device: str
+    host: str
+    key: str
+    mac: str | None
+    started: float
+
+
+class _AnotherDevice(Exception):
+    """Another device answered at the address of a printer."""
+
+
+def _hardware_address(host: str) -> str | None:
+    """The hardware address of host, None where the ARP table has none or several."""
+    found = devices.hardware_addresses().get(host, set())
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _kept(q: _Query, status: dict, told: str | None) -> dict:
+    """The status of the query q, kept for when the printer does not answer,
+    with the model it told where it named one and the device that answered."""
+    if devices.forgotten_since(q.key, q.started):
+        return dict(status)
+    # First asked, the ARP table may have it only now
+    mac = q.mac or _hardware_address(q.host)
+    if mac and _answered_by.get(q.key, mac) != mac:
+        raise _AnotherDevice()
+    if told:
+        devices.keep(q.key, q.started, _told_models, told)
+    if mac:
+        devices.keep(q.key, q.started, _answered_by, mac)
+    devices.keep(q.key, q.started, devices.status_cache, status)
+    return dict(status)
+
+
+def _snmp_network_status(q: _Query, default_model: str) -> dict | None:
     """Status of a Brother printer over SNMP: model, loaded labels, why it
     cannot print and whether it prints. None if it does not answer."""
-    failed = _snmp_unavailable.get(host)
+    failed = _snmp_unavailable.get(q.host)
     if failed is not None and time.monotonic() - failed < SNMP_RETRY:
         return None
     try:
-        data, printer_status = snmp.get_values(host, [SNMP_STATUS_OID, SNMP_PRINTER_STATUS_OID],
+        data, printer_status = snmp.get_values(q.host, [SNMP_STATUS_OID, SNMP_PRINTER_STATUS_OID],
                                                port=SNMP_PORT, timeout=SNMP_TIMEOUT)
         if not isinstance(data, bytes) or not isinstance(printer_status, int):
             raise snmp.SNMPError(f'No status: {data!r}, {printer_status!r}')
         state = parse_status(data)
     except (OSError, snmp.SNMPError, StatusError) as e:
-        logger.debug('No status over SNMP from %s: %s', host, e)
-        _snmp_unavailable[host] = time.monotonic()
+        logger.debug('No status over SNMP from %s: %s', q.host, e)
+        devices.keep(q.key, q.started, _snmp_unavailable, time.monotonic(), at=q.host)
         return None
-    _snmp_unavailable.pop(host, None)
-    model = state.get('model')
-    if model in MODELS:
-        _told_models[devices.lock_key(device_specifier)] = model
-    status = network_printer(device_specifier, model if model in MODELS else default_model)
+    _snmp_unavailable.pop(q.host, None)
+    model = state.get('model') if state.get('model') in MODELS else None
+    status = network_printer(q.device, model or default_model)
     errors = plain_errors(state['errors'])
     if state['media_width']:
         status['media_width'] = state['media_width']
@@ -136,7 +182,7 @@ def _snmp_network_status(device_specifier: str, host: str, default_model: str) -
         errors = [NO_LABELS]
     status['errors'] = errors
     devices.set_state(status, printer_status == SNMP_PRINTING, printer_status not in SNMP_READY)
-    return status
+    return _kept(q, status, model)
 
 
 def label_printer_model(name: str, configured: str | None = None) -> str | None:
@@ -156,47 +202,52 @@ def query_network_status(device_specifier: str, default_model: str = 'Unknown',
     a device whose IPP model is no label printer. Raises OSError if the
     printer does not answer at all."""
     host = urlsplit(device_specifier).hostname
+    key, mac = devices.lock_key(device_specifier), _hardware_address(host)
+    if mac and _answered_by.get(key, mac) != mac:
+        # Another device took the address: nothing the printer told is kept for it
+        devices.forget(device_specifier)
+    q = _Query(device_specifier, host, key, mac, time.monotonic())
     # A model the printer told before, also of either resolution where its IPP name tells none
-    told = _told_models.get(devices.lock_key(device_specifier))
-    default_model = told or default_model
-    status = _snmp_network_status(device_specifier, host, default_model)
-    if status is None:
-        # Not confirmed as the printer configured, e.g. found by its MAC address, a name of no
-        # resolution is the TD-2300D model of 203 dpi, see label_printer_model()
-        alike = default_model if told or not label_printers_only else None
-        return _ipp_network_status(device_specifier, host, default_model, label_printers_only, alike)
-    # Kept for when the printer does not answer
-    devices.status_cache[devices.lock_key(device_specifier)] = status
-    return dict(status)
-
-
-def _ipp_network_status(device_specifier: str, host: str, default_model: str, label_printers_only: bool,
-                        alike: str | None) -> dict | None:
-    """Status of a network printer over IPP, see query_network_status. alike:
-    the model of either resolution a name that tells none is."""
+    told = _told_models.get(key)
     try:
-        attributes = ipp.get_printer_attributes(host, IPP_PORT)
+        status = _snmp_network_status(q, told or default_model)
+        return _ipp_network_status(q, told, default_model, label_printers_only) if status is None else status
+    except _AnotherDevice:
+        # Known as another device once it answered, it is asked afresh
+        devices.forget(device_specifier)
+        return query_network_status(device_specifier, default_model, label_printers_only)
+
+
+def _ipp_network_status(q: _Query, told: str | None, default_model: str, label_printers_only: bool) -> dict | None:
+    """Status of a network printer over IPP, see query_network_status. told:
+    the model it told before."""
+    # Not confirmed as the printer configured, e.g. found by its MAC address, a name of no
+    # resolution is the TD-2300D model of 203 dpi, see label_printer_model()
+    alike = told or (None if label_printers_only else default_model)
+    try:
+        attributes = ipp.get_printer_attributes(q.host, IPP_PORT)
     except (ConnectionRefusedError, ipp.IPPError, http.client.HTTPException) as e:
-        logger.debug('No IPP status from %s: %s', device_specifier, e)
-        return network_printer(device_specifier, default_model)
+        logger.debug('No IPP status from %s: %s', q.device, e)
+        return network_printer(q.device, told or default_model)
     name = str(attributes.get('printer-make-and-model') or '')
     model = label_printer_model(name, alike)
+    # Only a name that tells the model, not one of either resolution
+    named_model = model if model and named(name)[1] else None
     if model is None:
         if label_printers_only:
-            logger.debug('%s is no label printer: %s', device_specifier, attributes.get('printer-make-and-model'))
+            logger.debug('%s is no label printer: %s', q.device, attributes.get('printer-make-and-model'))
             return None
-        model = default_model
-    elif named(name)[1]:
-        # Only a name that tells the model, not one of either resolution
-        _told_models[devices.lock_key(device_specifier)] = model
-    status = network_printer(device_specifier, model)
+        model = told or default_model
+    elif told and model != told:
+        # A printer of another model took the address, its name is read without the model told
+        _told_models.pop(q.key, None)
+        model = label_printer_model(name, None if label_printers_only else default_model)
+    status = network_printer(q.device, model)
     status['media_width'], status['media_length'], status['media_type'] = ipp.loaded_media(attributes.get('media-col-ready'))
     status['errors'] = ipp.state_errors(attributes)
     state = attributes.get('printer-state')
     devices.set_state(status, state == ipp.PROCESSING, state == ipp.STOPPED)
-    # Kept for when the printer does not answer
-    devices.status_cache[devices.lock_key(device_specifier)] = status
-    return dict(status)
+    return _kept(q, status, named_model)
 
 
 def announced(service: dict) -> tuple[str, str] | None:

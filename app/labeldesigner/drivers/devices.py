@@ -292,6 +292,39 @@ def forget(device_specifier: str):
         forget_in(key)
 
 
+def forgotten_since(key: str, started: float) -> bool:
+    """Whether forget() forgot the printer of lock key key since started."""
+    return started < _forgotten.get(key, 0.0)
+
+
+def keep(key: str, started: float, kept: dict, value, at=None):
+    """kept[at] = value, at key where None, told by the printer of lock key
+    key in a query that began at started, unless forget() forgot it since."""
+    with _waits:
+        if not forgotten_since(key, started):
+            kept[key if at is None else at] = value
+
+
+def hardware_addresses() -> dict[str, set[str]]:
+    """The hardware addresses of each IPv4 address on the local network that
+    the ARP table has complete entries of (flag 0x2), one per interface."""
+    found = {}
+    try:
+        with open(ARP_TABLE) as table:
+            rows = [line.split() for line in table.readlines()[1:]]
+    except OSError as e:
+        logger.debug('No ARP table: %s', e)
+        return found
+    for row in rows:
+        try:
+            complete = len(row) >= 4 and int(row[2], 16) & 0x2
+        except ValueError:
+            continue
+        if complete:
+            found.setdefault(row[0], set()).add(row[3].lower())
+    return found
+
+
 def look_again(mode: str = '1') -> bool:
     """Ask the printers that did not answer again at the next status query,
     and the others as LOOKS[mode] says; False where it was not made."""
@@ -368,6 +401,8 @@ def tcp_address(device_specifier: str, port: int) -> tuple[str, int]:
 USB_DEVICE_ID = '/sys/class/usbmisc/{name}/device/ieee1284_id'
 # Its vendor and product ID, of the USB device its interface belongs to
 USB_DESCRIPTOR = '/sys/class/usbmisc/{name}/device/../{field}'
+# The hardware address of each IPv4 address on the local network, see hardware_addresses()
+ARP_TABLE = '/proc/net/arp'
 
 
 # The device IDs of printers on usb://, which do not change, asked once
