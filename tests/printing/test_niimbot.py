@@ -1,11 +1,13 @@
 """The Niimbot D110_M and B1: their protocol against a fake printer in place
 of the RFCOMM socket or the USB printer, and printing and status through the
 label designer."""
+import contextlib
 import errno
 import json
 import os
 import socket
 import struct
+import termios
 import threading
 import time
 from types import SimpleNamespace
@@ -327,6 +329,25 @@ def test_b1_that_does_not_answer(monkeypatch):
         with pytest.raises(protocol.NoAnswer):
             protocol.heartbeat(c)
     assert printer.disposed
+
+
+@pytest.mark.parametrize('failed', [True, False], ids=['failed', 'printed'])
+def test_b1_on_a_serial_port_is_flushed_at_its_close_only_where_it_failed(monkeypatch, failed):
+    # Else the close waits up to 30 s for what is queued; one that printed lets it drain
+    printer_end, port = os.openpty()
+    try:
+        monkeypatch.setattr(transports.backends, 'serial_tty', lambda device: os.ttyname(port))
+        monkeypatch.setattr(protocol, 'ANSWER_WAIT', 0.05)
+        flushed, flush = [], termios.tcflush
+        monkeypatch.setattr(termios, 'tcflush', lambda fd, queue: flushed.append(queue) or flush(fd, queue))
+        with contextlib.suppress(protocol.NoAnswer), protocol.connect('usb://0x3513:0x0002') as c:
+            assert isinstance(c.s, transports.SerialLink)
+            if failed:
+                protocol.heartbeat(c)
+        assert flushed == ([termios.TCOFLUSH] if failed else [])
+    finally:
+        os.close(printer_end)
+        os.close(port)
 
 
 def test_b1_takes_its_own_rolls():

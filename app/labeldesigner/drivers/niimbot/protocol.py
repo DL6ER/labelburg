@@ -173,10 +173,16 @@ class Connection:
     def __enter__(self):
         return self
 
-    def __exit__(self, *args):
+    def __exit__(self, failed, *args):
         if isinstance(self.s, (transports.LeLink, transports.RfcommLink)):
             transports.release(self.device, self.s)
-        else:
+            return
+        # The close waits up to 30 s for what a failed job left on a serial
+        # port; one that printed is let drain
+        try:
+            if failed is not None and isinstance(self.s, transports.SerialLink):
+                self.s.flush()
+        finally:
             self.s.close()
 
     # Packets received after the answer to the last one sent, e.g. a page
