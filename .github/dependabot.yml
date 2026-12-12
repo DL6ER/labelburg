@@ -16,6 +16,14 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # These pin their partner exactly, so each pair is updated together
+    groups:
+      httpx2:
+        patterns: ["httpx2", "httpcore2"]
+      mcp:
+        patterns: ["mcp", "mcp-types"]
+      pydantic:
+        patterns: ["pydantic", "pydantic-core"]
   # The actions used in .github/workflows
   - package-ecosystem: "github-actions"
     directory: "/"
