@@ -3,7 +3,7 @@
 # Dependabot pull request that the tests check, not with the next build. Python
 # and the packages are installed in this stage, the image itself starts from
 # the same Alpine release below and gets only what runs the label designer.
-FROM --platform=$TARGETPLATFORM python:3.15-alpine3.24 AS python
+FROM --platform=$TARGETPLATFORM python:3.15-alpine3.25 AS python
 
 ARG TARGETARCH
 
@@ -53,7 +53,7 @@ RUN pip3 uninstall -q -y pip && \
         grep -vx 'libc.so' | \
         while read -r lib; do [ -n "$(find /usr/local -name "$lib" -print -quit)" ] || echo "so:$lib"; done > /rundeps
 
-FROM --platform=$TARGETPLATFORM alpine:3.24 AS runtime
+FROM --platform=$TARGETPLATFORM alpine:3.25 AS runtime
 
 ENV LANG=C.UTF-8
 WORKDIR /app
@@ -61,9 +61,10 @@ WORKDIR /app
 # Fonts for the labels, poppler-utils for PDF files and libusb for usb://
 # printers. They come first, so that new Python packages keep this layer.
 RUN apk add --no-cache \
-    ttf-liberation \
-    ttf-droid \
-    ttf-freefont \
+    font-liberation \
+    font-liberation-sans-narrow \
+    font-droid \
+    font-freefont \
     font-inconsolata \
     font-dejavu \
     font-noto \
