@@ -317,7 +317,8 @@ export function renderEditor() {
                     <div class="fill" id="fill" hidden></div>
                     <div class="fill printlist" id="listBox" hidden></div>
                     <div class="composer">
-                        <div class="field" id="field" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Label text" data-ph="Type the label text, [ for blanks and dates"></div>
+                        <div class="field" id="field" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Label text" aria-describedby="fieldTip"></div>
+                        <p class="ftip" id="fieldTip">[ for blanks and dates</p>
                         <div class="cbar">
                             <button class="btn ghost" type="button" id="addImage">${icon('image')}<span>Image</span></button>
                             <button class="btn ghost" type="button" id="addCode">${icon('qr')}<span>Code</span></button>
@@ -335,6 +336,7 @@ export function renderEditor() {
             </section></div>`;
         bindStage();
         mountField($('#field'), {
+            tip: $('#fieldTip'),
             pickedLine: () => ui.pick && ui.pick.part === 'line' ? ui.pick.index : -1,
             changed: structural => changed(structural),
             caretLine: i => { if (!ui.pick || ui.pick.part !== 'line' || ui.pick.index !== i) pick({ part: 'line', index: i }, false); },

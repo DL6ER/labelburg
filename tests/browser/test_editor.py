@@ -71,6 +71,100 @@ def test_type_a_label_and_print_it(editor):
     editor.wait_for_selector('#toast:has-text("Printed 1 label")')
 
 
+def test_the_bracket_tip_shows_in_the_card_while_typing(editor):
+    # The empty field asks only for the text, an empty line is no typing
+    assert editor.evaluate("() => getComputedStyle(document.querySelector('#field .ln'), '::before').content") == '"Type the label text"'
+    assert editor.get_attribute('#field', 'aria-describedby') == 'fieldTip'
+    assert editor.is_hidden('#fieldTip')
+    card = editor.locator('.composer').bounding_box()
+    editor.click('#field')
+    editor.keyboard.press('Enter')
+    editor.wait_for_function('() => labelEditor.S.edit.design.text.length === 2')
+    assert editor.is_hidden('#fieldTip')
+    editor.keyboard.press('Backspace')
+    type_label(editor, 'Basil')
+    assert editor.is_visible('#fieldTip') and editor.inner_text('#fieldTip') == '[ for blanks and dates'
+    # Its row in the card, between the text and the buttons, is there all along
+    tip, field, bar = (editor.locator(s).bounding_box() for s in ('#fieldTip', '#field', '.cbar'))
+    assert field['y'] + field['height'] <= tip['y'] + 4 and tip['y'] + tip['height'] <= bar['y']
+    assert editor.locator('.composer').bounding_box()['height'] == card['height']
+    # A click on its row keeps the field, with the caret at the end
+    editor.click('#fieldTip')
+    assert editor.evaluate('() => document.activeElement.id') == 'field' and editor.is_visible('#fieldTip')
+    # A new line is typing too
+    editor.keyboard.press('Enter')
+    editor.keyboard.type('Fresh')
+    editor.wait_for_function("() => labelEditor.S.edit.design.text.length === 2 && labelEditor.S.edit.design.text[1].text === 'Fresh'")
+    assert editor.is_visible('#fieldTip')
+    # Out of the field it goes; back in, moving the caret is no typing, a new line is
+    editor.click('#title')
+    assert editor.is_hidden('#fieldTip')
+    editor.click('#field')
+    editor.keyboard.press('Control+End')
+    editor.keyboard.press('ArrowUp')
+    editor.keyboard.press('Control+End')
+    assert editor.is_hidden('#fieldTip')
+    editor.keyboard.press('Enter')
+    assert editor.is_visible('#fieldTip')
+    editor.keyboard.press('Backspace')
+    editor.wait_for_function('() => labelEditor.S.edit.design.text.length === 2')
+    # Pasting counts as typing
+    editor.click('#title')
+    editor.click('#field')
+    editor.keyboard.press('Control+End')
+    editor.evaluate("""() => { const data = new DataTransfer(); data.setData('text/plain', ' leaves');
+        document.querySelector('#field').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })); }""")
+    editor.wait_for_function("() => labelEditor.S.edit.design.text[1].text === 'Fresh leaves'")
+    assert editor.is_visible('#fieldTip')
+    # Undo back to nothing hides it
+    for _ in range(20):
+        before = editor.evaluate('() => JSON.stringify(labelEditor.S.edit.design.text)')
+        if editor.evaluate('() => labelEditor.S.edit.design.text.every(l => !l.text)'):
+            break
+        editor.keyboard.press('Control+z')
+        editor.wait_for_function('b => JSON.stringify(labelEditor.S.edit.design.text) !== b', arg=before)
+    assert editor.evaluate('() => labelEditor.S.edit.design.text.every(l => !l.text)')
+    assert editor.is_hidden('#fieldTip')
+    type_label(editor, 'Jam')
+    assert editor.is_visible('#fieldTip')
+    # The bracket menu it tells of takes its place, and Escape brings it back
+    editor.keyboard.type(' [')
+    editor.wait_for_selector('.pop-menu')
+    assert editor.is_hidden('#fieldTip')
+    editor.keyboard.press('Escape')
+    editor.wait_for_selector('.pop-menu', state='detached')
+    assert editor.is_visible('#fieldTip')
+    # Neither does it show beside a picker the menu opened
+    editor.keyboard.type('[sym')
+    editor.wait_for_selector('.pop-menu')
+    # Below the blank of that name the menu offers the symbols
+    editor.keyboard.press('ArrowDown')
+    editor.keyboard.press('Enter')
+    editor.wait_for_selector('.chip-pop')
+    assert editor.is_hidden('#fieldTip')
+    editor.keyboard.press('Escape')
+    editor.wait_for_selector('.chip-pop', state='detached')
+    editor.click('#field')
+    editor.keyboard.press('Control+End')
+    # A date makes it needless
+    editor.keyboard.press('Backspace')
+    editor.keyboard.type(' [today]')
+    editor.wait_for_selector('#field .chip.date')
+    editor.keyboard.type(' x')
+    assert editor.is_hidden('#fieldTip')
+    # Through a line break chip the field is left as well
+    editor.keyboard.press('Control+a')
+    editor.keyboard.press('Delete')
+    editor.keyboard.type('Ham')
+    editor.keyboard.press('Shift+Enter')
+    editor.keyboard.type('Eggs')
+    editor.wait_for_selector('#field .chip.break')
+    assert editor.is_visible('#fieldTip')
+    editor.focus('#field .chip.break')
+    editor.focus('#addImage')
+    assert editor.is_hidden('#fieldTip')
+
+
 def test_a_date_and_a_blank_from_the_bracket_menu(editor):
     type_label(editor, 'Filled ')
     editor.keyboard.type('[')
