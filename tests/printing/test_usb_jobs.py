@@ -118,6 +118,15 @@ def send(monkeypatch, fake, page_lengths, data=b'job'):
     return info
 
 
+def test_a_printed_job_ends_the_rest_after_a_status_request_not_taken(clock, monkeypatch):
+    # Over a link given up, see usb._not_taken(): the printer takes requests again
+    monkeypatch.setitem(usb._unanswered, '/dev/usb/lp0', 0)
+    monkeypatch.setitem(usb._asked, '/dev/usb/lp0', clock.now)
+    assert usb._resting('/dev/usb/lp0')
+    assert send(monkeypatch, FakePrinter(clock, page()), [100])['did_print']
+    assert not usb._resting('/dev/usb/lp0')
+
+
 def test_label_printed_while_it_is_received_for_a_minute(clock, monkeypatch):
     # The printer prints while it receives the label, the write took longer
     # than the 10 s brother_ql waited: it was not confirmed

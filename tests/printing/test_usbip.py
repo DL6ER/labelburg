@@ -292,19 +292,25 @@ def test_no_printer_shared(shared, address):
 
 
 def test_printer_that_takes_no_data(host, monkeypatch):
-    monkeypatch.setattr(backends.UsbipPrinter, 'write_timeout', 0.2)
+    # The status request is written within the time of a status
+    monkeypatch.setattr(usb, 'get_status', functools.partial(usb.get_status, timeout=0.2))
+    monkeypatch.setattr(usb, 'ASK_AGAIN', 0.5)
     FakeQL(host.devices[0])
     usb.query_status(host.address())
     host.silent = True
     with pytest.raises(OSError) as error:
         usb.query_status(host.address())
     assert devices.unanswered_reason(error.value) == 'The printer does not answer'
-    # The connection is given up, the next query imports the printer again
+    # The connection is given up and the host resets the printer: not imported again at once
     host.silent = False
+    with pytest.raises(TimeoutError):
+        usb.query_status(host.address())
+    assert host.devices[0].imports == 1
     # The host lets the printer go only once it noticed the closed connection
     deadline = time.monotonic() + 5
     while host.devices[0].used and time.monotonic() < deadline:
         time.sleep(0.01)
+    time.sleep(usb.ASK_AGAIN)
     assert usb.query_status(host.address())['errors'] == []
     assert host.devices[0].imports == 2
 

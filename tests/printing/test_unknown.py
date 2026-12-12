@@ -7,6 +7,7 @@ import sys
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from flask import current_app
 
 from app.labeldesigner import printer, unknown
 from app.labeldesigner.drivers import backends, devices, dymo, niimbot
@@ -249,7 +250,7 @@ class UsbPrinter:
     def __init__(self, device):
         self.device, self.answers = device, []
 
-    def write(self, data):
+    def write(self, data, timeout=None, request=False):
         UsbPrinter.written.append((self.device, data))
         if data == STATUS_REQUEST:
             self.answers.append(_status_packet(0x00))
@@ -559,7 +560,191 @@ def test_a_detection_lists_the_usb_devices_once(detected, pyusb, monkeypatch):  
     assert len(listings) == 1
 
 
+def _counted(device):
+    """The device with the requests for its device ID counted."""
+    device.asked = []
+    transfer = device.ctrl_transfer
+    device.ctrl_transfer = lambda *args: device.asked.append(args) or transfer(*args)
+    return device
+
+
 PLAIN = 'usb://0x04f9:0x2042/000B2'
+
+
+def test_a_printer_without_a_device_id_is_asked_for_it_once_per_detection(detected, pyusb):  # noqa: F811
+    # A Brother printer that tells none, asked for its status then
+    plain = _counted(Device(0x2042, serial='000B2'))
+    pyusb.append(plain)
+    assert PLAIN in [p['path'] for p in printer.get_ptr_status(current_app.config)['printers']]
+    assert len(plain.asked) == 1
+
+
+# A chip many makers build in, its printers without a serial number
+SHARED = 'usb://0x0483:0x5743'
+XPRINTER = 'MFG:Xprinter;CMD:ESC/POS;MDL:XP-58;'
+TSPL = 'MFG:Printer;CMD:TSPL;MDL:Thermal Printer;'
+
+
+def _busy(*args):
+    raise USBError(errno.EBUSY, 'Resource busy')
+
+
+def test_an_address_of_two_printers_on_usb_is_the_first_with_its_own_device_id(pyusb, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(devices, '_usb_device_ids', {})
+    first = Device(0x5743, vendor=0x0483, serial=None, device_id=XPRINTER)
+    second = Device(0x5743, vendor=0x0483, serial=None, device_id=TSPL)
+    pyusb.append(second)
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED, TSPL)], [])
+    # Another one, listed first and busy: it takes not the device ID kept of the other
+    first.ctrl_transfer = _busy
+    pyusb.insert(0, first)
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED, '')], [])
+    # Nor does the address, which opens the first, asked once
+    del first.ctrl_transfer
+    _counted(first)
+    assert [devices.usb_device_id(SHARED) for _ in range(3)] == [XPRINTER] * 3 and devices.known_device_id(SHARED) == XPRINTER
+    assert len(first.asked) == 1
+    # Unplugged, the next search leaves its device ID to none of the others
+    pyusb.remove(first)
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED, TSPL)], [])
+    assert devices.usb_device_id(SHARED) == TSPL
+
+
+def test_a_printer_whose_address_opens_another_one_on_usb_is_not_found(pyusb):  # noqa: F811
+    # The first held by usblp, which prints on it as /dev/usb/lp<N>
+    pyusb.extend([Device(0x5743, vendor=0x0483, serial=None, device_id=XPRINTER, bound=True),
+                  Device(0x5743, vendor=0x0483, serial=None, device_id=TSPL)])
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([], [])
+
+
+def test_an_address_without_a_serial_number_opens_the_first_printer_of_its_ids(pyusb):  # noqa: F811
+    # A serial number that is no part of an address leaves it out
+    pyusb.append(Device(0x5743, vendor=0x0483, serial='A B', device_id=TSPL))
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED, TSPL)], [])
+    pyusb.insert(0, Device(0x5743, vendor=0x0483, serial='ABC', device_id=XPRINTER))
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED + '/ABC', XPRINTER)], [])
+    assert devices.known_device_id(SHARED) == '' and devices.usb_device_id(SHARED) == XPRINTER
+
+
+def test_a_printer_on_usb_is_found_behind_another_device_of_its_ids(pyusb):  # noqa: F811
+    # E.g. a USB drive of the same chip, which no address opens
+    pyusb.extend([Device(0x5743, vendor=0x0483, serial=None, classes=(8,)),
+                  Device(0x5743, vendor=0x0483, serial=None, device_id=XPRINTER)])
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED, XPRINTER)], [])
+
+
+def test_printers_on_usb_of_one_serial_number_are_the_first_with_its_own_device_id(pyusb):  # noqa: F811
+    # A serial number many of a model tell alike
+    pyusb.append(Device(0x5743, vendor=0x0483, serial='0123456789', device_id=TSPL))
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED + '/0123456789', TSPL)], [])
+    pyusb.insert(0, Device(0x5743, vendor=0x0483, serial='0123456789', device_id=XPRINTER))
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED + '/0123456789', XPRINTER)], [])
+    assert devices.usb_device_id(SHARED + '/0123456789') == XPRINTER
+
+
+def test_a_printer_on_usb_of_the_serial_number_of_one_shared_over_usbip_is_found(pyusb, monkeypatch):  # noqa: F811
+    # The one Linux shares is left to the computers using it: neither read nor opened
+    shared, printer_ = Device(0x5743, vendor=0x0483, serial='S1', device_id=XPRINTER), Device(0x5743, vendor=0x0483, serial='S1', device_id=TSPL)
+    shared.bus, shared.port_numbers = 3, (2,)
+    pyusb.extend([shared, printer_])
+    monkeypatch.setattr(backends, '_shared_bus_ids', lambda: {'3-2'})
+    read, get_string = [], sys.modules['usb'].util.get_string
+    monkeypatch.setattr(sys.modules['usb'].util, 'get_string', lambda device, index: read.append(device) or get_string(device, index))
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED + '/S1', TSPL)], ['3-2'])
+    assert shared not in read
+    assert backends.open_printer(SHARED + '/S1').dev is printer_
+
+
+def test_a_serial_port_whose_address_opens_a_printer_of_its_ids_is_found_once(pyusb):  # noqa: F811
+    # A maker a driver reaches on serial ports, whose printer interface is tried first
+    printer_ = Device(0x0002, vendor=0x3513, serial=None, classes=(7,))
+    pyusb.extend([printer_, Device(0x0002, vendor=0x3513, serial=None, classes=(0x0A,))])
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([('usb://0x3513:0x0002', '')], [])
+    assert backends.open_printer('usb://0x3513:0x0002').dev is printer_
+
+
+def test_a_device_of_the_ids_without_winusb_leaves_a_printer_on_usb_found(pyusb, monkeypatch):  # noqa: F811
+    # On Windows its serial number cannot be read
+    other, printer_ = Device(0x209C, serial='C1'), Device(0x209C, serial='C2')
+    get_string = sys.modules['usb'].util.get_string
+
+    def without_winusb(device, index):
+        if device is other:
+            raise NotImplementedError('Operation not supported or unimplemented on this platform')
+        return get_string(device, index)
+    monkeypatch.setattr(sys.modules['usb'].util, 'get_string', without_winusb)
+    pyusb.extend([other, printer_])
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([('usb://0x04f9:0x209c/C2', '')], [])
+
+
+def test_a_search_reads_the_serial_number_of_each_printer_on_usb_once(pyusb, monkeypatch):  # noqa: F811
+    read, get_string = [], sys.modules['usb'].util.get_string
+    monkeypatch.setattr(sys.modules['usb'].util, 'get_string', lambda device, index: read.append(device) or get_string(device, index))
+    pyusb.extend([Device(0x2042, serial='000B1'), Device(0x2042, serial='000B2'), Device(0x2042, serial='000B3')])
+    assert len(FOUND_USB_PRINTERS(USB_LISTING())[0]) == 3
+    assert len(read) == 3
+
+
+def test_a_printer_on_usb_busy_in_the_search_is_asked_once_more(pyusb, monkeypatch):  # noqa: F811
+    xprinter = Device(0x5743, vendor=0x0483, serial=None, device_id=XPRINTER)
+
+    def busy_once(*args):
+        del xprinter.ctrl_transfer
+        return _busy()
+    xprinter.ctrl_transfer = busy_once
+    pyusb.append(xprinter)
+    listings, find = [], sys.modules['usb'].core.find
+    monkeypatch.setattr(sys.modules['usb'].core, 'find', lambda **kwargs: listings.append(kwargs) or find(**kwargs))
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED, XPRINTER)], [])
+    # Of the device at hand, not looked for again
+    assert len(listings) == 1
+
+
+def test_an_address_of_two_printers_on_usb_keeps_the_device_id_of_the_same_first_one(pyusb):  # noqa: F811
+    first = _counted(Device(0x5743, vendor=0x0483, serial=None, device_id=XPRINTER))
+    second = Device(0x5743, vendor=0x0483, serial=None, device_id=TSPL)
+    (first.bus, first.port_numbers), (second.bus, second.port_numbers) = (1, (1,)), (1, (2,))
+    pyusb.extend([first, second])
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED, XPRINTER)], [])
+    # Busy the next time, e.g. printing: what it told before, without asking it again
+    first.ctrl_transfer = _busy
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED, XPRINTER)], [])
+    del first.ctrl_transfer
+    _counted(first)
+    assert devices.usb_device_id(SHARED) == XPRINTER and first.asked == []
+
+
+def test_an_address_of_two_printers_on_usb_whose_first_one_left_keeps_not_its_device_id(pyusb):  # noqa: F811
+    first = Device(0x5743, vendor=0x0483, serial=None, device_id=XPRINTER)
+    second = Device(0x5743, vendor=0x0483, serial=None, device_id=TSPL)
+    (first.bus, first.port_numbers), (second.bus, second.port_numbers) = (1, (1,)), (1, (2,))
+    pyusb.extend([first, second])
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED, XPRINTER)], [])
+    # Unplugged, and the other one busy: it takes not the device ID of the first
+    pyusb.remove(first)
+    second.ctrl_transfer = _busy
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED, '')], [])
+
+
+def test_a_printer_on_usb_that_does_not_answer_for_its_device_id_is_asked_once(pyusb):  # noqa: F811
+    # Only one busy for a moment is asked again
+    slow = _counted(Device(0x5743, vendor=0x0483, serial=None, device_id=XPRINTER))
+    transfer = slow.ctrl_transfer
+
+    def timed_out(*args):
+        transfer(*args)
+        raise USBTimeoutError(errno.ETIMEDOUT, 'Operation timed out')
+    slow.ctrl_transfer = timed_out
+    pyusb.append(slow)
+    assert FOUND_USB_PRINTERS(USB_LISTING()) == ([(SHARED, '')], [])
+    assert len(slow.asked) == 1
+
+
+def test_a_detection_asks_the_first_printer_of_an_address_on_usb_as_its_own_model(detected, pyusb):  # noqa: F811
+    pyusb.extend([Device(0x5743, vendor=0x0483, serial=None, device_id=XPRINTER),
+                  Device(0x5743, vendor=0x0483, serial=None, device_id='MFG:TSC;CMD:TSPL;MDL:TTP-244 Pro;')])
+    told = [(p['path'], p['model']) for p in printer.get_ptr_status(current_app.config)['printers']]
+    assert told[0] == (SHARED, 'Epson/ESC-POS')
 
 
 @pytest.mark.parametrize('error', [USBError(errno.EBUSY, 'Resource busy'), USBError(errno.EACCES, 'Access denied'),

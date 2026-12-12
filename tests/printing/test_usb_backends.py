@@ -216,7 +216,7 @@ def test_printers_found_that_usblp_does_not_hold(pyusb):
     pyusb.extend([epson, held, Device(0x0081, vendor=0x0a5f, serial='with space')])
     assert backends.found_printers(backends.listing()) == ([
         ('usb://0x04b8:0x0e15/544338592994570000', 'MFG:EPSON;CMD:ESC/POS;MDL:TM-T20II;CLS:PRINTER;'),
-        ('usb://0x0a5f:0x0081', '')], [])
+        ('usb://0x0a5f:0x0081', '')], [], {})
     assert backends.device_id('usb://0x04b8:0x0e15') == epson.device_id
     assert devices.device_id_fields(epson.device_id)['MDL'] == 'TM-T20II'
     assert devices.device_id_fields('MANUFACTURER:Zebra Technologies;COMMAND SET:ZPL;MODEL:GK420t;')['CMD'] == 'ZPL'
@@ -250,7 +250,7 @@ def test_printer_pyusb_cannot_open_is_left_out(pyusb, error):
     held = Device(0x2042, serial=None)
     held.is_kernel_driver_active = unopened
     pyusb.extend([held, Device(0x209c, serial='C2')])
-    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x209c/C2', '')], [])
+    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x209c/C2', '')], [], {})
 
 
 def test_brother_office_printer_is_not_listed(detect, pyusb):
@@ -276,7 +276,7 @@ def test_printer_linux_shares_over_usbip_is_left_alone(detected, pyusb, tmp_path
     shared.bus, shared.port_numbers = 3, (2,)
     other.bus, other.port_numbers = 1, (4, 1)
     pyusb.extend([shared, other])
-    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x2042/000B2', '')], ['3-2'])
+    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x2042/000B2', '')], ['3-2'], {})
     status = detected()
     assert [p['path'] for p in status['printers']] == ['usb://0x04f9:0x2042/000B2', 'simulation']
     assert status['hints'] == ['The printer at USB port 3-2 is shared over USB/IP. To print on it here too, add it as usbip://localhost/3-2']
@@ -291,7 +291,7 @@ def test_printer_without_winusb_is_left_out(pyusb, monkeypatch):
         return device.serial
     monkeypatch.setattr(sys.modules['usb.util'], 'get_string', get_string)
     pyusb.extend([Device(0x2042, serial=None), Device(0x209c, serial='C2')])
-    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x209c/C2', '')], [])
+    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x209c/C2', '')], [], {})
 
 
 def test_label_printers_on_pyusb_are_listed(detect, pyusb, monkeypatch):
@@ -315,7 +315,7 @@ class Held(Device):
 def test_the_search_releases_the_printers_it_read(pyusb):
     read, held = Device(0x2042, serial='000B2'), Held(0x209b, serial='000C3')
     pyusb.extend([read, held])
-    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x2042/000B2', '')], [])
+    assert backends.found_printers(backends.listing()) == ([('usb://0x04f9:0x2042/000B2', '')], [], {})
     # Not kept open while the printers are asked, also where reading failed
     assert 'dispose' in read.calls and 'dispose' in held.calls
 
@@ -336,6 +336,35 @@ def test_device_id_asked_once(pyusb, monkeypatch):
     for _ in range(2):
         assert escpos.DRIVER.model_of('usb://0x04b8:0x0e15') == 'Epson/ESC-POS'
     assert len(asked) == 2
+
+
+def _stuck(data, timeout):
+    raise USBTimeoutError('Operation timed out')
+
+
+def test_a_write_that_times_out_on_usb_is_a_timeout(pyusb):
+    # As on the printer interface of the kernel, for every driver
+    stuck = Device(0x209C)
+    stuck.endpoints[1].write = _stuck
+    pyusb.append(stuck)
+    printer = backends.open_printer('usb://0x04f9:0x209c')
+    for timeout in (None, 0.5):
+        with pytest.raises(TimeoutError):
+            printer.write(b'job', timeout)
+    printer.dispose()
+
+
+def test_a_brother_printer_on_usb_that_takes_no_status_request_tells_the_error_it_holds(pyusb, monkeypatch):
+    # A QL-1100 holding an error answers no request until it is cleared
+    stuck, given = Device(0x20A7), []
+    stuck.endpoints[1].write = lambda data, timeout: given.append(timeout) or _stuck(data, timeout)
+    pyusb.append(stuck)
+    error = bytearray(32)
+    error[0:3], error[9], error[10], error[11], error[18] = b'\x80\x20\x42', 0x10, 62, 0x0A, 0x02
+    monkeypatch.setitem(devices.status_cache, devices.lock_key('usb://0x04f9:0x20a7'), parse_status(bytes(error)))
+    assert brother_usb.query_status('usb://0x04f9:0x20a7')['errors'] == ['The cover is open']
+    # Asked within the time of a status, not that of a job
+    assert given == [2000]
 
 
 def test_device_ids_kept_once_per_printer(pyusb, monkeypatch):

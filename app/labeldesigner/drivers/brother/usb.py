@@ -5,7 +5,7 @@ import logging
 import threading
 import time
 
-from .. import devices, progress
+from .. import backends, devices, progress
 from ..backends import open_printer
 from .status import HEADER, KEEPS_JOB, LENGTH, SAY_WHAT_TO_DO, StatusError, parse_status, plain_errors
 
@@ -144,8 +144,9 @@ def send_job(data: bytes, device_specifier: str, page_lengths: list, confirmed: 
         return info
     finally:
         _unanswered[key] = unanswered
-        if unanswered < owed:
-            # Answered, or the replies will not come
+        if unanswered < owed or info['did_print'] and _resting(key):
+            # Answered, or the replies will not come; or it took a job, so
+            # it takes requests again
             _asked.pop(key, None)
         if info['did_print'] and info['printer_state']:
             # In place of e.g. an error told before the job, which is gone
@@ -331,11 +332,15 @@ def _read_reply(printer, timeout: float, key: str | None = None) -> bytes:
             return data
 
 
-def _read_status(printer, timeout: float, key: str | None = None) -> bytes:
-    """Ask for the status, the 32-byte answer or what came until the timeout.
-    Printers such as the QL-1100 need about 100 ms to answer and return empty
-    reads until then."""
-    printer.write(b"\x1b\x69\x53")  # "ESC i S" Status information request
+def _read_status(printer, timeout: float, key: str | None = None) -> bytes | None:
+    """Ask for the status, the 32-byte answer or what came until the timeout,
+    None where the printer took no request within it. Printers such as the
+    QL-1100 need about 100 ms to answer and return empty reads until then."""
+    try:
+        # "ESC i S" Status information request
+        printer.write(b"\x1b\x69\x53", timeout)
+    except TimeoutError:
+        return None
     return _read_reply(printer, timeout, key)
 
 
@@ -360,6 +365,9 @@ def get_status(printer, timeout: float = 2.0, key: str | None = None):
     owed = _drain(printer, owed, key=key)
     sent = time.monotonic()
     data = _read_status(printer, timeout, key)
+    if data is None:
+        _not_taken(printer, key, owed, None)
+        raise TimeoutError(f"No status request taken within {timeout} s")
     unanswered = int(len(data) < 32)
     if unanswered:
         # The QL-560 answers only the first request after power-on. Invalidate
@@ -367,8 +375,16 @@ def get_status(printer, timeout: float = 2.0, key: str | None = None):
         # cancels printing. The QL-560 sends no reply to the first request,
         # it is not waited for here.
         unanswered = _drain(printer, unanswered, key=key)
-        printer.write(b"\x00" * 200 + b"\x1b\x40")
-        data = _read_status(printer, timeout, key)
+        try:
+            printer.write(b"\x00" * 200 + b"\x1b\x40", timeout)
+        except TimeoutError:
+            data = None
+        else:
+            data = _read_status(printer, timeout, key)
+        if data is None:
+            # The request before stays owed, unless the link was given up
+            _not_taken(printer, key, owed + unanswered, sent)
+            raise TimeoutError(f"No complete status response within {timeout} s")
     if len(data) == 32:
         # It may be an owed reply, e.g. of an error cleared meanwhile: the last
         # of those following is the answer, ones that do not come are
@@ -391,6 +407,29 @@ def get_status(printer, timeout: float = 2.0, key: str | None = None):
     if len(data) < 32:
         raise TimeoutError(f"No complete status response within {timeout} s")
     return parse_status(data)
+
+
+def _not_taken(printer, key: str | None, owed: int, sent: float | None):
+    """Note a status request the printer took not, after one it took at sent
+    if not None, which stays owed. Over USB/IP the link was given up, and
+    its host resets the printer: it owes none then, and it is not asked
+    again for ASK_AGAIN s, as each try would reset it again."""
+    if key is None:
+        return
+    _retry_answered.discard(key)
+    if backends.given_up(printer):
+        _unanswered[key] = 0
+        _asked[key] = time.monotonic()
+        return
+    _unanswered[key] = min(MOST_UNANSWERED, owed)
+    if sent is not None:
+        _asked[key] = sent
+
+
+def _resting(key: str) -> bool:
+    """Whether the printer took no status request a moment ago over a link
+    that was given up, see _not_taken()."""
+    return not _unanswered.get(key) and _outstanding(key)
 
 
 def _release(printer):
@@ -435,11 +474,14 @@ def query_status(device_specifier: str, default_model: str = 'Unknown') -> dict:
     with devices.device_lock(device_specifier, timeout=progress.status_wait(device_specifier)) as acquired:
         if acquired:
             try:
-                printer = get_printer(device_specifier)
+                # Not opened while it rests, over USB/IP that would import it again
+                printer = None if _resting(key) else get_printer(device_specifier)
             except OSError:
                 _switched_off(key)
                 raise
             try:
+                if printer is None:
+                    raise TimeoutError('The printer took no status request a moment ago')
                 state = get_status(printer, key=key)
             except TimeoutError:
                 held = _held_error(key)
@@ -453,7 +495,8 @@ def query_status(device_specifier: str, default_model: str = 'Unknown') -> dict:
                 raise
             finally:
                 # Release the device before giving up the lock
-                _release(printer)
+                if printer is not None:
+                    _release(printer)
             devices.status_cache[key] = state
             return _shown(state)
     logger.debug('Printer %s is busy, returning last known status', device_specifier)

@@ -195,7 +195,7 @@ class UsbBrother:
     def __init__(self, model_code: int):
         self.model_code, self.unread = model_code, b''
 
-    def write(self, data: bytes):
+    def write(self, data: bytes, timeout=None, request=False):
         if data == b'\x1b\x69\x53':
             self.unread += told(self.model_code)
 
