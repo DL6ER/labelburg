@@ -10,7 +10,7 @@ from urllib.parse import parse_qs
 import pytest
 
 from app.labeldesigner import printer_settings
-from tests.browser.helpers import png
+from tests.browser.helpers import pause, png
 
 IMAGE = base64.b64encode(png(40, 20)).decode()
 BOX = 'Box.json'
@@ -88,7 +88,7 @@ def save_box(page, server):
     assert answer.ok
 
 
-def open_station(browser, server, app, viewport, hash_=f'#scan/{BOX}', **options):
+def open_station(browser, server, app, viewport, hash_=f'#scan/{BOX}', clock=False, script=None, **options):
     with contextlib.suppress(FileNotFoundError):
         os.remove(os.path.join(app.config['LABEL_REPOSITORY_DIR'], printer_settings.FILE))
     context = browser.new_context(viewport=viewport, locale='en-US', **options)
@@ -97,17 +97,35 @@ def open_station(browser, server, app, viewport, hash_=f'#scan/{BOX}', **options
     page.on('pageerror', lambda error: errors.append(str(error)))
     save_box(page, server)
     station = Station(page)
+    if script:
+        page.add_init_script(script)
+    # Before the page, which reads the time of its own performance
+    if clock:
+        page.clock.install()
     page.goto(server + '/labeldesigner/' + hash_)
     return context, page, station, errors
 
 
-@pytest.fixture
-def station(browser, server, app):
-    context, page, station, errors = open_station(browser, server, app, {'width': 1600, 'height': 900})
+def opened(browser, server, app, clock=False, script=None):
+    context, page, station, errors = open_station(browser, server, app, {'width': 1600, 'height': 900}, clock=clock, script=script)
     page.wait_for_selector('#scanField:focus')
+    if clock:
+        pause(page)
     yield station
     context.close()
     assert errors == []
+
+
+@pytest.fixture
+def station(browser, server, app):
+    yield from opened(browser, server, app)
+
+
+@pytest.fixture
+def paused(browser, server, app):
+    """The station with the clock of the page standing until the test lets
+    time pass: the keys of a scan come at once, however busy the machine is."""
+    yield from opened(browser, server, app, clock=True)
 
 
 def card(page):
@@ -116,7 +134,7 @@ def card(page):
 
 def test_fast_scan_ending_on_enter_prints_once(station):
     page = station.page
-    assert 'Blanks of the label: code' in page.inner_text('.scan-label')
+    page.wait_for_selector('.scan-label:has-text("Blanks of the label: code")')
     station.scan('A-17')
     station.wait_for(1)
     page.wait_for_selector('#scanResult:has-text("Printed: Box")')
@@ -131,11 +149,14 @@ def test_fast_scan_ending_on_enter_prints_once(station):
     assert page.input_value('#scanField') == ''
 
 
-def test_fast_scan_without_enter_ends_after_a_pause(station):
-    station.scan_fast('A-17')
-    station.wait_for(1)
-    assert station.none_for(300) == 1
-    assert station.codes() == ['A-17']
+def test_fast_scan_without_enter_ends_after_a_pause(paused):
+    paused.scan_fast('A-17')
+    paused.page.clock.run_for(150)
+    assert paused.none_for(50) == 0
+    paused.page.clock.run_for(100)
+    paused.wait_for(1)
+    assert paused.none_for(300) == 1
+    assert paused.codes() == ['A-17']
 
 
 def test_tab_ends_a_scan(station):
@@ -213,39 +234,42 @@ def test_enter_inside_a_fast_scan_is_a_line_break(station):
     assert station.codes() == ['BEGIN:VCARD\nFN:Erika Muster\nEND:VCARD']
 
 
-def test_keys_typed_fast_after_a_paste_wait_for_enter(station):
-    station.page.evaluate("""() => {
-        let now = performance.now();
-        performance.now = () => now;
+def test_keys_typed_fast_after_a_paste_wait_for_enter(paused):
+    page = paused.page
+    page.evaluate("""() => {
         const field = document.querySelector('#scanField');
         field.value = 'Pasted';
         field.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', bubbles: true }));
-        for (const ch of 'xy') {
-            now += 10;
-            field.value += ch;
-            field.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
-        }
     }""")
-    assert station.none_for(600) == 0
-    station.page.keyboard.press('Enter')
-    station.wait_for(1)
-    assert station.codes() == ['Pastedxy']
+    for key in 'xy':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(600)
+    assert paused.none_for(50) == 0
+    page.keyboard.press('Enter')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['Pastedxy']
 
 
-def test_a_scanner_that_stops_briefly_around_shift_is_fast(station):
+def test_a_scanner_that_stops_briefly_around_shift_is_fast(paused):
     # A scanner set to German leaves up to 36 ms between some characters
-    station.page.evaluate("""() => {
-        let now = performance.now();
-        performance.now = () => now;
-        const field = document.querySelector('#scanField');
-        for (const ch of 'https://x.org') {
-            now += 36;
-            field.value += ch;
-            field.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
-        }
-    }""")
-    station.wait_for(1)
-    assert station.codes() == ['https://x.org']
+    page = paused.page
+    for key in 'https://x.org':
+        page.clock.run_for(36)
+        page.keyboard.type(key)
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['https://x.org']
+
+
+def test_keys_further_apart_are_typed_by_hand(paused):
+    page = paused.page
+    for key in 'A-17':
+        page.clock.run_for(60)
+        page.keyboard.press(key)
+    page.clock.run_for(600)
+    assert paused.none_for(50) == 0
 
 
 def alt_code(page, key, digits):
@@ -255,9 +279,16 @@ def alt_code(page, key, digits):
     page.keyboard.up('Alt')
 
 
-def test_a_character_typed_as_alt_and_its_code_is_read(station):
+def key_event(page, type_, key, code, alt=False, repeat=False):
+    """A key event made on the field, e.g. as a layout or a lost event gives
+    it; whether it was not taken."""
+    return page.evaluate("""([type, key, code, altKey, repeat]) => document.querySelector('#scanField').dispatchEvent(
+        new KeyboardEvent(type, { key, code, altKey, repeat, bubbles: true, cancelable: true }))""", [type_, key, code, alt, repeat])
+
+
+def test_a_character_typed_as_alt_and_its_code_is_read(paused):
     # A scanner set to US English types the umlauts as Alt 0252 and Alt 0223
-    page = station.page
+    page = paused.page
     page.evaluate("""() => {
         window.prevented = [];
         addEventListener('keydown', e => { if (e.altKey && /^Digit|^Numpad/.test(e.code)) window.prevented.push(e.defaultPrevented); });
@@ -267,21 +298,23 @@ def test_a_character_typed_as_alt_and_its_code_is_read(station):
     alt_code(page, 'Digit', '0223')
     page.keyboard.type('e 5')
     page.keyboard.press('Enter')
-    station.wait_for(1)
-    assert station.codes() == ['Grüße 5']
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['Grüße 5']
     assert page.evaluate('window.prevented') == [True] * 8
 
 
-def test_alt_codes_of_the_bytes_of_a_character_in_utf8_are_read(station):
+def test_alt_codes_of_the_bytes_of_a_character_in_utf8_are_read(paused):
     # Another scanner types ü as Alt 0195 and Alt 0188, its two bytes in UTF-8
-    page = station.page
+    page = paused.page
     page.keyboard.type('Gr')
     for code in ('0195', '0188', '0195', '0159'):
         alt_code(page, 'Digit', code)
     page.keyboard.type('e 5')
     page.keyboard.press('Enter')
-    station.wait_for(1)
-    assert station.codes() == ['Grüße 5']
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['Grüße 5']
 
 
 @pytest.mark.parametrize('codes, echoes, code', [
@@ -290,86 +323,552 @@ def test_alt_codes_of_the_bytes_of_a_character_in_utf8_are_read(station):
     (['0195', '0188', '0195', '0159'], ['Ã', '¼', 'Ã', 'Ÿ'], 'Grüße 5'),
     (['129', '225'], ['ü', 'ß'], 'Grüße 5'),
 ])
-def test_the_character_windows_types_after_an_alt_code_is_not_taken_twice(station, codes, echoes, code):
-    page = station.page
+def test_the_character_windows_types_after_an_alt_code_is_not_taken_twice(paused, codes, echoes, code):
+    page = paused.page
     page.keyboard.type('Gr')
     for digits, echo in zip(codes, echoes):
         alt_code(page, 'Numpad', digits)
         page.keyboard.insert_text(echo)
     page.keyboard.type('e 5')
     page.keyboard.press('Enter')
-    station.wait_for(1)
-    assert station.codes() == [code]
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == [code]
 
 
-def test_the_same_character_typed_after_another_key_is_kept(station):
-    page = station.page
+def test_the_same_character_typed_after_another_key_is_kept(paused):
+    page = paused.page
     alt_code(page, 'Numpad', '0252')
     page.keyboard.type('x')
     page.keyboard.insert_text('ü')
     page.keyboard.press('Enter')
-    station.wait_for(1)
-    assert station.codes() == ['üxü']
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['üxü']
 
 
-def test_a_byte_that_does_not_go_on_with_a_character_starts_anew(station):
-    page = station.page
+def test_a_byte_that_does_not_go_on_with_a_character_starts_anew(paused):
+    page = paused.page
     for code in ('0195', '0195', '0188'):
         alt_code(page, 'Digit', code)
     page.keyboard.press('Enter')
-    station.wait_for(1)
-    assert station.codes() == ['Ãü']
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['Ãü']
 
 
-def test_alt_codes_that_are_no_utf8_are_windows_characters(station):
-    page = station.page
+def test_alt_codes_that_are_no_utf8_are_windows_characters(paused):
+    page = paused.page
     alt_code(page, 'Digit', '0195')
     page.keyboard.type('x')
     alt_code(page, 'Digit', '0195')
     page.keyboard.press('Enter')
-    station.wait_for(1)
-    assert station.codes() == ['ÃxÃ']
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['ÃxÃ']
 
 
-def test_an_alt_code_last_in_a_scan_without_enter_is_kept(station):
-    page = station.page
-    page.evaluate('() => { const now = performance.now(); performance.now = () => now; }')
+def test_an_alt_code_last_in_a_scan_without_enter_is_kept(paused):
+    page = paused.page
     page.keyboard.type('Gru')
     alt_code(page, 'Digit', '0223')
-    station.wait_for(1)
-    assert station.codes() == ['Gruß']
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['Gruß']
 
 
-def test_alt_codes_without_a_leading_zero_are_the_old_dos_characters(station):
-    page = station.page
+def scanner_keys(page, text, digits, up=True):
+    """text, then Alt and digits, a key every 30 ms: the character of the
+    Alt code comes 180 ms after the last one of text."""
+    for key in text:
+        page.clock.run_for(30)
+        page.keyboard.press(key)
+    page.clock.run_for(30)
+    page.keyboard.down('Alt')
+    for digit in digits:
+        page.clock.run_for(30)
+        page.keyboard.press('Digit' + digit)
+    page.clock.run_for(30)
+    if up:
+        page.keyboard.up('Alt')
+
+
+@pytest.mark.parametrize('digits, code', [('0252', 'Gruü'), ('0223', 'Gruß')])
+def test_the_keys_of_an_alt_code_are_keys_of_a_fast_scan(paused, digits, code):
+    page = paused.page
+    scanner_keys(page, 'Gru', digits)
+    page.clock.run_for(150)
+    assert paused.none_for(50) == 0
+    page.clock.run_for(100)
+    paused.wait_for(1)
+    assert paused.codes() == [code]
+
+
+def test_a_scan_of_three_characters_ending_on_a_byte_held_is_fast(paused):
+    page = paused.page
+    scanner_keys(page, 'Ab', '0223')
+    page.clock.run_for(150)
+    assert paused.none_for(50) == 0
+    page.clock.run_for(100)
+    paused.wait_for(1)
+    assert paused.codes() == ['Abß']
+
+
+def test_alt_pressed_alone_before_a_scan_is_no_key_of_it(paused):
+    # e.g. of Alt Tab, back to the station
+    page = paused.page
+    page.keyboard.press('Alt')
+    page.clock.run_for(500)
+    for key in 'A-17':
+        page.clock.run_for(30)
+        page.keyboard.press(key)
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['A-17']
+
+
+def test_a_scan_does_not_end_while_alt_of_a_code_is_held(paused):
+    page = paused.page
+    scanner_keys(page, 'Gru', '0223', up=False)
+    page.clock.run_for(300)
+    assert paused.none_for(50) == 0
+    page.keyboard.up('Alt')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['Gruß']
+
+
+def test_an_alt_up_that_does_not_come_holds_the_scan_two_seconds_at_most(paused):
+    page = paused.page
+    scanner_keys(page, 'Gru', '0223', up=False)
+    page.clock.run_for(1800)
+    assert paused.none_for(50) == 0
+    page.clock.run_for(400)
+    paused.wait_for(1)
+    assert paused.codes() == ['Gru']
+
+
+def test_a_scan_does_not_end_between_alt_down_and_its_digits(paused):
+    page = paused.page
+    for key in 'Gru':
+        page.clock.run_for(30)
+        page.keyboard.press(key)
+    page.clock.run_for(30)
+    page.keyboard.down('Alt')
+    page.clock.run_for(300)
+    for digit in '0223':
+        page.keyboard.press('Digit' + digit)
+    page.keyboard.up('Alt')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['Gruß']
+
+
+def test_a_lost_alt_up_with_a_byte_held_keeps_the_scan_and_leaves_its_code(paused):
+    page = paused.page
+    scanner_keys(page, 'Gru', '0195')
+    scanner_keys(page, '', '0159', up=False)
+    page.clock.run_for(2500)
+    paused.wait_for(1)
+    # Alt up comes late: the code it ends is left, the next scan is its own
+    page.keyboard.up('Alt')
+    for key in 'A-17':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(250)
+    paused.wait_for(2)
+    assert paused.codes() == ['GruÃ', 'A-17']
+
+
+def test_the_digits_of_an_alt_code_let_go_elsewhere_are_left(paused):
+    page = paused.page
+    page.keyboard.down('Alt')
+    page.keyboard.press('Digit0')
+    page.keyboard.press('Digit2')
+    # Alt up elsewhere, e.g. of Alt Tab
+    page.focus('#scanShow')
+    page.keyboard.up('Alt')
+    page.focus('#scanField')
+    alt_code(page, 'Digit', '0252')
+    page.keyboard.press('Enter')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['ü']
+
+
+def test_a_scan_held_while_alt_is_down_ends_once_alt_is_up(paused):
+    # Typed by hand, Enter, then Alt pressed, e.g. for Alt Tab
+    page = paused.page
+    for key in 'A-17':
+        page.clock.run_for(60)
+        page.keyboard.press(key)
+    page.keyboard.press('Enter')
+    page.clock.run_for(100)
+    page.keyboard.down('Alt')
+    page.clock.run_for(200)
+    assert paused.none_for(50) == 0
+    page.keyboard.up('Alt')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['A-17']
+
+
+def test_an_end_that_waited_for_alt_up_and_was_given_up_does_not_come_back(paused):
+    # Emptied and typed into by hand meanwhile, then Alt up
+    page = paused.page
+    for key in 'A-17':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(10)
+    page.keyboard.down('Alt')
+    page.clock.run_for(250)
+    page.evaluate("""() => {
+        const field = document.querySelector('#scanField');
+        field.value = '';
+        field.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentBackward', bubbles: true }));
+    }""")
+    slow_key(page, 'xy')
+    page.keyboard.up('Alt')
+    page.clock.run_for(600)
+    assert paused.none_for(50) == 0
+    assert page.input_value('#scanField') == 'xy'
+
+
+def test_a_scan_whose_end_waited_for_alt_up_leaves_out_what_was_there_before(paused):
+    page = paused.page
+    page.keyboard.press('x')
+    page.clock.run_for(3000)
+    for key in 'A-17':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    # Alt down later than a scanner's keys, its code makes the run slow
+    page.clock.run_for(60)
+    page.keyboard.down('Alt')
+    page.clock.run_for(200)
+    for digit in '0252':
+        page.keyboard.press('Digit' + digit)
+    page.keyboard.up('Alt')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['A-17ü']
+
+
+def slow_key(page, ch):
+    page.evaluate("""ch => {
+        const field = document.querySelector('#scanField');
+        field.value += ch;
+        field.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
+    }""", ch)
+
+
+def test_an_end_that_waits_for_an_alt_up_that_does_not_come_comes_after_two_seconds(paused):
+    page = paused.page
+    for key in 'A-17':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(10)
+    page.keyboard.down('Alt')
+    page.clock.run_for(250)
+    # Changed slowly while it waits, its Alt up lost
+    slow_key(page, 'x')
+    page.clock.run_for(1900)
+    paused.wait_for(1)
+    assert paused.codes() == ['A-17x']
+
+
+def test_a_new_run_gives_up_an_end_that_waited_for_alt_up(paused):
+    page = paused.page
+    for key in 'A-17':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(100)
+    page.keyboard.down('Alt')
+    page.clock.run_for(150)
+    # A key more than 2 s after the scan starts a run of its own
+    page.clock.run_for(1810)
+    slow_key(page, 'x')
+    page.keyboard.up('Alt')
+    page.clock.run_for(600)
+    assert paused.none_for(50) == 0
+    assert page.input_value('#scanField') == 'A-17x'
+
+
+@pytest.fixture
+def mac(browser, server, app):
+    """The station on a Mac, its clock standing as with paused."""
+    yield from opened(browser, server, app, clock=True, script="Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' })")
+
+
+def test_option_and_a_digit_on_a_mac_types_its_character(mac):
+    # Option 5 on a German Mac types [
+    assert key_event(mac.page, 'keydown', '[', 'Digit5', alt=True) is True
+
+
+def test_an_alt_code_on_the_keypad_of_a_mac_is_read(mac):
+    page = mac.page
+    alt_code(page, 'Numpad', '0252')
+    page.keyboard.press('Enter')
+    page.clock.run_for(250)
+    mac.wait_for(1)
+    assert mac.codes() == ['\u00fc']
+
+
+def test_an_alt_code_late_after_a_scan_keeps_the_scan(paused):
+    # Alt down right after the scan, its code 2 s later
+    page = paused.page
+    for key in 'A-17':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(100)
+    page.keyboard.down('Alt')
+    page.clock.run_for(1940)
+    for digit in '0252':
+        page.keyboard.press('Digit' + digit)
+    page.keyboard.up('Alt')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['A-17\u00fc']
+
+
+def test_bytes_that_start_anew_keep_a_scan_fast(paused):
+    page = paused.page
+    scanner_keys(page, 'Ab', '0195')
+    scanner_keys(page, '', '0195')
+    scanner_keys(page, '', '0188')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['Ab\u00c3\u00fc']
+
+
+def test_digits_of_a_code_after_its_time_limit_are_left(paused):
+    page = paused.page
+    for key in 'Gru':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.keyboard.down('Alt')
+    page.keyboard.press('Digit0')
+    page.keyboard.press('Digit1')
+    page.clock.run_for(2100)
+    paused.wait_for(1)
+    page.keyboard.press('Digit5')
+    page.keyboard.press('Digit9')
+    page.keyboard.up('Alt')
+    page.clock.run_for(600)
+    assert paused.none_for(50) == 1
+    assert page.input_value('#scanField') == ''
+
+
+def test_a_byte_held_by_hand_long_before_is_no_character_of_a_scan(paused):
+    page = paused.page
+    slow_key(page, 'x')
+    alt_code(page, 'Digit', '0195')
+    page.clock.run_for(3000)
+    page.keyboard.press('A')
+    page.clock.run_for(10)
+    page.keyboard.press('B')
+    page.clock.run_for(600)
+    assert paused.none_for(50) == 0
+    assert page.input_value('#scanField') == 'xAB'
+
+
+def test_an_alt_code_on_the_digits_of_a_french_layout_is_read(paused):
+    # The digit row of AZERTY types &, e, ( and so on without Shift
+    page = paused.page
+    key_event(page, 'keydown', 'Alt', 'AltLeft', alt=True)
+    for key, code in [('\u00e0', 'Digit0'), ('\u00e9', 'Digit2'), ('(', 'Digit5'), ('\u00e9', 'Digit2')]:
+        key_event(page, 'keydown', key, code, alt=True)
+    key_event(page, 'keyup', 'Alt', 'AltLeft')
+    page.keyboard.press('Enter')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['\u00fc']
+
+
+def test_a_slow_change_while_alt_is_down_keeps_the_end_that_waits(paused):
+    # e.g. Option and a key on a Mac
+    page = paused.page
+    for key in 'A-17':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(10)
+    page.keyboard.down('Alt')
+    page.clock.run_for(250)
+    slow_key(page, 'x')
+    page.keyboard.up('Alt')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['A-17x']
+
+
+def test_the_character_windows_types_after_a_scan_has_ended_is_not_a_scan(paused):
+    page = paused.page
+    scanner_keys(page, 'Gru', '0223')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    # Late on a busy machine
+    page.keyboard.insert_text('ß')
+    page.clock.run_for(600)
+    assert paused.none_for(50) == 1
+    assert page.input_value('#scanField') == ''
+
+
+def test_alt_held_down_holds_a_scan_from_its_first_press(paused):
+    # Its key repeats while held
+    page = paused.page
+    for key in 'Gru':
+        page.clock.run_for(30)
+        page.keyboard.press(key)
+    page.keyboard.down('Alt')
+    for _ in range(4):
+        page.clock.run_for(500)
+        key_event(page, 'keydown', 'Alt', 'AltLeft', alt=True, repeat=True)
+    page.clock.run_for(100)
+    paused.wait_for(1)
+    assert paused.codes() == ['Gru']
+
+
+def test_alt_and_digits_that_type_nothing_are_no_key_of_a_scan(paused):
+    # e.g. Alt 1 as a shortcut, a second before the scan
+    page = paused.page
+    alt_code(page, 'Digit', '1')
+    page.clock.run_for(1000)
+    for key in 'A-17':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['A-17']
+
+
+def test_an_alt_down_long_before_a_code_does_not_cut_it(paused):
+    # Alt down seen here long before, its Alt up elsewhere; the digits and
+    # Alt up of the code come without an Alt down of their own
+    page = paused.page
+    key_event(page, 'keydown', 'Alt', 'AltLeft', alt=True)
+    page.clock.run_for(3000)
+    for key in 'Gru':
+        page.clock.run_for(30)
+        page.keyboard.press(key)
+    for digit in '0223':
+        key_event(page, 'keydown', digit, 'Digit' + digit, alt=True)
+    key_event(page, 'keyup', 'Alt', 'AltLeft')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['Gruß']
+
+
+def test_alt_and_a_digit_that_type_nothing_long_after_a_key_are_no_key_of_a_scan(paused):
+    page = paused.page
+    page.keyboard.press('x')
+    page.clock.run_for(3000)
+    alt_code(page, 'Digit', '1')
+    page.clock.run_for(1000)
+    for key in 'A-17':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['A-17']
+
+
+def test_a_slow_code_that_types_nothing_leaves_a_scan_fast(paused):
+    # e.g. GS of GS1 codes as Alt 0029, its keys slower than the scan
+    page = paused.page
+    for key in 'ABC':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(10)
+    page.keyboard.down('Alt')
+    for digit in '0029':
+        page.clock.run_for(60)
+        page.keyboard.press('Digit' + digit)
+    page.keyboard.up('Alt')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['ABC']
+
+
+def test_the_character_windows_types_after_a_code_left_at_its_time_limit_is_taken(paused):
+    page = paused.page
+    for key in 'Gru':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.keyboard.down('Alt')
+    page.keyboard.press('Digit0')
+    page.keyboard.press('Digit1')
+    page.clock.run_for(2100)
+    paused.wait_for(1)
+    page.keyboard.press('Digit5')
+    page.keyboard.press('Digit9')
+    page.keyboard.up('Alt')
+    # Windows types the character of 0159 once more
+    page.keyboard.insert_text('\u0178')
+    for key in 'A-17':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(250)
+    paused.wait_for(2)
+    assert paused.codes() == ['Gru', 'A-17']
+
+
+def test_a_code_that_types_nothing_takes_back_the_end_its_keys_set(paused):
+    # Fast only with the keys of the code, text left in the field before
+    page = paused.page
+    page.keyboard.press('x')
+    page.clock.run_for(3000)
+    page.keyboard.insert_text('ABC')
+    alt_code(page, 'Digit', '0000')
+    page.clock.run_for(600)
+    assert paused.none_for(50) == 0
+    assert page.input_value('#scanField') == 'xABC'
+
+
+def test_a_byte_held_before_the_field_is_emptied_is_left(paused):
+    page = paused.page
+    alt_code(page, 'Digit', '0195')
+    page.evaluate("""() => {
+        const field = document.querySelector('#scanField');
+        field.value = '';
+        field.dispatchEvent(new InputEvent('input', { inputType: 'deleteContentBackward', bubbles: true }));
+    }""")
+    for key in 'A-17':
+        page.clock.run_for(10)
+        page.keyboard.press(key)
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['A-17']
+
+
+def test_a_key_typed_long_before_a_scan_ending_on_an_alt_code_is_left_out(paused):
+    page = paused.page
+    page.keyboard.press('x')
+    page.clock.run_for(3000)
+    scanner_keys(page, 'Gru', '0223')
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['Gruß']
+
+
+def test_alt_codes_without_a_leading_zero_are_the_old_dos_characters(paused):
+    page = paused.page
     alt_code(page, 'Numpad', '129')
     alt_code(page, 'Numpad', '0128')
     alt_code(page, 'Numpad', '65')
     page.keyboard.press('Enter')
-    station.wait_for(1)
-    assert station.codes() == ['ü€A']
+    page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.codes() == ['ü€A']
 
 
-def test_lines_a_scanner_sends_after_a_short_stop_belong_to_the_code(station):
+def test_lines_a_scanner_sends_after_a_short_stop_belong_to_the_code(paused):
     # e.g. a Bluetooth scanner that sends a contact in bursts
-    station.page.evaluate("""async () => {
-        const field = document.querySelector('#scanField');
-        const send = text => {
-            for (const ch of text) {
-                if (ch === '\\n') field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-                else {
-                    field.value += ch;
-                    field.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
-                }
-            }
-        };
-        send('BEGIN:VCARD\\nFN:Erika Muster\\n');
-        await new Promise(done => setTimeout(done, 120));
-        send('END:VCARD\\n');
-    }""")
-    station.wait_for(1)
-    assert station.none_for(400) == 1
-    assert station.codes() == ['BEGIN:VCARD\nFN:Erika Muster\nEND:VCARD']
+    paused.scan_fast('BEGIN:VCARD\nFN:Erika Muster\n')
+    paused.page.clock.run_for(120)
+    paused.scan_fast('END:VCARD\n')
+    paused.page.clock.run_for(250)
+    paused.wait_for(1)
+    assert paused.none_for(400) == 1
+    assert paused.codes() == ['BEGIN:VCARD\nFN:Erika Muster\nEND:VCARD']
 
 
 def test_scans_while_printing_wait_their_turn(station):
