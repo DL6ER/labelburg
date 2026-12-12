@@ -67,11 +67,16 @@ def test_a_waiting_label_is_removed_on_the_page(editor):  # noqa: F811
     lines = [two_lines()[0]]
     answer_all(editor, [lines])
     removed = []
-    editor.route('**/api/queue/*/remove', lambda route: (removed.append(route.request), route.fulfill(json={'success': True})))
+
+    # Removed once asked, the queue read meanwhile still has it
+    def remove(route):
+        removed.append(route.request)
+        lines[0] = dict(lines[0], waiting=[BOX])
+        route.fulfill(json={'success': True})
+    editor.route('**/api/queue/*/remove', remove)
     choose(editor, printer())
     editor.evaluate("() => { location.hash = 'settings/queue'; }")
     editor.wait_for_selector('.q-card .q-row >> nth=2')
-    lines[0] = dict(lines[0], waiting=[BOX])
     editor.click('.q-card [data-remove="j2"]')
     editor.wait_for_function("() => document.querySelectorAll('.q-card .q-row').length === 2")
     assert [(r.method, r.url.split('/api')[1], r.headers.get('x-requested-with')) for r in removed] == [('POST', '/queue/j2/remove', 'XMLHttpRequest')]
