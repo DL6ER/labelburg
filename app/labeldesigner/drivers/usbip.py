@@ -60,6 +60,11 @@ LOCK_WAIT = 0.5
 # A printer that could not be reached is asked for its device ID again after
 # so many seconds, the drivers each ask for it to find the model
 UNREACHABLE_FOR = 5
+# How long after its connection was given up a printer is imported again
+# while the host tells it used: the host lets it go once it noticed. The
+# pause between the tries doubles from RELEASE_PAUSE.
+RELEASE_WAIT = 3
+RELEASE_PAUSE = 0.05
 # A read asks for this many bytes, a multiple of the packet size of every
 # USB speed. A write sends up to WRITE_SIZE bytes at a time.
 READ_SIZE = 4096
@@ -71,6 +76,15 @@ KEEPALIVE = 30
 USER_TIMEOUT = 5
 
 ADDRESS = re.compile(r'usbip://(?P<host>\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:(?P<port>\d{1,5}))?(/(?P<busid>[0-9.-]+))?/?', re.IGNORECASE)
+
+
+class Unsent(OSError):
+    """A write that sent nothing: the late error of a request before it gave
+    the connection up, see SharedPrinter.write()."""
+
+
+class NotShared(OSError):
+    """The host shares no device at the bus ID asked for."""
 
 
 def is_address(device) -> bool:
@@ -150,13 +164,23 @@ def shared_devices(host: str, port: int = PORT, timeout: float = CONNECT_TIMEOUT
         return found
 
 
-def _printer_busid(host: str, port: int, timeout: float, deadline: float) -> str:
-    shared = shared_devices(host, port, timeout, deadline)
+def _printer_busid(host: str, port: int, timeout: float, deadline: float, ids: tuple[int, int] | None = None) -> str:
+    """The bus ID of the printer the host shares first, see _first_printer()."""
+    return _first_printer(host, shared_devices(host, port, timeout, deadline), ids)
+
+
+def _first_printer(host: str, shared: list[dict], ids: tuple[int, int] | None = None) -> str:
+    """The bus ID of the first printer of the devices the host shares, with
+    ids of those vendor and product ids only, NotShared where it shares none."""
     printers = [device for device in shared if PRINTER_CLASS in (device['device_class'], *device['interface_classes'])]
     if not printers:
         # Linux lists a device it has not configured without interfaces,
         # whether it is a printer shows once it is imported
         printers = [device for device in shared if not device['device_class'] and not device['interface_classes']]
+    if ids is not None:
+        printers = [device for device in printers if (device['vendor'], device['product']) == ids]
+        if not printers:
+            raise NotShared(errno.ENODEV, f'{host} shares no printer of the one it shared before')
     if not printers:
         raise OSError(errno.ENODEV, f'{host} shares no printer')
     if len(printers) > 1:
@@ -192,10 +216,14 @@ class SharedPrinter:
     is written, so reads and writes may come from two threads; an own thread
     takes the answers of the host."""
 
-    def __init__(self, address: str, timeout: float = CONNECT_TIMEOUT):
-        host, port, busid = parse(address)
-        deadline = _deadline(None)
-        busid = busid or _printer_busid(host, port, timeout, deadline)
+    def __init__(self, address: str, timeout: float = CONNECT_TIMEOUT, busid: str = '', deadline: float | None = None,
+                 ids: tuple[int, int] | None = None):
+        host, port, named = parse(address)
+        # By the time.monotonic() deadline where it comes before HANDSHAKE_TIMEOUT
+        deadline = _deadline(None) if deadline is None else min(deadline, _deadline(None))
+        self.busid = busid = busid or named or _printer_busid(host, port, timeout, deadline, ids)
+        # When the connection was given up, see _imported()
+        self.given_up = None
         self._socket = _connect(host, port, timeout, deadline)
         self._lock = threading.Condition()
         self._send_lock, self._read_lock, self._write_lock = threading.Lock(), threading.Lock(), threading.Lock()
@@ -203,8 +231,10 @@ class SharedPrinter:
         self._pending, self._answers = {}, {}
         self._seqnum = 0
         self._reading = None
-        # A request whose write timed out, still submitted, see write()
+        # A request whose write timed out, still submitted, see write(), and
+        # whether its answer was an error, taken by write() to give it up
         self._left = None
+        self._left_failed = False
         self._unread = b''
         self._error = None
         self._closed = False
@@ -230,8 +260,9 @@ class SharedPrinter:
         if status in (ST_NA, ST_DEV_BUSY):
             raise OSError(errno.EBUSY, f'The printer at {busid} of {host} is used by another client')
         if status:
-            raise OSError(errno.ENODEV, f'{host} shares no device at {busid}')
+            raise NotShared(errno.ENODEV, f'{host} shares no device at {busid}')
         record = DEVICE.unpack(_receive(self._socket, DEVICE.size, deadline=deadline))
+        self.ids = record[5], record[6]
         self._device = record[2] << 16 | record[3]
         self._configuration = record[11]
 
@@ -255,7 +286,13 @@ class SharedPrinter:
 
     @property
     def broken(self) -> bool:
-        return self._error is not None or self._closed
+        """Whether the connection failed or is closed, or the request left
+        over was answered with an error, which gives it up, see write()."""
+        # Without the lock the transfers hold, asked on every status poll. The
+        # flag last: _wait() sets it before it takes the answer away.
+        left = self._left
+        answer = self._answers.get(left) if left is not None else None
+        return self._error is not None or self._closed or bool(answer and answer[0]) or self._left_failed
 
     def _submit(self, endpoint: int, direction: int, length: int, data: bytes = b'', setup: bytes = bytes(8)) -> int:
         with self._lock:
@@ -290,6 +327,8 @@ class SharedPrinter:
                 if left <= 0:
                     return None
                 self._lock.wait(left)
+            if seqnum == self._left and self._answers[seqnum][0]:
+                self._left_failed = True
             return self._answers.pop(seqnum)
 
     def _take_answers(self):
@@ -321,6 +360,7 @@ class SharedPrinter:
         with self._lock:
             if self._error is None and not self._closed:
                 self._error = error
+                self.given_up = time.monotonic()
                 logger.info('The connection to the shared printer failed: %s', error)
             self._lock.notify_all()
         try:
@@ -374,15 +414,12 @@ class SharedPrinter:
                 # Answered, also with an error: no later write waits for it
                 if answer is not None:
                     self._left = None
-                    if answer[0]:
-                        # The printer may hold a part of it: the connection is
-                        # given up, the host resets the printer as it closes;
-                        # _transfer_error() gives it up for a printer gone
-                        error = self._transfer_error(answer[0], 'Writing to the printer')
-                        if answer[0] not in GONE:
-                            self._fail(error)
-                        raise error
-                self._written(answer, request)
+                try:
+                    self._written(answer, request)
+                except OSError as e:
+                    if answer is None:
+                        raise
+                    raise Unsent(e.errno, e.strerror) from e
             for start in range(0, len(data), WRITE_SIZE):
                 piece = data[start:start + WRITE_SIZE]
                 seqnum = self._submit(self._out, OUT, len(piece), piece)
@@ -399,19 +436,22 @@ class SharedPrinter:
                 self._fail(TimeoutError(errno.ETIMEDOUT, 'The printer did not take the data in time'))
             raise TimeoutError('The printer did not take the data in time')
         if answer[0]:
-            raise self._transfer_error(answer[0], 'Writing to the printer')
+            raise self._transfer_error(answer[0], 'Writing to the printer', written=True)
 
-    def _transfer_error(self, status: int, what: str) -> OSError:
-        if status in GONE:
-            # The host closes the connection, the next one imports the printer again
-            error = OSError(errno.ENODEV, f'{what} failed, the printer is gone ({status})')
+    def _transfer_error(self, status: int, what: str, written: bool = False) -> OSError:
+        error = (OSError(errno.ENODEV, f'{what} failed, the printer is gone ({status})') if status in GONE
+                 else OSError(errno.EIO, f'{what} failed ({status})'))
+        if written or status in GONE:
+            # The host closes the connection, the next one imports the printer
+            # again. It resets the printer, which may hold a part of a write.
             self._fail(error)
-            return error
-        return OSError(errno.EIO, f'{what} failed ({status})')
+        return error
 
     def close(self):
         with self._lock:
             self._closed = True
+            if self.given_up is None:
+                self.given_up = time.monotonic()
             self._lock.notify_all()
         try:
             self._socket.shutdown(socket.SHUT_RDWR)
@@ -424,6 +464,9 @@ class SharedPrinter:
 # designer runs: the host resets it when the connection closes (Linux's
 # usbip-host does), and another client could take it meanwhile.
 _printers: dict[str, SharedPrinter] = {}
+# When each printer let go or given up was, its bus ID and its vendor and
+# product ids, by key(), for an import right after, see _given_up()
+_released: dict[str, tuple[float, str, tuple[int, int]]] = {}
 _locks: dict[str, threading.RLock] = {}
 _locks_lock = threading.Lock()
 # Until when a printer is not asked for its device ID, by key()
@@ -438,24 +481,102 @@ def _lock(name: str) -> threading.RLock:
         return _locks.setdefault(name, threading.RLock())
 
 
-def connect(address: str) -> SharedPrinter:
-    """The printer at address, imported anew if it is not yet or no longer."""
+def connect(address: str, deadline: float | None = None) -> SharedPrinter:
+    """The printer at address, imported anew if it is not yet or no longer,
+    then by the time.monotonic() deadline where given, also where another
+    thread imports it meanwhile."""
     name = key(address)
-    with _lock(name):
+    lock = _lock(name)
+    if not lock.acquire(timeout=-1 if deadline is None else max(0.0, deadline - time.monotonic())):
+        raise TimeoutError(errno.ETIMEDOUT, 'Another import of the printer took too long')
+    try:
         printer = _printers.get(name)
         if printer is None or printer.broken:
             if printer is not None:
-                printer.close()
+                _let_go(name, printer)
             try:
-                printer = _printers[name] = SharedPrinter(address)
+                printer = _printers[name] = _imported(address, deadline)
             except (OSError, ValueError):
                 # Its device ID is not asked for again a moment after, see
-                # unreachable(): a request would wait for each import
-                _printers.pop(name, None)
-                _unreachable[name] = time.monotonic() + UNREACHABLE_FOR
+                # unreachable(): a request would wait for each import. Not by
+                # one with a deadline, which may have ended it.
+                if deadline is None:
+                    _unreachable[name] = time.monotonic() + UNREACHABLE_FOR
                 raise
             _device_ids[name] = printer.device_id
+            # Imported again, no import waits for it any more, see _imported()
+            for other, (_, busid, _) in list(_released.items()):
+                if busid == printer.busid and parse(other)[:2] == parse(name)[:2]:
+                    _released.pop(other, None)
         return printer
+    finally:
+        lock.release()
+
+
+def _let_go(name: str, printer: SharedPrinter):
+    """Close the printer and take it out of _printers, kept in _released."""
+    printer.close()
+    if _printers.get(name) is printer:
+        del _printers[name]
+    now = time.monotonic()
+    for other, (given_up, _, _) in list(_released.items()):
+        if given_up + RELEASE_WAIT < now:
+            _released.pop(other, None)
+    _released[name] = printer.given_up, printer.busid, printer.ids
+
+
+def _given_up(address: str) -> list[tuple[float, str, tuple[int, int], bool]]:
+    """The printers of the host at address let go or given up less than
+    RELEASE_WAIT ago: when, their bus ID and ids, and whether under this
+    spelling of the address. Of an address naming a bus ID the printer at
+    that bus ID only."""
+    host, port, busid = parse(address)
+    name, now = key(address), time.monotonic()
+    return [(*record, other == name) for other, record in list(_released.items())
+            if parse(other)[:2] == (host, port) and now < record[0] + RELEASE_WAIT and busid in ('', record[1])]
+
+
+def _imported(address: str, deadline: float | None = None) -> SharedPrinter:
+    """The printer imported anew, by the time.monotonic() deadline where
+    given. Until the host noticed that a printer was let go or given up, it
+    tells it used and lists it no longer. Until RELEASE_WAIT after, that
+    printer is imported again by its bus ID while the host tells it used.
+    An address without a bus ID waits for the host to list a printer let go
+    by another spelling again, so that it is the printer it shares first."""
+    held = _given_up(address)
+    if not held:
+        return SharedPrinter(address, deadline=deadline)
+    host, port, named = parse(address)
+    mine = [record for record in held if named or record[3]]
+    given_up, busid, ids, _ = max(mine or held)
+    until = given_up + RELEASE_WAIT if deadline is None else min(given_up + RELEASE_WAIT, deadline)
+    pause = RELEASE_PAUSE
+    if not mine:
+        while True:
+            shared = shared_devices(host, port, deadline=deadline)
+            if {record[1] for record in held} <= {device['busid'] for device in shared} or time.monotonic() + pause >= until:
+                return SharedPrinter(address, busid=_first_printer(host, shared), deadline=deadline)
+            time.sleep(pause)
+            pause *= 2
+    while True:
+        try:
+            return SharedPrinter(address, busid=busid, deadline=deadline)
+        except NotShared:
+            if named:
+                raise
+            # Shared at another bus ID meanwhile, e.g., plugged in again:
+            # the same printer only, another one would get its jobs. It may
+            # be listed only a moment later.
+            try:
+                return SharedPrinter(address, deadline=deadline, ids=ids)
+            except NotShared:
+                if time.monotonic() + pause >= until:
+                    raise
+        except OSError as e:
+            if e.errno != errno.EBUSY or time.monotonic() + pause >= until:
+                raise
+        time.sleep(pause)
+        pause *= 2
 
 
 def connected(address: str) -> bool:
@@ -473,9 +594,9 @@ def disconnect(address: str):
 
     def let_go():
         try:
-            printer = _printers.pop(name, None)
+            printer = _printers.get(name)
             if printer is not None:
-                printer.close()
+                _let_go(name, printer)
         finally:
             lock.release()
     if lock.acquire(timeout=LOCK_WAIT):
@@ -485,10 +606,20 @@ def disconnect(address: str):
 
 
 def release(printer: SharedPrinter):
-    """Close the connection if it failed, the next connect() imports the
-    printer again."""
-    if printer.broken:
+    """Close the connection if it failed and let the printer go, see
+    _let_go(): the next connect() imports it again. While another thread
+    imports it, that one lets it go."""
+    if not printer.broken:
+        return
+    name = next((name for name, shared in list(_printers.items()) if shared is printer), None)
+    lock = _lock(name) if name is not None else None
+    if lock is None or not lock.acquire(blocking=False):
         printer.close()
+        return
+    try:
+        _let_go(name, printer)
+    finally:
+        lock.release()
 
 
 def unreachable(address: str) -> bool:

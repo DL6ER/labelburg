@@ -136,6 +136,7 @@ def shared_printers(monkeypatch):
     monkeypatch.setattr(usbip, '_printers', printers)
     monkeypatch.setattr(usbip, '_unreachable', {})
     monkeypatch.setattr(usbip, '_device_ids', {})
+    monkeypatch.setattr(usbip, '_released', {})
     yield
     for shared in printers.values():
         shared.close()

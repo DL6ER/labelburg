@@ -72,7 +72,11 @@ class FakeHost:
     printer sends, more than was asked for. 'latency' delays each answer, as
     a host behind a slow link, 'read_latency' only those to reads of the
     printer, as a host slow on its USB side, and 'reply_size' ends a read
-    after so many bytes, as a short packet of a printer ends its transfer."""
+    after so many bytes, as a short packet of a printer ends its transfer.
+    'release_after' is how long a device stays used after its client's
+    connection closed, as Linux lets it go only once it noticed, and with
+    'closes_used' an import of a used device is not answered, the
+    connection closed."""
 
     def __init__(self, *shared):
         self.devices = list(shared)
@@ -81,6 +85,7 @@ class FakeHost:
         self.held = []
         self.extra = b''
         self.latency, self.read_latency, self.reply_size = 0.0, 0.0, None
+        self.release_after, self.closes_used = 0.0, False
         self.server = socket.create_server(('127.0.0.1', 0))
         self.port = self.server.getsockname()[1]
         self.connections = []
@@ -111,6 +116,8 @@ class FakeHost:
                     return
                 busid = _receive(connection, 32).rstrip(b'\0').decode()
                 device = next((device for device in self.devices if device.busid == busid and device.present), None)
+                if device is not None and device.used and self.closes_used:
+                    return
                 status = usbip.ST_NODEV if device is None else usbip.ST_NA if device.used else 0
                 connection.sendall(usbip.OP.pack(usbip.VERSION, usbip.OP_REP_IMPORT, status) + (b'' if status else device.record()))
                 if status:
@@ -119,6 +126,7 @@ class FakeHost:
                 try:
                     self._transfers(connection, device)
                 finally:
+                    time.sleep(self.release_after)
                     device.used, device.resets = False, device.resets + 1
             except OSError:
                 pass
