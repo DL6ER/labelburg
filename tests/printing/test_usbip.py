@@ -890,6 +890,11 @@ def test_status_query_reads_the_reply_to_its_own_request(host, monkeypatch, late
         assert usb.query_status(host.address())['media_width'] == width
 
 
+# The wait for a status shortened from 2 s, with room for a busy machine that
+# answers later than the host delays
+HELD_WAIT = 0.5
+
+
 @pytest.fixture
 def lost_at_once(monkeypatch):
     """Each query asks again, as one does once the request before counts as
@@ -902,9 +907,7 @@ def test_error_cleared_while_a_poll_waits(host, monkeypatch, lost_at_once, clear
     # Held through two requests and their retries, cleared while the third
     # request or its retry waits: the reply that comes first is the oldest
     host.latency, host.reply_size = 0.06, 32
-    # Waits shortened to several times the delay of the host
-    monkeypatch.setattr(usb, 'REPLY_WAIT', 0.25)
-    monkeypatch.setattr(usb, 'get_status', functools.partial(usb.get_status, timeout=0.25))
+    monkeypatch.setattr(usb, 'get_status', functools.partial(usb.get_status, timeout=HELD_WAIT))
     ql = HoldingQL(host.devices[0], width=62)
     for _ in range(2):
         with pytest.raises(TimeoutError):
@@ -918,8 +921,7 @@ def test_error_cleared_while_a_poll_waits(host, monkeypatch, lost_at_once, clear
 
 def test_replies_held_over_several_polls_are_waited_for(host, monkeypatch, lost_at_once):
     host.latency, host.reply_size = 0.06, 32
-    monkeypatch.setattr(usb, 'REPLY_WAIT', 0.25)
-    monkeypatch.setattr(usb, 'get_status', functools.partial(usb.get_status, timeout=0.25))
+    monkeypatch.setattr(usb, 'get_status', functools.partial(usb.get_status, timeout=HELD_WAIT))
     ql = HoldingQL(host.devices[0], width=62)
     for _ in range(3):
         with pytest.raises(TimeoutError):

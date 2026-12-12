@@ -76,7 +76,7 @@ def camera_station(browser, server, app):
     """The station with a camera that sees a QR code; the URLs the page loads recorded."""
     opened = []
 
-    def start(viewport=None, init='', before=None, **options):
+    def start(viewport=None, init='', before=None, clock=False, **options):
         with contextlib.suppress(FileNotFoundError):
             os.remove(os.path.join(app.config['LABEL_REPOSITORY_DIR'], printer_settings.FILE))
         context = browser.new_context(viewport=viewport or {'width': 1600, 'height': 900}, locale='en-US', **options)
@@ -90,8 +90,12 @@ def camera_station(browser, server, app):
         page.add_init_script(FAKE_CAMERA + init)
         if before:
             before(page)
+        if clock:
+            page.clock.install()
         page.goto(f'{server}/labeldesigner/#scan/{BOX}')
         page.wait_for_selector('#scanField:focus')
+        if clock:
+            station.pause()
         opened.append((context, errors))
         return page, station, loaded
 
@@ -256,7 +260,8 @@ def test_camera_reads_nothing_while_a_dialog_is_open(camera_station):
 
 
 def test_a_hidden_page_lets_go_of_the_camera(camera_station):
-    page, station, _ = camera_station()
+    page, station, _ = camera_station(clock=True)
+    station.resume()
     page.click('#scanCamera')
     station.wait_for(1)
     page.evaluate("""() => {
@@ -272,12 +277,14 @@ def test_a_hidden_page_lets_go_of_the_camera(camera_station):
     }""")
     # The keyboard scanner goes on as before
     page.wait_for_selector('#scanField:focus')
-    station.scan('B-42')
+    station.pause()
+    station.scanner('B-42')
     station.wait_for(2)
     assert station.none_for(300) == 2
     assert station.codes() == [LINK, 'B-42']
     # Started again by a press
     assert page.evaluate('() => window.cameraAsked') == 1
+    station.resume()
     page.click('#scanCamera')
     page.wait_for_selector('#scanCamera:has-text("Stop the camera")')
     page.wait_for_function('() => window.cameraAsked === 2')
@@ -359,13 +366,13 @@ def test_camera_stopped_before_it_answers_stays_off(camera_station):
     ('NotFoundError', 'No camera found'),
 ])
 def test_camera_refused_or_missing_says_so(camera_station, error, message):
-    page, station, _ = camera_station(init=f"window.cameraFails = '{error}';")
+    page, station, _ = camera_station(init=f"window.cameraFails = '{error}';", clock=True)
     page.click('#scanCamera')
     page.wait_for_selector(f'#scanCamNote:has-text("{message}")')
     page.wait_for_selector('#scanCamera:has-text("Use the camera")')
     assert not page.locator('#scanCam video').is_visible()
     # The keyboard scanner still works
-    station.scan('A-17')
+    station.scanner('A-17')
     station.wait_for(1)
     assert station.codes() == ['A-17']
 
