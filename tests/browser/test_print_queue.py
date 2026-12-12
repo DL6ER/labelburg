@@ -224,6 +224,17 @@ def answer_lines(page, lines):
     page.route('**/api/queue/*/preview.png', lambda route: route.fulfill(body=png(120, 40), content_type='image/png'))
 
 
+def changed_when_asked(page, url, change, asked=None):
+    """A POST to url done, the queue changed by change(request) only then, as
+    the server does: a read of the queue before still has it as it was."""
+    def handle(route):
+        if asked is not None:
+            asked.append(route.request)
+        change(route.request)
+        route.fulfill(json={'success': True})
+    page.route(url, handle)
+
+
 # Whether what is at the middle of the queue belongs to selector, i.e. is above it
 COVERED = """sel => { const r = document.querySelector('#queue').getBoundingClientRect();
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -301,13 +312,7 @@ def test_a_waiting_label_is_removed_with_its_button(editor):  # noqa: F811
     lines = {None: line(SHELF, [JAR, BOX])}
     answer_lines(editor, lines)
     removed = []
-
-    # Removed once asked, the queue read meanwhile still has it
-    def remove(route):
-        removed.append(route.request)
-        lines[None] = line(SHELF, [BOX])
-        route.fulfill(json={'success': True})
-    editor.route('**/api/queue/*/remove', remove)
+    changed_when_asked(editor, '**/api/queue/*/remove', lambda request: lines.update({None: line(SHELF, [BOX])}), removed)
     choose(editor, printer(printing=True, waiting=2))
     editor.click('#queue [aria-expanded]')
     button = editor.locator('#queue .q-row >> nth=0 >> button')
@@ -324,13 +329,8 @@ def test_a_held_queue_continues(editor):  # noqa: F811
     lines = {None: line(None, [JAR, BOX], 'The tape is used up')}
     answer_lines(editor, lines)
     continued = []
-
-    # Going on once asked, the queue read meanwhile still holds
-    def go_on(route):
-        continued.append(route.request)
-        lines[None] = line(queued('j2', 'Spice jar', state='printing'), [BOX])
-        route.fulfill(json={'success': True})
-    editor.route('**/api/queue/continue', go_on)
+    changed_when_asked(editor, '**/api/queue/continue',
+                       lambda request: lines.update({None: line(queued('j2', 'Spice jar', state='printing'), [BOX])}), continued)
     choose(editor, printer(waiting=2, held=True))
     editor.wait_for_selector('#queue:not([hidden])')
     assert editor.inner_text('#queue .q-line > span') == 'Not printed: The tape is used up. 2 waiting.'
@@ -346,13 +346,11 @@ def test_a_waiting_label_is_removed_from_a_held_line(editor):  # noqa: F811
     lines = {None: line(None, [JAR, BOX], 'The tape is used up')}
     answer_lines(editor, lines)
 
-    # Removed once asked, the queue read meanwhile still has it
-    def remove(route):
-        job_id = route.request.url.rsplit('/', 2)[-2]
+    def remove(request):
+        job_id = request.url.rsplit('/', 2)[-2]
         waiting = [j for j in lines[None]['waiting'] if j['id'] != job_id]
         lines[None] = line(None, waiting, 'The tape is used up') if waiting else line()
-        route.fulfill(json={'success': True})
-    editor.route('**/api/queue/*/remove', remove)
+    changed_when_asked(editor, '**/api/queue/*/remove', remove)
     choose(editor, printer(waiting=2, held=True))
     editor.wait_for_selector('#queue .held [aria-expanded="false"]:text-is("2 waiting")')
     editor.eval_on_selector('#queue [role=alert]', 'e => { e.dataset.kept = "1"; }')

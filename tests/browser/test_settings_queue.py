@@ -4,7 +4,7 @@ from urllib.parse import parse_qs
 
 from tests.browser.helpers import png
 from tests.browser.test_editor import editor  # noqa: F401
-from tests.browser.test_print_queue import BOX, JAR, LP8, LP9, SHELF, START, choose, printer, queued
+from tests.browser.test_print_queue import BOX, JAR, LP8, LP9, SHELF, START, changed_when_asked, choose, printer, queued
 from tests.browser.test_shell import phone  # noqa: F401
 
 LP7 = 'file:///dev/usb/lp7'
@@ -68,12 +68,9 @@ def test_a_waiting_label_is_removed_on_the_page(editor):  # noqa: F811
     answer_all(editor, [lines])
     removed = []
 
-    # Removed once asked, the queue read meanwhile still has it
-    def remove(route):
-        removed.append(route.request)
+    def remove(request):
         lines[0] = dict(lines[0], waiting=[BOX])
-        route.fulfill(json={'success': True})
-    editor.route('**/api/queue/*/remove', remove)
+    changed_when_asked(editor, '**/api/queue/*/remove', remove, removed)
     choose(editor, printer())
     editor.evaluate("() => { location.hash = 'settings/queue'; }")
     editor.wait_for_selector('.q-card .q-row >> nth=2')
