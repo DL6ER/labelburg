@@ -6,12 +6,13 @@ import json
 import os
 import random
 import time
+from urllib.parse import parse_qs, urlparse
 from urllib.request import urlopen
 
 import pytest
 from PIL import Image
 
-from tests.browser.helpers import clear_printed, png
+from tests.browser.helpers import clear_printed, pause, png
 from tests.helpers import printed_days_ago
 from tests.browser.test_demo_printer import MODEL, designer  # noqa: F401
 from tests.browser.test_editor import changed_preview, editor, sent, type_label, wait_for_preview  # noqa: F401
@@ -121,6 +122,359 @@ def test_ctrl_enter_in_the_text_prints_the_first_look(editor):  # noqa: F811
     editor.press('#tplText', 'Control+Enter')
     editor.wait_for_selector('#tplFields input[data-blank="Number"]:focus', timeout=5000)
     assert editor.evaluate('() => labelEditor.S.history.length') == 1
+
+
+def open_paused(page):
+    """Templates open, with the labels saved and printed it reads as it opens,
+    and the clock of the page standing: the templates are drawn for the text
+    typed only once the test lets time pass."""
+    with page.expect_response('**/api/repository/list') as saved, page.expect_response('**/api/history?*') as printed:
+        page.click('#templates')
+    saved.value.finished()
+    printed.value.finished()
+    page.clock.install()
+    pause(page)
+
+
+def test_templates_closed_before_the_text_goes_into_the_label_shown(editor):  # noqa: F811
+    errors = []
+    editor.on('pageerror', lambda error: errors.append(str(error)))
+    name = f'Gallery spices {time.time_ns()}'
+    save_new(editor, name, 'Spices')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.wait_for_selector('#tplPrint:text-is("Print")')
+    editor.fill('#tplText', 'Box [Number]')
+    editor.keyboard.press('Escape')
+    editor.wait_for_selector('.tpl', state='detached')
+    editor.clock.run_for(300)
+    editor.wait_for_timeout(200)
+    assert errors == []
+    assert editor.locator('#tplDetail, #tplFields').count() == 0
+
+
+def test_templates_closed_while_a_label_loads(editor):  # noqa: F811
+    errors = []
+    editor.on('pageerror', lambda error: errors.append(str(error)))
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What]')
+    file = editor.evaluate('() => labelEditor.S.edit.origin.id')
+    held = []
+    editor.route('**/api/repository/load?*', lambda route: held.append(route))
+    editor.click('#templates')
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.wait_for_selector('#tplDetail:has-text("Loading...")')
+    # Asked of the server, not taken from what was loaded before
+    assert any(parse_qs(urlparse(route.request.url).query)['name'] == [file] for route in held)
+    editor.keyboard.press('Escape')
+    editor.wait_for_selector('.tpl', state='detached')
+    for route in held:
+        route.continue_()
+    editor.wait_for_timeout(300)
+    assert errors == []
+    assert editor.locator('#tplDetail, #tplFields').count() == 0
+
+
+def test_a_blank_the_text_brings_in_keeps_what_was_set_in_it(editor):  # noqa: F811
+    name = f'Gallery spices {time.time_ns()}'
+    save_new(editor, name, 'Spices')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.wait_for_selector('#tplPrint:text-is("Print")')
+    editor.fill('#tplText', 'Box [Number]')
+    editor.clock.run_for(300)
+    editor.fill('#tplFields input[data-blank="Number"]', '7')
+    editor.fill('#tplText', 'Box [Number] large')
+    editor.clock.run_for(300)
+    editor.wait_for_selector('#tplNav [data-cat="typed"]')
+    assert editor.input_value('#tplFields input[data-blank="Number"]') == '7'
+
+
+def test_a_look_stays_as_it_is_while_the_text_is_cleared(editor):  # noqa: F811
+    open_paused(editor)
+    editor.fill('#tplText', 'Box [Number]')
+    editor.press('#tplText', 'Control+Enter')
+    editor.fill('#tplFields input[data-blank="Number"]', '7')
+    editor.fill('#tplCopies', '3')
+    editor.fill('#tplText', '')
+    editor.clock.run_for(300)
+    assert editor.input_value('#tplFields input[data-blank="Number"]') == '7'
+    assert editor.input_value('#tplCopies') == '3'
+    editor.fill('#tplText', 'Jar [Number]')
+    editor.clock.run_for(300)
+    with editor.expect_request('**/api/print') as request:
+        editor.click('#tplPrint')
+    fields = sent(request.value)
+    assert [line['text'] for line in json.loads(fields['text'])] == ['Jar {{blank:Number}}']
+    assert json.loads(fields['blanks']) == {'Number': '7'} and fields['print_count'] == '3'
+
+
+def filled_from_the_address(page, what):
+    """A saved label 'Jar [What]' opened by #fill with What, the clock of the
+    page standing once it shows."""
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(page, name, 'Jar [What]')
+    file = page.evaluate('() => labelEditor.S.edit.origin.id')
+    page.evaluate('([f, w]) => { location.hash = `#fill/${encodeURIComponent(f)}?What=${encodeURIComponent(w)}`; }', [file, what])
+    page.wait_for_function("w => { const f = document.querySelector('#tplFields input[data-blank=\"What\"]'); return f && f.value === w; }", arg=what)
+    page.clock.install()
+    pause(page)
+
+
+def test_blanks_given_by_the_address_stay_as_the_text_changes(editor):  # noqa: F811
+    filled_from_the_address(editor, 'Chili')
+    editor.fill('#tplText', 'Pepper')
+    editor.clock.run_for(300)
+    editor.wait_for_selector('#tplNav [data-cat="typed"]')
+    assert editor.input_value('#tplFields input[data-blank="What"]') == 'Chili'
+
+
+def test_a_blank_emptied_after_printing_does_not_get_its_value_back(editor):  # noqa: F811
+    filled_from_the_address(editor, 'Chili')
+    editor.click('#tplPrint')
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === ''")
+    editor.fill('#tplText', 'Pepper')
+    editor.clock.run_for(300)
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Pepper'")
+    editor.fill('#tplText', '')
+    editor.clock.run_for(300)
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === ''")
+
+
+def test_ctrl_enter_right_after_typing_keeps_the_blank_asked_for(editor):  # noqa: F811
+    open_paused(editor)
+    editor.fill('#tplText', 'Box [Number]')
+    editor.press('#tplText', 'Control+Enter')
+    editor.wait_for_selector('#tplFields input[data-blank="Number"]:focus')
+    editor.eval_on_selector('#tplFields input[data-blank="Number"]', 'e => { e.dataset.kept = "1"; }')
+    # The templates are drawn for the text, the blank is not drawn again
+    editor.clock.run_for(300)
+    editor.wait_for_selector('#tplNav [data-cat="typed"]')
+    assert editor.evaluate('() => document.activeElement.dataset.kept') == '1'
+    assert editor.evaluate('() => labelEditor.S.history.length') == 0
+
+
+def test_a_label_chosen_right_after_typing_keeps_its_blank_as_filled(editor):  # noqa: F811
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What]')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.wait_for_selector(f'.thumb:has-text("{name}")')
+    editor.fill('#tplText', 'Chili')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.wait_for_selector('#tplFields input[data-blank="What"]')
+    assert editor.input_value('#tplFields input[data-blank="What"]') == 'Chili'
+    editor.fill('#tplFields input[data-blank="What"]', 'Chili, hot')
+    editor.clock.run_for(300)
+    editor.wait_for_selector('#tplNav [data-cat="typed"]')
+    assert editor.input_value('#tplFields input[data-blank="What"]') == 'Chili, hot'
+    assert editor.evaluate('() => document.activeElement.dataset.blank') == 'What'
+
+
+def test_a_blank_filled_in_right_after_typing_keeps_what_was_typed_into_it(editor):  # noqa: F811
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What]')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.wait_for_selector('#tplFields input[data-blank="What"]')
+    # Chosen before the typing, filled in before the templates are drawn for it
+    editor.fill('#tplText', 'Chili')
+    editor.fill('#tplFields input[data-blank="What"]', 'hot')
+    editor.clock.run_for(300)
+    editor.wait_for_selector('#tplNav [data-cat="typed"]')
+    assert editor.input_value('#tplFields input[data-blank="What"]') == 'hot'
+    assert editor.evaluate('() => document.activeElement.dataset.blank') == 'What'
+
+
+def test_a_label_is_drawn_again_for_the_text_while_a_button_of_it_has_the_focus(editor):  # noqa: F811
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What]')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.click('#tplDetail [data-cp="1"]')
+    editor.fill('#tplText', 'Jar')
+    editor.focus('#tplDetail [data-cp="1"]')
+    editor.clock.run_for(300)
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Jar'")
+    # Still marked in the templates drawn for the text, which has its name
+    editor.wait_for_selector(f'.thumb.sel:has-text("{name}")')
+
+
+def test_blanks_filled_from_the_text_follow_it_and_are_not_kept(editor):  # noqa: F811
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What] [Where]')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.fill('#tplText', 'Chili\nhot')
+    editor.clock.run_for(300)
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"Where\"]').value === 'hot'")
+    editor.fill('#tplText', 'Chili')
+    editor.clock.run_for(300)
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"Where\"]').value === ''")
+    assert editor.input_value('#tplFields input[data-blank="What"]') == 'Chili'
+
+
+def test_blanks_set_by_hand_stay_as_the_text_changes(editor):  # noqa: F811
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What] [Where]')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.fill('#tplFields input[data-blank="Where"]', 'Shelf 3')
+    editor.fill('#tplText', 'Chili\nhot')
+    editor.clock.run_for(300)
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Chili'")
+    assert editor.input_value('#tplFields input[data-blank="Where"]') == 'Shelf 3'
+
+
+def test_the_text_typed_passes_over_a_blank_set_by_hand(editor):  # noqa: F811
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What] [Where]')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.fill('#tplFields input[data-blank="What"]', 'Chili')
+    editor.fill('#tplText', 'Shelf 3')
+    editor.clock.run_for(300)
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"Where\"]').value === 'Shelf 3'")
+    assert editor.input_value('#tplFields input[data-blank="What"]') == 'Chili'
+
+
+def test_a_blank_emptied_after_printing_follows_the_text_again(editor):  # noqa: F811
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What]')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.fill('#tplText', 'Chili')
+    editor.clock.run_for(300)
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Chili'")
+    editor.click('#tplPrint')
+    # Emptied for the next one
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === ''")
+    editor.fill('#tplText', 'Pepper')
+    editor.clock.run_for(300)
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Pepper'")
+
+
+def test_the_copies_being_typed_stay_while_the_text_is_typed(editor):  # noqa: F811
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What]')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.fill('#tplText', 'Jar')
+    editor.fill('#tplCopies', '3')
+    editor.clock.run_for(300)
+    # The label follows the text all the same
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Jar'")
+    assert editor.input_value('#tplCopies') == '3'
+    assert editor.evaluate('() => document.activeElement.id') == 'tplCopies'
+
+
+def test_copies_set_with_their_buttons_stay_while_the_text_is_typed(editor):  # noqa: F811
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What]')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.click('#tplDetail [data-cp="1"]')
+    editor.click('#tplDetail [data-cp="1"]')
+    editor.fill('#tplText', 'Jar')
+    editor.clock.run_for(300)
+    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Jar'")
+    assert editor.input_value('#tplCopies') == '3'
+
+
+def test_a_look_chosen_from_the_templates_of_the_text_before_shows_the_text_now(editor):  # noqa: F811
+    open_paused(editor)
+    editor.fill('#tplText', 'Box')
+    editor.clock.run_for(300)
+    editor.wait_for_selector('.thumb:has-text("Big and simple")')
+    # Chosen before the templates are drawn for the text typed since
+    editor.fill('#tplText', 'Box 2')
+    editor.click('.thumb:has-text("Big and simple")')
+    editor.clock.run_for(300)
+    editor.wait_for_selector('#tplPrint')
+    with editor.expect_request('**/api/print') as request:
+        editor.click('#tplPrint')
+    assert json.loads(sent(request.value)['text'])[0]['text'] == 'Box 2'
+
+
+def test_a_blank_typed_into_a_label_without_blanks_gets_its_field(editor):  # noqa: F811
+    name = f'Gallery spices {time.time_ns()}'
+    save_new(editor, name, 'Spices')
+    open_paused(editor)
+    editor.click('.tpl-nav [data-cat="saved"]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.wait_for_selector('#tplPrint:text-is("Print")')
+    editor.fill('#tplText', 'Box [Number]')
+    editor.clock.run_for(300)
+    editor.wait_for_selector('#tplFields input[data-blank="Number"]')
+    assert editor.inner_text('#tplPrint') == 'Fill in and print'
+    editor.fill('#tplText', 'Box')
+    editor.clock.run_for(300)
+    editor.wait_for_selector('#tplFields', state='hidden')
+    assert editor.inner_text('#tplPrint') == 'Print'
+
+
+def test_a_look_chosen_before_its_text_was_drawn_shows_the_text_also_while_filled_in(editor):  # noqa: F811
+    open_paused(editor)
+    editor.fill('#tplText', 'Box [Number]')
+    editor.clock.run_for(300)
+    editor.wait_for_selector('.thumb:has-text("Big and simple")')
+    editor.fill('#tplText', 'Box [Number] 2')
+    editor.click('.thumb:has-text("Big and simple")')
+    editor.fill('#tplFields input[data-blank="Number"]', '7')
+    editor.clock.run_for(300)
+    with editor.expect_request('**/api/print') as request:
+        editor.click('#tplPrint')
+    assert [line['text'] for line in json.loads(sent(request.value)['text'])] == ['Box {{blank:Number}} 2']
+
+
+def test_a_look_drawn_again_sends_only_its_own_blanks(editor):  # noqa: F811
+    open_paused(editor)
+    editor.fill('#tplText', 'Box [Number]')
+    editor.press('#tplText', 'Control+Enter')
+    editor.fill('#tplFields input[data-blank="Number"]', '7')
+    editor.fill('#tplText', 'Jar [Size]')
+    editor.clock.run_for(300)
+    editor.wait_for_selector('#tplFields input[data-blank="Size"]')
+    editor.fill('#tplFields input[data-blank="Size"]', 'L')
+    with editor.expect_request('**/api/print') as request:
+        editor.click('#tplPrint')
+    assert json.loads(sent(request.value)['blanks']) == {'Size': 'L'}
+
+
+def test_a_label_opened_again_starts_from_its_defaults(editor):  # noqa: F811
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What]')
+    open_saved(editor, name)
+    editor.fill('#tplFields input[data-blank="What"]', 'Chili')
+    editor.click('#tplDetail [data-unsel]')
+    editor.click(f'.thumb:has-text("{name}")')
+    editor.wait_for_selector('#tplFields input[data-blank="What"]')
+    assert editor.input_value('#tplFields input[data-blank="What"]') == ''
+
+
+def test_a_look_drawn_again_is_the_one_of_the_text_typed_now(editor):  # noqa: F811
+    open_paused(editor)
+    editor.fill('#tplText', 'Box [Number]')
+    editor.press('#tplText', 'Control+Enter')
+    editor.fill('#tplFields input[data-blank="Number"]', '7')
+    editor.fill('#tplText', 'Jar [Number]')
+    editor.clock.run_for(300)
+    editor.wait_for_selector('#tplFields input[data-blank="Number"]')
+    assert editor.input_value('#tplFields input[data-blank="Number"]') == '7'
+    with editor.expect_request('**/api/print') as request:
+        editor.click('#tplPrint')
+    assert json.loads(sent(request.value)['text'])[0]['text'] == 'Jar {{blank:Number}}'
 
 
 def test_tags_and_removing_a_saved_label_with_undo(editor):  # noqa: F811
