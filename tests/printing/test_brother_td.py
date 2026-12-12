@@ -712,7 +712,7 @@ def test_printers_found_on_the_network_keep_the_model_they_announce(monkeypatch,
     monkeypatch.setattr(printer.mdns, 'discover', lambda: [dict(service, addresses=[address], address=address)
                                                            for address in ('192.168.1.94', '192.168.1.95')])
     monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
-    monkeypatch.setattr(printer, 'ARP_TABLE', str(tmp_path / 'arp'))
+    monkeypatch.setattr(devices, 'ARP_TABLE', str(tmp_path / 'arp'))
     monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([], []))
     monkeypatch.setattr(network, 'query_network_status', lambda device, model='Unknown', label_printers_only=False:
                         network.network_printer(device, model))
@@ -912,7 +912,7 @@ def _found_on_the_network(monkeypatch, tmp_path, rounds, told=None):
     monkeypatch.setattr(printer, '_discovered', None)
     monkeypatch.setattr(printer.mdns, 'discover', lambda: [dict(service, addresses=[address], address=address) for address in next(found)])
     monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
-    monkeypatch.setattr(printer, 'ARP_TABLE', str(tmp_path / 'arp'))
+    monkeypatch.setattr(devices, 'ARP_TABLE', str(tmp_path / 'arp'))
     monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([], []))
     monkeypatch.setattr(network, 'query_network_status', lambda device, model='Unknown', label_printers_only=False:
                         network.network_printer(device, (told or {}).get(device, model)))
@@ -978,7 +978,7 @@ def test_printer_found_by_its_mac_address_naming_no_resolution_is_the_203_dpi_mo
     arp = tmp_path / 'arp'
     arp.write_text('IP address       HW type     Flags       HW address            Mask     Device\n'
                    f'127.0.0.1        0x1         0x2         {network.MAC_ADDRESS_PREFIXES[0]}:00:00:01     *        eth0\n')
-    monkeypatch.setattr(printer, 'ARP_TABLE', str(arp))
+    monkeypatch.setattr(devices, 'ARP_TABLE', str(arp))
     monkeypatch.setattr(printer, 'NETWORK_DISCOVERY', False)
     monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([], []))
@@ -1001,7 +1001,7 @@ def test_printer_found_by_its_mac_address_that_answers_nothing_is_the_configured
     arp = tmp_path / 'arp'
     arp.write_text('IP address       HW type     Flags       HW address            Mask     Device\n'
                    f'192.168.1.94     0x1         0x2         {network.MAC_ADDRESS_PREFIXES[0]}:00:00:01     *        eth0\n')
-    monkeypatch.setattr(printer, 'ARP_TABLE', str(arp))
+    monkeypatch.setattr(devices, 'ARP_TABLE', str(arp))
     monkeypatch.setattr(printer, 'NETWORK_DISCOVERY', False)
     monkeypatch.setattr(printer, 'USB_PRINTER_DEVICES', [])
     monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([], []))
@@ -1040,3 +1040,226 @@ def test_a_printer_forgotten_is_asked_afresh_for_its_model(monkeypatch):
     assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
     devices.forget('tcp://192.0.2.5')
     assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D'
+
+
+def _asked(monkeypatch, *answers, during=lambda: None):
+    """SNMP gives each of answers in turn, raising an exception given, then
+    times out; IPP refuses. during() runs while SNMP is asked."""
+    from app.labeldesigner import snmp
+    told = iter(answers)
+
+    def get_values(host, oids, port, timeout):
+        during()
+        answer = next(told, TimeoutError('timed out'))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(snmp, 'get_values', get_values)
+    monkeypatch.setattr(ipp, 'get_printer_attributes', _refused)
+    monkeypatch.setattr(network, '_snmp_unavailable', {})
+    monkeypatch.setattr(network, 'SNMP_RETRY', 0)
+
+
+def _refused(*args, **kwargs):
+    raise ConnectionRefusedError(111, 'Connection refused')
+
+
+def _named(monkeypatch, name):
+    monkeypatch.setattr(ipp, 'get_printer_attributes', lambda *args, **kwargs: {
+        'printer-make-and-model': name, 'printer-state': ipp.IDLE})
+
+
+def _at(monkeypatch, tmp_path, *macs):
+    """The ARP table has 192.0.2.5 at each of macs, of one interface each."""
+    arp = tmp_path / 'arp'
+    monkeypatch.setattr(devices, 'ARP_TABLE', str(arp))
+    arp.write_text('IP address HW type Flags HW address Mask Device\n'
+                   + ''.join(f'192.0.2.5 0x1 0x2 {mac} * eth{i}\n' for i, mac in enumerate(macs)))
+
+
+KEY = 'tcp://192.0.2.5:9100'
+
+
+def test_a_name_of_another_model_of_no_resolution_drops_the_model_told(monkeypatch):
+    # Another printer took the address and names its model over IPP only
+    _asked(monkeypatch, (td_status(0x63, 58), 3))
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2320D')['model'] == 'TD-2350D-300'
+    _named(monkeypatch, 'Brother TD-2320D')
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2320D')['model'] == 'TD-2320D'
+    _asked(monkeypatch)
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2320D')['model'] == 'TD-2320D'
+
+
+def test_a_name_naming_no_model_keeps_the_model_told(monkeypatch):
+    # E.g. the printer names itself with a suffix
+    _asked(monkeypatch, (td_status(0x63, 58), 3))
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    _named(monkeypatch, 'Brother TD-2350D series')
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    assert network._told_models[KEY] == 'TD-2350D-300'
+
+
+def test_a_status_of_no_known_model_keeps_the_model_told(monkeypatch):
+    _asked(monkeypatch, (td_status(0x63, 58), 3), (td_status(0x01, 58), 3))
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+
+
+def test_a_status_told_while_the_printer_is_forgotten_is_not_kept(monkeypatch, tmp_path):
+    # Removed from the settings while its status query waits for SNMP
+    _at(monkeypatch, tmp_path, '00:80:77:00:00:01')
+    _asked(monkeypatch, (td_status(0x63, 58), 3), during=lambda: devices.forget('tcp://192.0.2.5'))
+    network.query_network_status('tcp://192.0.2.5', 'TD-2350D')
+    assert KEY not in network._told_models and KEY not in network._answered_by and KEY not in devices.status_cache
+    _asked(monkeypatch)
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D'
+
+
+def test_a_name_told_while_the_printer_is_forgotten_is_not_kept(monkeypatch):
+    _asked(monkeypatch)
+
+    def attributes(*args, **kwargs):
+        devices.forget('tcp://192.0.2.5')
+        return {'printer-make-and-model': 'Brother TD-2350D (300 dpi)', 'printer-state': ipp.IDLE}
+    monkeypatch.setattr(ipp, 'get_printer_attributes', attributes)
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    assert KEY not in network._told_models and KEY not in devices.status_cache
+
+
+def test_a_printer_forgotten_is_asked_over_snmp_again_at_once(monkeypatch):
+    # The printer without SNMP left, one with SNMP took its address
+    _asked(monkeypatch, TimeoutError('timed out'), (td_status(0x63, 58), 3))
+    monkeypatch.setattr(network, 'SNMP_RETRY', 60)
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D'
+    devices.forget('tcp://192.0.2.5')
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+
+
+def test_snmp_failing_while_the_printer_is_forgotten_is_not_kept(monkeypatch):
+    _asked(monkeypatch, TimeoutError('timed out'), during=lambda: devices.forget('tcp://192.0.2.5'))
+    network.query_network_status('tcp://192.0.2.5', 'TD-2350D')
+    assert network._snmp_unavailable == {}
+
+
+def test_another_device_at_the_address_drops_the_model_told(monkeypatch, tmp_path):
+    # E.g. a printer found on the network left and DHCP gave its address to another
+    _at(monkeypatch, tmp_path, '00:80:77:00:00:01')
+    _asked(monkeypatch, (td_status(0x63, 58), 3))
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    # Not in the ARP table, or on two interfaces, it is still the printer that told its model
+    _at(monkeypatch, tmp_path)
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    _at(monkeypatch, tmp_path, '00:80:77:00:00:02', '00:80:77:00:00:03')
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    _at(monkeypatch, tmp_path, '00:80:77:00:00:02')
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D'
+
+
+def test_another_device_at_the_address_is_asked_afresh(monkeypatch, tmp_path):
+    # The printer without SNMP left, one with SNMP got its address: nothing
+    # the first told, not even that SNMP failed, is kept for it
+    _at(monkeypatch, tmp_path, '00:80:77:00:00:01')
+    _asked(monkeypatch, TimeoutError('timed out'), (td_status(0x57, 58), 3))
+    monkeypatch.setattr(network, 'SNMP_RETRY', 60)
+    _named(monkeypatch, 'Brother TD-2350D (300 dpi)')
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    _at(monkeypatch, tmp_path, '00:80:77:00:00:02')
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2320D')['model'] == 'TD-2320D-300'
+    # What it told is kept for it
+    monkeypatch.setattr(ipp, 'get_printer_attributes', _refused)
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2320D')['model'] == 'TD-2320D-300'
+
+
+def test_another_device_at_the_address_is_not_given_the_status_kept(monkeypatch, tmp_path):
+    # Also of a printer that told no model it is known by
+    _at(monkeypatch, tmp_path, '00:80:77:00:00:01')
+    _asked(monkeypatch, (td_status(0x01, 58), 3))
+    network.query_network_status('tcp://192.0.2.5', 'TD-2350D')
+    assert KEY in devices.status_cache
+    _at(monkeypatch, tmp_path, '00:80:77:00:00:02')
+    network.query_network_status('tcp://192.0.2.5', 'TD-2350D')
+    assert KEY not in devices.status_cache
+
+
+def test_a_printer_first_asked_is_known_by_the_device_that_answered(monkeypatch):
+    # The ARP table has its address only once it was asked
+    tables = iter([{}, {'192.0.2.5': {'00:80:77:00:00:01'}}])
+    monkeypatch.setattr(devices, 'hardware_addresses', lambda: next(tables, {'192.0.2.5': {'00:80:77:00:00:02'}}))
+    _asked(monkeypatch, (td_status(0x63, 58), 3))
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D'
+
+
+def test_a_status_query_reads_the_arp_table_once(monkeypatch):
+    read = []
+    monkeypatch.setattr(devices, 'hardware_addresses', lambda: read.append(1) or {'192.0.2.5': {'00:80:77:00:00:01'}})
+    _asked(monkeypatch, (td_status(0x63, 58), 3))
+    network.query_network_status('tcp://192.0.2.5', 'TD-2350D')
+    network.query_network_status('tcp://192.0.2.5', 'TD-2350D')
+    assert len(read) == 2
+
+
+def test_a_printer_on_two_interfaces_is_found_by_its_mac_address(monkeypatch, tmp_path):
+    arp = tmp_path / 'arp'
+    monkeypatch.setattr(devices, 'ARP_TABLE', str(arp))
+    arp.write_text('IP address HW type Flags HW address Mask Device\n'
+                   f'192.0.2.5 0x1 0x2 {network.MAC_ADDRESS_PREFIXES[0]}:00:00:01 * eth0\n'
+                   '192.0.2.5 0x1 0x2 02:00:00:00:00:01 * wg0\n'
+                   '192.0.2.6 0x1 0x0 00:00:00:00:00:00 * eth0\n')
+    # Of an entry not complete the kernel knows no address
+    assert devices.hardware_addresses() == {'192.0.2.5': {f'{network.MAC_ADDRESS_PREFIXES[0]}:00:00:01', '02:00:00:00:00:01'}}
+
+
+def test_a_printer_forgotten_is_not_known_by_a_device(monkeypatch, tmp_path):
+    _at(monkeypatch, tmp_path, '00:80:77:00:00:01')
+    _asked(monkeypatch, (td_status(0x63, 58), 3))
+    network.query_network_status('tcp://192.0.2.5', 'TD-2350D')
+    assert network._answered_by == {KEY: '00:80:77:00:00:01'}
+    devices.forget('tcp://192.0.2.5')
+    assert network._answered_by == {}
+
+
+def test_a_name_of_another_model_is_read_as_of_the_model_configured(monkeypatch):
+    # Of either resolution, the TD-2320D named is the one of 300 dpi configured, not the 203 dpi model
+    _asked(monkeypatch, (td_status(0x63, 58), 3))
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2320D-300')['model'] == 'TD-2350D-300'
+    _named(monkeypatch, 'Brother TD-2320D')
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2320D-300')['model'] == 'TD-2320D-300'
+
+
+def test_another_device_known_only_once_it_answered_gets_nothing_the_printer_told(monkeypatch):
+    # Its address was not complete in the ARP table as the query began
+    tables = iter([{'192.0.2.5': {'00:80:77:00:00:01'}}, {}, {'192.0.2.5': {'00:80:77:00:00:02'}}])
+    monkeypatch.setattr(devices, 'hardware_addresses', lambda: next(tables, {'192.0.2.5': {'00:80:77:00:00:02'}}))
+    _asked(monkeypatch, (td_status(0x63, 58), 3), (td_status(0x01, 58), 3), (td_status(0x01, 58), 3))
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D'
+    assert network._answered_by == {KEY: '00:80:77:00:00:02'}
+
+
+def test_a_row_of_the_arp_table_not_read_leaves_the_others(monkeypatch, tmp_path):
+    arp = tmp_path / 'arp'
+    monkeypatch.setattr(devices, 'ARP_TABLE', str(arp))
+    arp.write_text('IP address HW type Flags HW address Mask Device\n'
+                   '192.0.2.6 0x1 zz 00:80:77:00:00:09 * eth0\n'
+                   '192.0.2.5 0x1 0x2 00:80:77:00:00:01 * eth0\n')
+    assert devices.hardware_addresses() == {'192.0.2.5': {'00:80:77:00:00:01'}}
+
+
+def test_a_status_of_the_device_before_does_not_overwrite_what_the_other_told(monkeypatch, tmp_path):
+    # Its query began before another query found the other device at the address
+    _at(monkeypatch, tmp_path, '00:80:77:00:00:01')
+    _asked(monkeypatch, (td_status(0x63, 58), 3))
+    assert network.query_network_status('tcp://192.0.2.5', 'TD-2350D')['model'] == 'TD-2350D-300'
+    other = []
+
+    def meanwhile():
+        if not other:
+            other.append(True)
+            _at(monkeypatch, tmp_path, '00:80:77:00:00:02')
+            assert network.query_network_status('tcp://192.0.2.5', 'TD-2320D')['model'] == 'TD-2320D-300'
+    _asked(monkeypatch, (td_status(0x57, 58), 3), (td_status(0x63, 58), 3), during=meanwhile)
+    network.query_network_status('tcp://192.0.2.5', 'TD-2350D')
+    assert network._told_models == {KEY: 'TD-2320D-300'} and network._answered_by == {KEY: '00:80:77:00:00:02'}

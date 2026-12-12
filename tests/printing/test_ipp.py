@@ -595,7 +595,7 @@ def test_arp_candidate_that_is_no_label_printer_is_dropped(fake_printer, monkeyp
     arp = tmp_path / 'arp'
     arp.write_text('IP address       HW type     Flags       HW address            Mask     Device\n'
                    '127.0.0.1        0x1         0x2         ac:f2:3c:00:00:01     *        eth0\n')
-    monkeypatch.setattr(printer, 'ARP_TABLE', str(arp))
+    monkeypatch.setattr(devices, 'ARP_TABLE', str(arp))
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     fake_printer['body'] = response(attribute(0x41, 'printer-make-and-model', b'Brother MFC-L3760CDW series'), state(ipp.IDLE))
     app = create_app()

@@ -42,7 +42,6 @@ logger = logging.getLogger(__name__)
 # Where printers are looked for when PRINTER_PRINTER is '?'. The tests point
 # them elsewhere, so that they never find, let alone print on, a real printer.
 USB_PRINTER_DEVICES = [f'/dev/usb/lp{i}' for i in range(0, 11)]
-ARP_TABLE = '/proc/net/arp'
 # Network printers that announce themselves (DNS-SD, as for Bonjour and
 # CUPS). Asking takes a second, the answer is kept for a minute.
 NETWORK_DISCOVERY = True
@@ -770,20 +769,12 @@ def get_ptr_status(config: Config, added=()):
                     # multicast does not reach. The latter are dropped if their
                     # IPP model is no label printer.
                     candidates = [(spec, model, False, drivers.resolve(spec, model)[0]) for spec, model in _discovered_label_printers() + on_bluetooth]
-                    try:
-                        with open(ARP_TABLE, 'r') as arp_file:
-                            for line in arp_file.readlines()[1:]:  # skip header line
-                                parts = line.split()
-                                if len(parts) < 4:
-                                    continue
-                                ip, _, _, mac, _, _ = parts
-                                known = any(urlsplit(spec).hostname == ip for spec, _, _, _ in candidates)
-                                driver = next((driver for driver in drivers.DRIVERS
-                                               if any(mac.startswith(prefix) for prefix in driver.mac_address_prefixes)), None)
-                                if not known and driver:
-                                    candidates.append((driver.network_device(ip), default_model, True, driver))
-                    except Exception:
-                        logger.debug('Failed to read ARP table for network printer detection', exc_info=True)
+                    for ip, macs in devices.hardware_addresses().items():
+                        known = any(urlsplit(spec).hostname == ip for spec, _, _, _ in candidates)
+                        driver = next((driver for driver in drivers.DRIVERS if any(
+                            mac.startswith(prefix) for mac in macs for prefix in driver.mac_address_prefixes)), None)
+                        if not known and driver:
+                            candidates.append((driver.network_device(ip), default_model, True, driver))
                     for spec, model, unconfirmed, driver in candidates:
                         try:
                             printer = driver.status(spec, model, unconfirmed)
