@@ -15,16 +15,12 @@ the file and line:
 [KN] Knightro63/phomemo, MIT, at 1c015d7"""
 
 import errno
-import fcntl
-import logging
 import socket
 import struct
-import termios
 import time
 
 from .. import transports
 
-logger = logging.getLogger(__name__)
 
 DOTS_PER_MM = 8
 
@@ -225,9 +221,20 @@ class Connection:
             return
         # However the job or status ended, closing would wait for what is left
         try:
-            self.flush()
+            if self.serial:
+                self.s.flush()
         finally:
             self.s.close()
+
+    @property
+    def serial(self) -> bool:
+        """Whether the printer is on a serial port, see transports.SerialLink."""
+        return isinstance(self.s, transports.SerialLink)
+
+    def queued(self) -> int:
+        """Bytes a serial port holds that it did not send yet, none on other
+        links, see transports.SerialLink.queued()."""
+        return self.s.queued() if self.serial else 0
 
     @property
     def answered(self) -> bool:
@@ -263,9 +270,6 @@ class Connection:
                 self.s.sendall(data[i:i + LE_PIECE])
                 time.sleep(LE_PAUSE)
         except OSError as e:
-            # A tty takes no write once it hung up, e.g. the printer unplugged
-            if e.errno == errno.EIO and getattr(self.s, 'fd', None) is not None:
-                raise Closed(errno.ECONNRESET, 'the serial port hung up') from e
             # On a kept connection the socket's own timeout only, as
             # transports._drops() tells it; else also that of a transfer on USB
             if self.kept and (type(e) is not socket.timeout or e.errno is not None):
@@ -278,18 +282,6 @@ class Connection:
             if query:
                 raise Busy('the printer took no status query') from e
             raise Stalled(errno.ETIMEDOUT, 'the printer took no more of the job') from e
-
-    def flush(self):
-        """Drop what a serial port did not send yet: closing it would wait up
-        to 30 s for the rest to drain, then drop it all the same."""
-        if (fd := getattr(self.s, 'fd', None)) is None:
-            return
-        try:
-            termios.tcflush(fd, termios.TCOFLUSH)
-        except termios.error as e:
-            # Hung up (EIO), nothing is sent from it then either
-            if e.args[0] != errno.EIO:
-                logger.warning('The queue of %s was not flushed: %s', self.device, e.args[-1])
 
     def answers(self, wait: float) -> list[tuple[int, int]] | None:
         """The answers that came within wait seconds, as soon as some did,
@@ -306,23 +298,6 @@ class Connection:
             found, self.received = replies(self.received + data)
             if found or time.monotonic() >= deadline:
                 return found
-
-
-def _held(link) -> int:
-    """Bytes a serial port holds that it did not send yet, as its tty tells
-    them (TIOCOUTQ), see transports.SerialLink.fd; none on other links, a
-    socket of Bluetooth answers it with its free space to send. Closed
-    where the port hung up (EIO), any other error as it is."""
-    fd = getattr(link, 'fd', None)
-    if fd is None:
-        return 0
-    try:
-        return struct.unpack('i', fcntl.ioctl(fd, termios.TIOCOUTQ, bytes(4)))[0]
-    except OSError as e:
-        # E.g. the printer switched off or unplugged
-        if e.errno == errno.EIO:
-            raise Closed(errno.ECONNRESET, 'the serial port hung up') from e
-        raise
 
 
 def connect(device: str, le: bool = False) -> Connection:
@@ -346,14 +321,14 @@ def state(c: Connection, job: bool = False) -> dict:
         found = c.answers(left)
         if found is None:
             # A serial port hung up: the printer is gone, not ready
-            if not job and getattr(c.s, 'fd', None) is not None:
+            if not job and c.serial:
                 raise Closed(errno.ECONNRESET, 'the serial port hung up')
             break
         told.update((what, value) for what, value in found if what in (PAPER, COVER, BATTERY))
         if {PAPER, COVER} <= told.keys():
             deadline = min(deadline, time.monotonic() + BATTERY_WAIT)
     # A serial port queues them at once: still queued, the printer read not all of them
-    if not job and not told and _held(c.s):
+    if not job and not told and c.queued():
         raise NoAnswer('the printer took not all status queries and answered none')
     return told
 
@@ -389,12 +364,12 @@ def _answer(found: list[tuple[int, int]], done: bool = True) -> tuple[str, bool]
 
 
 def _drain(c: Connection) -> str:
-    """Until a serial port sent all of the job, see _held(): empty, or the
-    error the printer tells meanwhile, e.g. that its cover is open, and
-    Stalled where it sent none of the rest for WRITE_WAIT. It ends where
-    the port hung up: nothing is left to send then."""
+    """Until a serial port sent all of the job, see Connection.queued():
+    empty, or the error the printer tells meanwhile, e.g. that its cover is
+    open, and Stalled where it sent none of the rest for WRITE_WAIT. It ends
+    where the port hung up: nothing is left to send then."""
     try:
-        left, deadline = _held(c.s), time.monotonic() + WRITE_WAIT
+        left, deadline = c.queued(), time.monotonic() + WRITE_WAIT
         while left:
             found = c.answers(DRAIN_PAUSE)
             if found is None:
@@ -402,14 +377,15 @@ def _drain(c: Connection) -> str:
             # A printed label told meanwhile may be a late answer of the one before
             if error := _answer(found, done=False)[0]:
                 return error
-            now = _held(c.s)
+            now = c.queued()
             # A long label sent as slowly as it prints is not cut
             if now < left:
                 deadline = time.monotonic() + WRITE_WAIT
             elif time.monotonic() >= deadline:
                 raise Stalled(errno.ETIMEDOUT, 'the printer took none of the rest of the job')
             left = now
-    except Closed:
+    except ConnectionResetError:
+        # Hung up, see transports.HungUp
         pass
     return ''
 

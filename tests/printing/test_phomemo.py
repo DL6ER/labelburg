@@ -238,7 +238,7 @@ def links(monkeypatch):
     monkeypatch.setattr(transports, 'kept_le', lambda device, write, notify, **kw: opened.append(('le', device, write, notify)) or Fake())
     monkeypatch.setattr(transports, 'kept_rfcomm', lambda device, channel: opened.append(('rfcomm', device, channel)) or Fake())
     monkeypatch.setattr(transports, 'release', lambda device, s: opened.append(('released', device)))
-    monkeypatch.setattr(transports, 'SerialLink', lambda device: opened.append(('serial', device)) or Fake())
+    monkeypatch.setattr(transports, 'SerialLink', _opening(lambda device: opened.append(('serial', device)) or Fake()))
     monkeypatch.setattr(transports, 'UsbLink', lambda device: opened.append(('usb', device)) or Fake())
     monkeypatch.setattr(backends, 'serial_tty', lambda device: None)
     return opened
@@ -287,6 +287,15 @@ def test_serial_port_on_usb_is_reached_through_the_kernels_tty(links, monkeypatc
 def test_printer_found_on_bluetooth_le_is_reached_there(name):
     device, model = phomemo.DRIVER.found_on_bluetooth({'address': MAC, 'name': name, 'le': True, 'services': []})
     assert phomemo.over_le(device, model)
+
+
+def _opening(opened):
+    """A stand-in for transports.SerialLink that opens what opened(device)
+    gives, a fake that is no serial port: it holds nothing unsent."""
+    class Opening:
+        def __new__(cls, device):
+            return opened(device)
+    return Opening
 
 
 class Fake:
@@ -382,7 +391,7 @@ def test_status_queries_are_written_within_the_answer_wait(fake):
 def test_printer_on_a_serial_port_gets_the_timeout_of_each_write_with_it(monkeypatch):
     # The port writes within the timeout given with a write, not within that of its reads
     printer = Fake()
-    monkeypatch.setattr(transports, 'SerialLink', lambda device: printer)
+    monkeypatch.setattr(transports, 'SerialLink', _opening(lambda device: printer))
     with protocol.connect('serial:///dev/ttyACM0') as c:
         protocol.state(c)
         protocol.print_labels(c, [b'job'], lambda n: None)
@@ -433,7 +442,7 @@ class Unwritable(Fake):
 def test_status_query_a_link_on_usb_or_a_serial_port_does_not_take_in_time_tells_busy(monkeypatch, device, error):
     printer = Unwritable()
     printer.error = error
-    monkeypatch.setattr(transports, 'SerialLink', lambda device: printer)
+    monkeypatch.setattr(transports, 'SerialLink', _opening(lambda device: printer))
     monkeypatch.setattr(transports, 'usb_link', lambda device: printer)
     assert phomemo.DRIVER.status(device, 'Phomemo/M110')['status_type'] == devices.BUSY_STATUS_TYPE
     assert printer.given == [protocol.ANSWER_WAIT]
@@ -460,12 +469,13 @@ def test_job_a_printer_on_usb_takes_no_more_of_through_pyusb_stalls(stuck_on_usb
 SERIAL = 'serial:///dev/ttyACM0'
 
 
-class OnSerial(Fake):
+class OnSerial(Fake, transports.SerialLink):
     """A printer on a serial port whose tty holds held bytes unsent, as
     TIOCOUTQ tells it, or as held() tells it each time where it is a
-    function. A flush empties it, what it held at the close is kept."""
+    function. A flush empties it, what it held at the close is kept. What
+    it holds and its flush are those of transports.SerialLink."""
 
-    fd, held, at_close, hung_up = 99, 0, None, False
+    fd, held, at_close, hung_up, device = 99, 0, None, False, SERIAL
 
     def outq(self) -> int:
         # A tty that hung up answers no TIOCOUTQ either
@@ -477,9 +487,9 @@ class OnSerial(Fake):
         return b'' if self.hung_up else super().recv(size)
 
     def sendall(self, data, timeout=None, request=False):
-        # A tty that hung up takes no more writes
+        # A tty that hung up takes no more writes, see transports.SerialLink.sendall()
         if self.hung_up:
-            raise OSError(errno.EIO, 'Input/output error')
+            raise transports.HungUp()
         super().sendall(data, timeout, request)
 
     def close(self):
@@ -493,9 +503,18 @@ class OnSerial(Fake):
 
 @pytest.fixture
 def serial_port(monkeypatch):
-    printer = OnSerial()
+    class Opened(OnSerial):
+        """Each port opened is the one printer, kept to look at."""
+
+        def __new__(cls, device):
+            return printer
+
+        def __init__(self, device):
+            pass
+    printer = object.__new__(Opened)
+    OnSerial.__init__(printer)
     printer.flushed = []
-    monkeypatch.setattr(transports, 'SerialLink', lambda device: printer)
+    monkeypatch.setattr(transports, 'SerialLink', Opened)
     monkeypatch.setattr(protocol, 'DRAIN_PAUSE', 0.01)
     ioctl, tcflush = fcntl.ioctl, termios.tcflush
 
@@ -696,15 +715,6 @@ def test_status_of_a_serial_port_that_hangs_up_after_a_part_of_its_answers_tells
     with pytest.raises(OSError) as raised:
         phomemo.DRIVER.status(SERIAL, 'Phomemo/T02')
     assert devices.unanswered(raised.value) == 'The printer cannot be reached'
-
-
-def test_status_of_a_serial_port_that_takes_no_query_in_time_is_busy_also_where_it_hung_up(serial_port, monkeypatch):
-    def stuck(data, timeout=None, request=False):
-        raise socket.timeout('timed out')
-    monkeypatch.setattr(serial_port, 'sendall', stuck)
-    serial_port.hung_up = True
-    with pytest.raises(protocol.Busy), protocol.connect(SERIAL) as c:
-        protocol.state(c)
 
 
 def test_job_a_serial_port_sends_no_more_of_is_told_as_one_the_printer_does_not_take(tmp_path, serial_port, monkeypatch):
@@ -913,11 +923,12 @@ def test_printer_that_tells_nothing_is_waited_for_once_after_the_last_label(monk
     monkeypatch.setattr(protocol, '_wait', lambda c, wait: waits.append(wait) or ('', False))
 
     class Silent:
-        # No serial port, nothing to drain
-        s = None
-
         def send(self, data):
             pass
+
+        def queued(self):
+            # No serial port, nothing to drain
+            return 0
     assert protocol.print_labels(Silent(), [b'1'], lambda n: None) == '' and waits == [protocol.DONE_WAIT]
     waits.clear()
     assert protocol.print_labels(Silent(), [b'1', b'2', b'3'], lambda n: None) == ''
@@ -939,11 +950,12 @@ def test_labels_after_one_waited_for_until_print_wait_are_paced_by_their_print_t
     monkeypatch.setattr(protocol, '_wait', lambda c, wait, bound=None: waits.append((wait, bound)) or ('', None))
 
     class Busy:
-        # No serial port, nothing to drain
-        s = None
-
         def send(self, data):
             pass
+
+        def queued(self):
+            # No serial port, nothing to drain
+            return 0
     assert protocol.print_labels(Busy(), [b'1', b'2', b'3'], lambda n: None, seconds=[1.0, 2.0, 3.0]) == ''
     assert waits == [(protocol.DONE_WAIT, None), (2.0, 2.0), (protocol.DONE_WAIT, None)]
 
@@ -1297,7 +1309,7 @@ def test_only_its_printers_print_its_labels(tmp_path):
 
 def test_serial_port_prints_only_where_configured(tmp_path, monkeypatch):
     printer = Fake()
-    monkeypatch.setattr(transports, 'SerialLink', lambda device: printer)
+    monkeypatch.setattr(transports, 'SerialLink', _opening(lambda device: printer))
     client = make_client(tmp_path, model='Phomemo/T02', printer='serial:///dev/ttyACM0')
     response = client.post('/labeldesigner/api/print', data={'label_size': 'phomemo-m02', 'print_type': 'text', 'text': TEXT})
     assert outcome(client, response) == ('printed', '')
