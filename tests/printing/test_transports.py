@@ -130,6 +130,80 @@ def test_serial_port_writes_within_the_timeout_given_with_the_write(pty, monkeyp
         link.close()
 
 
+@contextlib.contextmanager
+def _hung_up():
+    """A serial port whose other end closed, as a pty when socat exits."""
+    printer_end, port = os.openpty()
+    link = transports.SerialLink(f'serial://{os.ttyname(port)}')
+    os.close(printer_end)
+    os.close(port)
+    try:
+        yield link
+    finally:
+        link.close()
+
+
+def test_serial_port_tells_what_it_holds_unsent(pty):
+    device, _ = pty
+    link = transports.SerialLink(device)
+    try:
+        assert link.queued() == 0
+    finally:
+        link.close()
+
+
+def test_serial_port_that_hung_up_tells_so_where_it_is_asked_or_written_to():
+    with _hung_up() as link:
+        with pytest.raises(transports.HungUp) as raised:
+            link.queued()
+        assert raised.value.errno == errno.ECONNRESET
+        with pytest.raises(transports.HungUp):
+            link.sendall(b'job', 0.5)
+
+
+def test_serial_port_read_that_fails_as_it_hangs_up_is_its_end(pty, monkeypatch):
+    # Until the hang-up is through, a read fails with EIO, after it ends empty
+    device, printer_end = pty
+    link = transports.SerialLink(device)
+    try:
+        os.write(printer_end, b'x')
+        read = os.read
+
+        def hanging_up(fd, size):
+            if fd == link.fd:
+                raise OSError(errno.EIO, 'Input/output error')
+            return read(fd, size)
+        monkeypatch.setattr(transports.os, 'read', hanging_up)
+        link.settimeout(1)
+        assert link.recv(64) == b''
+    finally:
+        link.close()
+
+
+def test_serial_port_drops_what_it_holds_unsent(pty, monkeypatch, caplog):
+    device, _ = pty
+    link = transports.SerialLink(device)
+    try:
+        flushed, flush = [], termios.tcflush
+        monkeypatch.setattr(termios, 'tcflush', lambda fd, queue: flushed.append(queue) or flush(fd, queue))
+        link.flush()
+        assert flushed == [termios.TCOFLUSH] and caplog.text == ''
+
+        def refused(fd, queue):
+            raise termios.error(errno.EINVAL, 'Invalid argument')
+        monkeypatch.setattr(termios, 'tcflush', refused)
+        link.flush()
+        assert f'The queue of {device} was not flushed: Invalid argument' in caplog.text
+    finally:
+        link.close()
+
+
+def test_serial_port_that_hung_up_has_nothing_to_drop(caplog):
+    with _hung_up() as link:
+        link.flush()
+    assert caplog.text == ''
+
+
 def test_printer_through_usblp_is_written_to_within_the_timeout_given(tmp_path):
     # A FIFO nobody reads in place of /dev/usb/lp0: it takes no more once its buffer is full
     path = tmp_path / 'lp0'
