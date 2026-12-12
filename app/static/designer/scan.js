@@ -9,6 +9,7 @@ import { camera, cameraBlocked } from './camera.js';
 // Tab it may go on within END_WAIT, a scanner without Enter stops for PAUSE.
 // Typing that starts after IDLE is a run of its own.
 export const END_WAIT = 200, PAUSE = 200, FAST = 50, IDLE = 2000;
+const MAC = /^(Mac|iP)/.test(navigator.platform);
 const TEXT_ENTRY ='textarea, select, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=reset], [type=image], [type=file], [type=range], [type=color])';
 
 const DOS = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
@@ -33,41 +34,60 @@ function decodeBytes(bytes) {
 // Reads what is typed into target, a textarea, and calls onScan(text) at the
 // end of each scan: Enter or Tab, else a pause after a fast one
 export function scanInput(target, onScan, clock = performance) {
-    // The current run: its change times, the text before it, e.g. a key
-    // pressed by mistake, and the text after the last change
+    // The current run: the times of its keys and changes, the text before
+    // it, e.g. a key pressed by mistake, and the text after the last change
     let times = [], before = '', typed = '', pasted = false, timer = null;
+    // slow: a gap of FAST or more in the run. The Alt code being typed, see
+    // below, dropped where given up; waiting: whether the run was a scan as
+    // its end came, while that end waits for Alt up, else null
+    let slow = false, alt = '', dropped = false, bytes = [], echo = '', altDown = null, keysFrom = 0, waiting = null;
     const run = () => target.value.slice(before.length);
-    const fast = () => !pasted && times.length >= 3 && run().trim().length >= 3 && times.every((t, i) => !i || t - times[i - 1] < FAST);
+    // Bytes still held are one character more
+    const fast = () => !pasted && !slow && times.length >= 3 && run().trim().length + (bytes.length ? 1 : 0) >= 3;
     const later = (fn, ms) => { clearTimeout(timer); timer = setTimeout(fn, ms); };
     // A screen keyboard opens only for a tap on the field, a scanner types without it
     const touch = matchMedia('(pointer: coarse)').matches;
     const screenKeys = on => { if (touch) target.inputMode = on ? 'text' : 'none'; };
-    const reset = () => { times = []; before = typed = ''; pasted = false; };
+    const reset = () => { times = []; before = typed = ''; pasted = slow = false; };
     const end = () => {
+        // A fast run is the scan, without what was left in the field before
+        // it, as its end first came; the character of bytes still held is no
+        // key of its own
+        const scan = waiting ?? fast();
+        // Not while Alt is down, for IDLE at most: its Alt up may get lost
+        if (altDown !== null && clock.now() - altDown < IDLE) { later(end, altDown + IDLE - clock.now()); waiting = scan; return; }
+        waiting = null;
+        const start = before.length;
         flush();
         clearTimeout(timer);
-        // A fast run is the scan, without what was left in the field before it
-        const text = (fast() ? run() : target.value).replace(/\n+$/, '');
+        const text = (scan ? target.value.slice(start) : target.value).replace(/\n+$/, '');
+        // A code whose Alt up got lost is left, its digits still to come too
+        dropped = altDown !== null || alt !== '';
+        altDown = null;
         target.value = '';
         reset();
         screenKeys(false);
         if (text.trim()) onScan(text);
     };
-    const changed = () => {
-        const now = clock.now();
+    // A key or a change of the run; after IDLE one of a new run. An end that
+    // waits for Alt up stays with its time limit.
+    const active = (now = clock.now()) => {
         if (times.length && now - times[times.length - 1] > IDLE) {
             times = [];
-            pasted = false;
+            bytes = [];
+            pasted = slow = false;
+            waiting = null;
             before = target.value.startsWith(typed) ? typed : '';
         }
+        if (times.length && now - times[times.length - 1] >= FAST) slow = true;
         times.push(now);
         typed = target.value;
-        if (fast()) later(end, PAUSE); else clearTimeout(timer);
+        if (fast()) later(end, PAUSE); else if (waiting === null) clearTimeout(timer);
     };
     const onInput = e => {
-        if (!target.value) { clearTimeout(timer); reset(); return; }
+        if (!target.value) { clearTimeout(timer); waiting = null; bytes = []; reset(); return; }
         if (/^insertFrom(Paste|Drop)/.test(e.inputType || '')) pasted = true;
-        changed();
+        active();
     };
     // Enter or Tab ends the scan, unless more follows at once: a line break
     // of the code, e.g. of a contact. Tab in the empty field moves on.
@@ -77,7 +97,7 @@ export function scanInput(target, onScan, clock = performance) {
         e.preventDefault();
         if (!target.value) return;
         target.value += '\n';
-        changed();
+        active();
         later(end, END_WAIT);
     };
     // A scanner types a character its layout lacks as Alt and its code on
@@ -85,42 +105,68 @@ export function scanInput(target, onScan, clock = performance) {
     // Codes with a leading 0 are bytes, some scanners send the UTF-8 ones.
     // Windows types the character of an Alt code once more after Alt goes
     // up, as a key of its own: taken only before the next key
-    let alt = '', bytes = [], echo = '';
     const insert = text => {
         target.setRangeText(text, target.selectionStart, target.selectionEnd, 'end');
-        changed();
+        active();
     };
+    // A character begun more than IDLE ago is left
     const flush = () => {
         if (!bytes.length) return;
         const text = decodeBytes(bytes);
         bytes = [];
-        insert(text);
+        if (!times.length || clock.now() - times[times.length - 1] <= IDLE) insert(text);
     };
-    // Before the key it comes with, so the characters stay in order
+    // Before the key it comes with, so the characters stay in order. Alt and
+    // the digits are keys of the run; a code that types nothing is none.
     const onAltDigit = e => {
         echo = '';
         const digit = /^(?:Digit|Numpad)(\d)$/.exec(e.code);
-        if (digit && e.altKey && !e.ctrlKey && !e.metaKey) {
+        // By the key on every layout; on a Mac Option and a digit of the row
+        // types a character of its own
+        if (digit && !(MAC && digit[0].startsWith('Digit')) && e.altKey && !e.ctrlKey && !e.metaKey) {
             e.preventDefault();
+            if (!alt && !dropped) {
+                if (altDown !== null) active(Math.max(altDown, times.length ? times[times.length - 1] : altDown));
+                keysFrom = times.length - (altDown !== null ? 1 : 0);
+            }
             alt += digit[1];
-        } else if (e.key !== 'Alt') flush();
+            if (!dropped) active();
+        } else if (e.key === 'Alt') { if (!e.repeat) { altDown = clock.now(); alt = ''; dropped = false; } } else flush();
     };
-    const onAltUp = e => {
-        if (e.key !== 'Alt' || !alt) return;
-        e.preventDefault();
+    const echoOf = code => code.startsWith('0') ? decodeBytes([Number(code) % 256]) : altChar(code);
+    // A code that types nothing takes its keys back
+    const forget = from => {
+        times.length = Math.min(times.length, from);
+        slow = times.some((t, i) => i && t - times[i - 1] >= FAST);
+        if (fast()) later(end, PAUSE); else if (waiting === null) clearTimeout(timer);
+    };
+    const typeAlt = () => {
         const code = alt, n = Number(code) % 256;
-        alt = '';
-        echo = code.startsWith('0') ? new TextDecoder('windows-1252').decode(Uint8Array.of(n)) : altChar(code);
+        echo = echoOf(code);
         if (!code.startsWith('0') || n < 32) {
-            flush();
             const ch = altChar(code);
+            if (!ch) forget(keysFrom);
+            flush();
             if (ch) insert(ch);
             return;
         }
         // A byte that does not go on with the character begun starts anew
         if (bytes.length && (n & 0xC0) !== 0x80) flush();
         bytes.push(n);
-        if (bytes.length >= utf8Length(bytes[0])) flush();
+        // A byte held for the next one is a change as well
+        if (bytes.length >= utf8Length(bytes[0])) flush(); else active();
+    };
+    const onAltUp = e => {
+        if (e.key !== 'Alt') return;
+        altDown = null;
+        if (alt) {
+            e.preventDefault();
+            if (dropped) echo = echoOf(alt); else typeAlt();
+        }
+        alt = '';
+        dropped = false;
+        // An end that waited for Alt up comes now
+        if (waiting !== null) later(end, PAUSE);
     };
     const onEcho = e => {
         if (!echo || e.inputType !== 'insertText' || e.data !== echo) return;
@@ -136,7 +182,8 @@ export function scanInput(target, onScan, clock = performance) {
         target.focus();
     };
     // Focus given back by the page keeps the keyboard of the screen closed
-    const onBlur = e => { screenKeys(false); if (!e.relatedTarget && !pressed) setTimeout(refocus); };
+    // Alt let go elsewhere, e.g. of Alt Tab, is not seen here
+    const onBlur = e => { altDown = null; alt = ''; dropped = false; if (waiting !== null) later(end, PAUSE); screenKeys(false); if (!e.relatedTarget && !pressed) setTimeout(refocus); };
     const onShown = () => { if (!document.hidden) refocus(); };
     // A press released outside the window ends with the next move without a button
     const onPress = e => { pressed = e.type === 'pointerdown' || (e.type === 'pointermove' && pressed && !!e.buttons); };
