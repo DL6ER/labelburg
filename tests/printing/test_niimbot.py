@@ -331,23 +331,43 @@ def test_b1_that_does_not_answer(monkeypatch):
     assert printer.disposed
 
 
-@pytest.mark.parametrize('failed', [True, False], ids=['failed', 'printed'])
-def test_b1_on_a_serial_port_is_flushed_at_its_close_only_where_it_failed(monkeypatch, failed):
-    # Else the close waits up to 30 s for what is queued; one that printed lets it drain
+@contextlib.contextmanager
+def _on_serial(monkeypatch):
+    """A B1 on USB reached through the kernel's serial port, a pty: its printer's end."""
     printer_end, port = os.openpty()
     try:
         monkeypatch.setattr(transports.backends, 'serial_tty', lambda device: os.ttyname(port))
         monkeypatch.setattr(protocol, 'ANSWER_WAIT', 0.05)
+        yield printer_end
+    finally:
+        os.close(port)
+        with contextlib.suppress(OSError):
+            os.close(printer_end)
+
+
+@pytest.mark.parametrize('how', ['failed', 'unanswered meanwhile', 'printed'])
+def test_b1_on_a_serial_port_is_flushed_at_its_close_only_where_it_failed(monkeypatch, how):
+    # Else the close waits up to 30 s for what is queued; one that printed lets it drain
+    with _on_serial(monkeypatch):
         flushed, flush = [], termios.tcflush
         monkeypatch.setattr(termios, 'tcflush', lambda fd, queue: flushed.append(queue) or flush(fd, queue))
         with contextlib.suppress(protocol.NoAnswer), protocol.connect('usb://0x3513:0x0002') as c:
             assert isinstance(c.s, transports.SerialLink)
-            if failed:
+            if how == 'failed':
                 protocol.heartbeat(c)
-        assert flushed == ([termios.TCOFLUSH] if failed else [])
-    finally:
-        os.close(printer_end)
-        os.close(port)
+            elif how == 'unanswered meanwhile':
+                # E.g. a model ID that is not told, the status goes on without it
+                with contextlib.suppress(protocol.NoAnswer):
+                    protocol.heartbeat(c)
+        assert flushed == ([] if how == 'printed' else [termios.TCOFLUSH])
+
+
+def test_b1_whose_serial_port_hangs_up_is_told_as_gone_not_as_silent(monkeypatch):
+    with _on_serial(monkeypatch) as printer_end:
+        with pytest.raises(transports.HungUp), protocol.connect('usb://0x3513:0x0002') as c:
+            os.close(printer_end)
+            # Only read, e.g. the late answer to a packet sent before
+            c.ask(0xdc, b'\x01', 0xdd, send=False)
 
 
 def test_b1_takes_its_own_rolls():

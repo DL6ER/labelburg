@@ -492,8 +492,11 @@ class OnSerial(Fake, transports.SerialLink):
             raise transports.HungUp()
         super().sendall(data, timeout, request)
 
-    def close(self):
-        super().close()
+    def close(self, drop=False):
+        # As transports.SerialLink.close(), the file descriptor a fake
+        if drop:
+            self.flush()
+        Fake.close(self)
         try:
             self.at_close = self.outq()
         except OSError:
@@ -526,6 +529,8 @@ def serial_port(monkeypatch):
     def flush(fd, queue):
         if fd != printer.fd:
             return tcflush(fd, queue)
+        if printer.hung_up:
+            raise termios.error(errno.EIO, 'Input/output error')
         printer.flushed.append(queue)
         printer.held = 0
     monkeypatch.setattr(fcntl, 'ioctl', told)
@@ -715,6 +720,16 @@ def test_status_of_a_serial_port_that_hangs_up_after_a_part_of_its_answers_tells
     with pytest.raises(OSError) as raised:
         phomemo.DRIVER.status(SERIAL, 'Phomemo/T02')
     assert devices.unanswered(raised.value) == 'The printer cannot be reached'
+
+
+def test_status_whose_query_a_serial_port_took_not_in_time_is_busy_also_where_it_hangs_up_after(serial_port, monkeypatch):
+    # A full queue first, the hang-up comes as the port is closed
+    def stuck(data, timeout=None, request=False):
+        serial_port.hung_up = True
+        raise socket.timeout('timed out')
+    monkeypatch.setattr(serial_port, 'sendall', stuck)
+    with pytest.raises(protocol.Busy), protocol.connect(SERIAL) as c:
+        protocol.state(c)
 
 
 def test_job_a_serial_port_sends_no_more_of_is_told_as_one_the_printer_does_not_take(tmp_path, serial_port, monkeypatch):

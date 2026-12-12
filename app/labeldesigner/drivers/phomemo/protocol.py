@@ -219,11 +219,10 @@ class Connection:
         if self.kept:
             transports.release(self.device, self.s)
             return
-        # However the job or status ended, closing would wait for what is left
-        try:
-            if self.serial:
-                self.s.flush()
-        finally:
+        if self.serial:
+            # However the job or status ended, a job's labels were drained, see _drain()
+            self.s.close(drop=True)
+        else:
             self.s.close()
 
     @property
@@ -311,7 +310,7 @@ def state(c: Connection, job: bool = False) -> dict:
     comes within BATTERY_WAIT after them. Answers left from before are read
     first. The queries of a job are written as the job, after one before.
     Of a status, NoAnswer where a serial port still holds the queries and
-    nothing was told, Closed where it hung up meanwhile."""
+    nothing was told, a ConnectionResetError where it hung up meanwhile."""
     while c.answers(0.01):
         pass
     told, deadline = {}, time.monotonic() + ANSWER_WAIT

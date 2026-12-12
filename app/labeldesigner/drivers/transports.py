@@ -494,8 +494,14 @@ class SerialLink:
             if e.args[0] != errno.EIO:
                 logger.warning('The queue of %s was not flushed: %s', self.device, e.args[-1])
 
-    def close(self):
-        os.close(self.fd)
+    def close(self, drop: bool = False):
+        """With drop, what the port holds unsent is dropped first, see
+        flush(); else the close sends it."""
+        try:
+            if drop:
+                self.flush()
+        finally:
+            os.close(self.fd)
 
 
 def usb_link(device: str):

@@ -177,17 +177,18 @@ class Connection:
         if isinstance(self.s, (transports.LeLink, transports.RfcommLink)):
             transports.release(self.device, self.s)
             return
-        # The close waits up to 30 s for what a failed job left on a serial
-        # port; one that printed is let drain
-        try:
-            if failed is not None and isinstance(self.s, transports.SerialLink):
-                self.s.flush()
-        finally:
+        if isinstance(self.s, transports.SerialLink):
+            # The close waits up to 30 s for what a printer that failed or
+            # stopped answering left queued; one that printed is let drain
+            self.s.close(drop=failed is not None or self.unanswered)
+        else:
             self.s.close()
 
     # Packets received after the answer to the last one sent, e.g. a page
     # index told along with the end of the page
     unread = ()
+    # Whether a packet went unanswered, also where the caller went on
+    unanswered = False
 
     def send(self, data: bytes):
         self.unread = []
@@ -219,8 +220,12 @@ class Connection:
             except socket.timeout:
                 break
             if not data:
+                # A serial port that hung up, e.g. the printer unplugged: gone, not silent
+                if isinstance(self.s, transports.SerialLink):
+                    raise transports.HungUp()
                 break
             self.unread, self.received = parse(self.received + data)
+        self.unanswered = True
         raise NoAnswer(f'no answer to 0x{command:02x}')
 
     def ok(self, command: int, data: bytes, reply: int):
