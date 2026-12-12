@@ -350,7 +350,11 @@ def test_two_status_queries_at_once_ask_once(monkeypatch):
         for _ in range(2):
             conn, _ = server.accept()
             with conn:
-                asked.append(conn.recv(16))
+                data = conn.recv(16)
+                # My own connection, after the queries
+                if data == b'end':
+                    return
+                asked.append(data)
                 if len(asked) == 1:
                     time.sleep(0.3)
                     conn.sendall(DATAMAX_HS.replace(b'0235', b'1214'))
@@ -372,8 +376,13 @@ def test_two_status_queries_at_once_ask_once(monkeypatch):
         query_.start()
     for query_ in queries:
         query_.join(5)
+    # The second accept takes my own connection, the thread ends before the close
+    with socket.create_connection(server.getsockname()) as mine:
+        mine.sendall(b'end')
+    thread.join(5)
     server.close()
     assert asked == [b'~HS'] and [state['errors'] for state in states] == [[], []]
+    assert not thread.is_alive()
 
 
 def test_asked_right_after_boot(monkeypatch):
