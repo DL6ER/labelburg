@@ -457,101 +457,303 @@ def test_job_a_printer_on_usb_takes_no_more_of_through_pyusb_stalls(stuck_on_usb
         protocol.print_labels(c, [b'job'], lambda n: None)
 
 
-def test_status_query_is_not_written_while_a_serial_port_holds_a_job(monkeypatch):
-    # A tty tells what it holds unsent: a query would come between the bytes of the job
-    ours, theirs = os.openpty()
-    try:
-        port = f'serial://{os.ttyname(theirs)}'
-        ioctl = fcntl.ioctl
-
-        def holding(fd, request, arg=0, *rest):
-            return struct.pack('i', 300) if request == termios.TIOCOUTQ else ioctl(fd, request, arg, *rest)
-        monkeypatch.setattr(fcntl, 'ioctl', holding)
-        assert phomemo.DRIVER.status(port, 'Phomemo/T02')['status_type'] == devices.BUSY_STATUS_TYPE
-        os.set_blocking(ours, False)
-        with pytest.raises(BlockingIOError):
-            os.read(ours, 64)
-    finally:
-        os.close(ours)
-        os.close(theirs)
-
-
 SERIAL = 'serial:///dev/ttyACM0'
 
 
 class OnSerial(Fake):
-    """A printer on a serial port whose tty holds held bytes unsent, as TIOCOUTQ tells it."""
+    """A printer on a serial port whose tty holds held bytes unsent, as
+    TIOCOUTQ tells it, or as held() tells it each time where it is a
+    function. A flush empties it, what it held at the close is kept."""
 
-    fd, held = 99, 0
+    fd, held, at_close, hung_up = 99, 0, None, False
+
+    def outq(self) -> int:
+        # A tty that hung up answers no TIOCOUTQ either
+        if self.hung_up:
+            raise OSError(errno.EIO, 'Input/output error')
+        return self.held() if callable(self.held) else self.held
+
+    def recv(self, size):
+        return b'' if self.hung_up else super().recv(size)
+
+    def sendall(self, data, timeout=None, request=False):
+        # A tty that hung up takes no more writes
+        if self.hung_up:
+            raise OSError(errno.EIO, 'Input/output error')
+        super().sendall(data, timeout, request)
+
+    def close(self):
+        super().close()
+        try:
+            self.at_close = self.outq()
+        except OSError:
+            # Hung up, its queue is gone
+            self.at_close = None
 
 
 @pytest.fixture
 def serial_port(monkeypatch):
     printer = OnSerial()
+    printer.flushed = []
     monkeypatch.setattr(transports, 'SerialLink', lambda device: printer)
-    ioctl = fcntl.ioctl
+    monkeypatch.setattr(protocol, 'DRAIN_PAUSE', 0.01)
+    ioctl, tcflush = fcntl.ioctl, termios.tcflush
 
     def told(fd, request, arg=0, *rest):
         if fd == printer.fd and request == termios.TIOCOUTQ:
-            return struct.pack('i', printer.held)
+            return struct.pack('i', printer.outq())
         return ioctl(fd, request, arg, *rest)
+
+    def flush(fd, queue):
+        if fd != printer.fd:
+            return tcflush(fd, queue)
+        printer.flushed.append(queue)
+        printer.held = 0
     monkeypatch.setattr(fcntl, 'ioctl', told)
+    monkeypatch.setattr(termios, 'tcflush', flush)
     return printer
 
 
-def test_job_a_serial_port_takes_no_more_of_is_dropped_from_its_queue(serial_port, monkeypatch):
+def test_job_a_serial_port_takes_no_more_of_is_dropped_from_its_queue(serial_port):
     # The rest of its raster would come before the header of the next job
-    flushed = []
-    monkeypatch.setattr(termios, 'tcflush', lambda fd, queue: flushed.append((fd, queue)))
     serial_port.stalling = True
     with pytest.raises(protocol.Stalled), protocol.connect(SERIAL) as c:
         protocol.print_labels(c, [b'job'], lambda n: None)
-    assert flushed == [(serial_port.fd, termios.TCOFLUSH)]
+    assert serial_port.flushed == [termios.TCOFLUSH]
 
 
-def test_status_of_a_serial_port_holding_a_job_leaves_the_printers_answers_unread(serial_port):
-    # Told while the job is taken, e.g. its cover opened: read by the status once the port took the job
-    serial_port.held, serial_port.pending = 300, bytes.fromhex('1a0598')
-    assert phomemo.DRIVER.status(SERIAL, 'Phomemo/T02')['status_type'] == devices.BUSY_STATUS_TYPE
-    assert serial_port.pending == bytes.fromhex('1a0598') and serial_port.sent == []
+def _left(*values):
+    """What a serial port holds: the next value each time it is asked, the last for good."""
+    values = list(values)
+    return lambda: values.pop(0) if len(values) > 1 else values[0]
 
 
-def test_serial_port_holding_a_job_longer_than_the_write_wait_tells_that_the_printer_does_not_answer(
-        serial_port, monkeypatch):
-    # E.g. one whose cover was opened in the job: not busy for good
-    monkeypatch.setattr(protocol, 'WRITE_WAIT', 0.2)
+def _telling(serial_port, answer: bytes, when: int = 2):
+    """What the serial port holds, 300 bytes for good, the printer telling answer as it is asked the when-th time."""
+    asked = []
+
+    def holding():
+        asked.append(1)
+        if len(asked) == when:
+            serial_port.pending = answer
+        return 300
+    return holding
+
+
+def test_job_on_a_serial_port_is_over_once_the_port_sent_all_of_it(serial_port):
+    serial_port.held = _left(300, 120, 0)
+    counted = []
+    with protocol.connect(SERIAL) as c:
+        assert protocol.print_labels(c, [b'job'], counted.append) == ''
+        # Its close has nothing left to wait for
+        assert serial_port.outq() == 0
+    assert counted == [1]
+
+
+def test_job_a_serial_port_sends_slowly_is_waited_for_beyond_the_write_wait(serial_port, monkeypatch):
+    # As long as the queue shrinks, e.g. a long label printing slowly
+    monkeypatch.setattr(protocol, 'WRITE_WAIT', 0.1)
+    start = time.monotonic()
+    serial_port.held = lambda: max(0, 300 - int((time.monotonic() - start) / 0.05) * 50)
+    with protocol.connect(SERIAL) as c:
+        assert protocol.print_labels(c, [b'job'], lambda n: None) == ''
+    assert time.monotonic() - start >= 0.25
+
+
+def test_job_a_serial_port_sends_no_more_of_stalls_after_the_write_wait(serial_port, monkeypatch):
+    monkeypatch.setattr(protocol, 'WRITE_WAIT', 0.1)
     serial_port.held = 300
-    assert phomemo.DRIVER.status(SERIAL, 'Phomemo/T02')['status_type'] == devices.BUSY_STATUS_TYPE
-    time.sleep(0.25)
+    start = time.monotonic()
+    with pytest.raises(protocol.Stalled), protocol.connect(SERIAL) as c:
+        protocol.print_labels(c, [b'job'], lambda n: None)
+    # Dropped: closing the port would wait for it and then drop it all the same
+    assert time.monotonic() - start >= 0.1 and serial_port.at_close == 0
+
+
+def test_job_whose_cover_is_opened_while_its_serial_port_sends_it_fails_so(serial_port, monkeypatch):
+    monkeypatch.setattr(protocol, 'WRITE_WAIT', 1)
+    serial_port.held = _telling(serial_port, bytes.fromhex('1a0598'))
+    with protocol.connect(SERIAL) as c:
+        assert protocol.print_labels(c, [b'job'], lambda n: None) == protocol.OPEN
+    assert serial_port.at_close == 0
+
+
+def test_drain_tells_an_error_that_comes_after_a_printed_label_in_one_answer(serial_port, monkeypatch):
+    monkeypatch.setattr(protocol, 'WRITE_WAIT', 1)
+    serial_port.held = _telling(serial_port, bytes([0x1a, protocol.PRINTED, protocol.DONE, 0x1a, protocol.PAPER, protocol.NO_PAPER]))
+    with protocol.connect(SERIAL) as c:
+        assert protocol.print_labels(c, [b'job'], lambda n: None) == protocol.NO_LABELS
+
+
+def test_drain_goes_on_while_the_port_holds_the_label_the_printer_told_printed(serial_port, monkeypatch):
+    # E.g. a late answer of the label before: the port tells what is sent
+    monkeypatch.setattr(protocol, 'WRITE_WAIT', 0.1)
+    serial_port.held = _telling(serial_port, bytes([0x1a, protocol.PRINTED, protocol.DONE]))
+    with pytest.raises(protocol.Stalled), protocol.connect(SERIAL) as c:
+        protocol.print_labels(c, [b'job'], lambda n: None)
+
+
+def test_drain_runs_also_after_the_printer_told_the_last_label_printed(serial_port, monkeypatch):
+    monkeypatch.setattr(protocol, 'WRITE_WAIT', 0.1)
+    serial_port.held, serial_port.job_length = 300, 3
+    serial_port.reports = [bytes([0x1a, protocol.PRINTED, protocol.DONE])]
+    with pytest.raises(protocol.Stalled), protocol.connect(SERIAL) as c:
+        protocol.print_labels(c, [b'job'], lambda n: None)
+
+
+@pytest.mark.parametrize('how', ['closed', 'no queue told'])
+def test_drain_ends_where_the_serial_port_hangs_up(serial_port, how):
+    # Nothing is left to send then, the label counts as without the drain
+    asked = []
+
+    def hanging_up():
+        asked.append(1)
+        if how == 'no queue told' and len(asked) > 1:
+            raise OSError(errno.EIO, 'Input/output error')
+        serial_port.hung_up = how == 'closed'
+        return 300
+    serial_port.held = hanging_up
+    counted = []
+    with protocol.connect(SERIAL) as c:
+        assert protocol.print_labels(c, [b'job'], counted.append) == ''
+    assert counted == [1]
+
+
+def test_drain_of_a_serial_port_whose_queue_cannot_be_told_otherwise_fails(serial_port):
+    # No hang-up: the error is told as it is
+    def refused():
+        raise OSError(errno.EINVAL, 'Invalid argument')
+    serial_port.held = refused
+    with pytest.raises(OSError) as raised, protocol.connect(SERIAL) as c:
+        protocol.print_labels(c, [b'job'], lambda n: None)
+    assert raised.value.errno == errno.EINVAL and not isinstance(raised.value, protocol.Closed)
+
+
+def test_job_that_failed_leaves_nothing_on_its_serial_port_for_the_close_to_wait_for(serial_port):
+    # E.g. out of labels after the first of two, the second still queued
+    serial_port.held, serial_port.job_length = 300, 4
+    serial_port.reports = [bytes([0x1a, protocol.PAPER, protocol.NO_PAPER])]
+    with protocol.connect(SERIAL) as c:
+        assert protocol.print_labels(c, [b'job1', b'job2'], lambda n: None) == protocol.NO_LABELS
+    assert serial_port.at_close == 0
+
+
+def test_job_that_ends_by_an_exception_leaves_nothing_on_its_serial_port(serial_port):
+    serial_port.held = 300
+
+    def failing(n):
+        raise RuntimeError('progress not kept')
+    with pytest.raises(RuntimeError), protocol.connect(SERIAL) as c:
+        protocol.print_labels(c, [b'job'], failing)
+    assert serial_port.at_close == 0
+
+
+def test_job_refused_before_its_labels_leaves_nothing_on_its_serial_port(tmp_path, serial_port):
+    # Its cover open: the queries before it stay unsent
+    serial_port.answers[protocol.ASK_COVER] = protocol.COVER_OPEN
+    serial_port.held = 9
+    client = make_client(tmp_path, model='Phomemo/T02', printer=SERIAL)
+    response = client.post('/labeldesigner/api/print', data={'label_size': 'phomemo-m02', 'print_type': 'text', 'text': TEXT})
+    assert outcome(client, response) == ('failed', protocol.OPEN)
+    assert serial_port.at_close == 0
+
+
+def test_status_of_a_printer_on_a_serial_port_that_takes_no_query_tells_that_it_does_not_answer(serial_port):
+    serial_port.answers = dict.fromkeys(serial_port.answers)
+    serial_port.held = 9
     with pytest.raises(TimeoutError) as raised:
         phomemo.DRIVER.status(SERIAL, 'Phomemo/T02')
     assert devices.unanswered(raised.value) == 'The printer does not answer'
-    # Asked as before once the port took it
-    serial_port.held = 0
-    assert phomemo.DRIVER.status(SERIAL, 'Phomemo/T02')['errors'] == []
-    serial_port.held = 300
-    assert phomemo.DRIVER.status(SERIAL, 'Phomemo/T02')['status_type'] == devices.BUSY_STATUS_TYPE
+    # Dropped, else closing the port would wait for them, the printer held all the while
+    assert serial_port.at_close == 0
 
 
-def test_serial_port_holding_jobs_sent_one_after_the_other_is_busy(serial_port, monkeypatch):
-    # The hold of a job counts from when it was sent, not from a job before
-    monkeypatch.setattr(protocol, 'WRITE_WAIT', 0.2)
-    serial_port.held = 300
-    assert phomemo.DRIVER.status(SERIAL, 'Phomemo/T02')['status_type'] == devices.BUSY_STATUS_TYPE
-    time.sleep(0.25)
+def test_status_of_a_printer_on_a_serial_port_that_took_the_queries_and_answers_nothing_is_empty(serial_port):
+    serial_port.answers = dict.fromkeys(serial_port.answers)
     with protocol.connect(SERIAL) as c:
-        protocol.print_labels(c, [b'job'], lambda n: None)
-    assert phomemo.DRIVER.status(SERIAL, 'Phomemo/T02')['status_type'] == devices.BUSY_STATUS_TYPE
+        assert protocol.state(c) == {}
 
 
-def test_job_a_hung_up_serial_port_takes_no_more_of_stalls(serial_port, monkeypatch):
-    # Its queue cannot be flushed either
-    def hung_up(fd, queue):
-        raise termios.error(errno.EIO, 'Input/output error')
-    monkeypatch.setattr(termios, 'tcflush', hung_up)
+def test_status_of_a_serial_port_that_hung_up_tells_that_the_printer_cannot_be_reached(serial_port):
+    # Not as ready: the printer is gone
+    serial_port.answers = dict.fromkeys(serial_port.answers)
+    serial_port.hung_up = True
+    with pytest.raises(OSError) as raised:
+        phomemo.DRIVER.status(SERIAL, 'Phomemo/T02')
+    assert devices.unanswered(raised.value) == 'The printer cannot be reached'
+
+
+def test_status_of_a_serial_port_that_hangs_up_after_a_part_of_its_answers_tells_that_the_printer_cannot_be_reached(
+        serial_port):
+    serial_port.answers[protocol.ASK_PAPER] = serial_port.answers[protocol.ASK_COVER] = None
+    recv = serial_port.recv
+
+    def answering_once(size):
+        data = recv(size)
+        serial_port.hung_up = True
+        return data
+    serial_port.recv = answering_once
+    with pytest.raises(OSError) as raised:
+        phomemo.DRIVER.status(SERIAL, 'Phomemo/T02')
+    assert devices.unanswered(raised.value) == 'The printer cannot be reached'
+
+
+def test_status_of_a_serial_port_that_takes_no_query_in_time_is_busy_also_where_it_hung_up(serial_port, monkeypatch):
+    def stuck(data, timeout=None, request=False):
+        raise socket.timeout('timed out')
+    monkeypatch.setattr(serial_port, 'sendall', stuck)
+    serial_port.hung_up = True
+    with pytest.raises(protocol.Busy), protocol.connect(SERIAL) as c:
+        protocol.state(c)
+
+
+def test_job_a_serial_port_sends_no_more_of_is_told_as_one_the_printer_does_not_take(tmp_path, serial_port, monkeypatch):
+    monkeypatch.setattr(protocol, 'WRITE_WAIT', 0.1)
+    serial_port.held = 300
+    client = make_client(tmp_path, model='Phomemo/T02', printer=SERIAL)
+    response = client.post('/labeldesigner/api/print', data={'label_size': 'phomemo-m02', 'print_type': 'text', 'text': TEXT})
+    assert outcome(client, response) == ('failed', devices.not_sent(protocol.Stalled(errno.ETIMEDOUT, 'stalled')))
+
+
+def test_drain_of_a_serial_port_waits_for_answers_between_its_looks(monkeypatch):
+    # On a tty, not in a busy loop
+    ours, theirs = os.openpty()
+    try:
+        monkeypatch.setattr(protocol, 'WRITE_WAIT', 0.3)
+        monkeypatch.setattr(protocol, 'DRAIN_PAUSE', 0.05)
+        ioctl, looks = fcntl.ioctl, []
+
+        def stuck(fd, request, arg=0, *rest):
+            if request == termios.TIOCOUTQ:
+                looks.append(fd)
+                return struct.pack('i', 300)
+            return ioctl(fd, request, arg, *rest)
+        monkeypatch.setattr(fcntl, 'ioctl', stuck)
+        with pytest.raises(protocol.Stalled), protocol.connect(f'serial://{os.ttyname(theirs)}') as c:
+            protocol.print_labels(c, [b'job'], lambda n: None)
+        assert 2 <= len(looks) <= 10
+    finally:
+        os.close(ours)
+        os.close(theirs)
+
+
+@pytest.mark.parametrize('error', [errno.EIO, errno.EINVAL], ids=['hung up', 'unexpected'])
+def test_job_a_serial_port_takes_no_more_of_stalls_also_where_its_queue_is_not_flushed(
+        tmp_path, serial_port, monkeypatch, caplog, error):
+    def failed(fd, queue):
+        raise termios.error(error, os.strerror(error))
+    monkeypatch.setattr(termios, 'tcflush', failed)
     serial_port.stalling = True
     with pytest.raises(protocol.Stalled), protocol.connect(SERIAL) as c:
         protocol.print_labels(c, [b'job'], lambda n: None)
+    # Logged only where unexpected, a hung up port has no queue to flush
+    assert ('The queue of serial:///dev/ttyACM0 was not flushed: Invalid argument' in caplog.text) == (error == errno.EINVAL)
+    noted = []
+    monkeypatch.setattr(devices, 'note_answer', lambda device, told=None, *args, **kw: noted.append((device, told)))
+    client = make_client(tmp_path, model='Phomemo/T02', printer=SERIAL)
+    response = client.post('/labeldesigner/api/print', data={'label_size': 'phomemo-m02', 'print_type': 'text', 'text': TEXT})
+    assert outcome(client, response) == ('failed', devices.not_sent(protocol.Stalled(errno.ETIMEDOUT, 'stalled')))
+    assert any(device == SERIAL and isinstance(told, protocol.Stalled) for device, told in noted)
 
 
 def test_job_the_printer_takes_no_more_of_breaks_the_connection(fake):
@@ -711,6 +913,9 @@ def test_printer_that_tells_nothing_is_waited_for_once_after_the_last_label(monk
     monkeypatch.setattr(protocol, '_wait', lambda c, wait: waits.append(wait) or ('', False))
 
     class Silent:
+        # No serial port, nothing to drain
+        s = None
+
         def send(self, data):
             pass
     assert protocol.print_labels(Silent(), [b'1'], lambda n: None) == '' and waits == [protocol.DONE_WAIT]
@@ -734,6 +939,9 @@ def test_labels_after_one_waited_for_until_print_wait_are_paced_by_their_print_t
     monkeypatch.setattr(protocol, '_wait', lambda c, wait, bound=None: waits.append((wait, bound)) or ('', None))
 
     class Busy:
+        # No serial port, nothing to drain
+        s = None
+
         def send(self, data):
             pass
     assert protocol.print_labels(Busy(), [b'1', b'2', b'3'], lambda n: None, seconds=[1.0, 2.0, 3.0]) == ''

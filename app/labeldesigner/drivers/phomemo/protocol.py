@@ -16,12 +16,15 @@ the file and line:
 
 import errno
 import fcntl
+import logging
 import socket
 import struct
 import termios
 import time
 
-from .. import devices, transports
+from .. import transports
+
+logger = logging.getLogger(__name__)
 
 DOTS_PER_MM = 8
 
@@ -35,14 +38,15 @@ LE_PAUSE = 0.02
 # Classic Bluetooth ([PT] cups/backend/phomemo.py:144-145)
 CHANNEL = 1
 
-# Since when each serial port holds unsent data of a job, by device
-_held_since: dict[str, float] = {}
 # Seconds the battery is waited for once the paper and cover were told: on
 # classic Bluetooth the answers may come apart
 BATTERY_WAIT = 0.1
 # Seconds sending a label may take, the printer takes it as fast as it
-# prints, e.g. a 4 x 6 in label of 124 KB on an M421
+# prints, e.g. a 4 x 6 in label of 124 KB on an M421; also how long a serial
+# port may hold the rest of a job without sending any of it, see _drain()
 WRITE_WAIT = 30
+# Seconds between the looks at what a serial port still holds of a job
+DRAIN_PAUSE = 0.1
 # Seconds the answers to status queries are waited for, twice the 500 ms
 # [PY] waits for one (ble.js:394)
 ANSWER_WAIT = 1.0
@@ -121,12 +125,12 @@ class Stalled(OSError):
 
 
 class Busy(Exception):
-    """The printer took no status query in time, e.g. while a job still
-    drained to it."""
+    """The printer took no status query in time."""
 
 
 class Closed(ConnectionResetError):
-    """The printer closed the connection while a label was waited for."""
+    """The printer closed the connection while a label was waited for, or
+    its serial port hung up."""
 
 
 def raster(rows: list[bytes]) -> bytes:
@@ -218,7 +222,11 @@ class Connection:
     def __exit__(self, *args):
         if self.kept:
             transports.release(self.device, self.s)
-        else:
+            return
+        # However the job or status ended, closing would wait for what is left
+        try:
+            self.flush()
+        finally:
             self.s.close()
 
     @property
@@ -231,14 +239,11 @@ class Connection:
         """Send a job, also the state queries before it, within WRITE_WAIT.
         Where the printer takes no more, the kept connection is broken: its
         rest would be taken for the next job."""
-        # The hold of a serial port counts from the job sent last, see _still_held()
-        _held_since.pop(devices.lock_key(self.device), None)
         self._send(data, WRITE_WAIT, False)
 
     def ask(self, query: bytes):
         """Send a status query within ANSWER_WAIT. Busy where the printer
-        takes it not in time, on any link, e.g. while a job still drains to
-        it."""
+        takes it not in time, on any link."""
         self._send(query, ANSWER_WAIT, True)
 
     def _send(self, data: bytes, wait: float, query: bool):
@@ -258,6 +263,9 @@ class Connection:
                 self.s.sendall(data[i:i + LE_PIECE])
                 time.sleep(LE_PAUSE)
         except OSError as e:
+            # A tty takes no write once it hung up, e.g. the printer unplugged
+            if e.errno == errno.EIO and getattr(self.s, 'fd', None) is not None:
+                raise Closed(errno.ECONNRESET, 'the serial port hung up') from e
             # On a kept connection the socket's own timeout only, as
             # transports._drops() tells it; else also that of a transfer on USB
             if self.kept and (type(e) is not socket.timeout or e.errno is not None):
@@ -269,14 +277,19 @@ class Connection:
                 self.s.broken = True
             if query:
                 raise Busy('the printer took no status query') from e
-            # The rest of the job is dropped from the queue of a serial port, the job failed
-            if (fd := getattr(self.s, 'fd', None)) is not None:
-                try:
-                    termios.tcflush(fd, termios.TCOFLUSH)
-                except termios.error:
-                    # E.g. hung up, nothing is sent from it then either
-                    pass
             raise Stalled(errno.ETIMEDOUT, 'the printer took no more of the job') from e
+
+    def flush(self):
+        """Drop what a serial port did not send yet: closing it would wait up
+        to 30 s for the rest to drain, then drop it all the same."""
+        if (fd := getattr(self.s, 'fd', None)) is None:
+            return
+        try:
+            termios.tcflush(fd, termios.TCOFLUSH)
+        except termios.error as e:
+            # Hung up (EIO), nothing is sent from it then either
+            if e.args[0] != errno.EIO:
+                logger.warning('The queue of %s was not flushed: %s', self.device, e.args[-1])
 
     def answers(self, wait: float) -> list[tuple[int, int]] | None:
         """The answers that came within wait seconds, as soon as some did,
@@ -295,31 +308,21 @@ class Connection:
                 return found
 
 
-def _still_held(c: Connection):
-    """Busy while a serial port holds unsent data of a job: a status query
-    would come between its bytes, and the answers told meanwhile, e.g. that
-    the cover is open, stay to be read. NoAnswer once it held it longer than
-    WRITE_WAIT, e.g. where the cover was opened in the job."""
-    key = devices.lock_key(c.device)
-    if not _held(c.s):
-        _held_since.pop(key, None)
-        return
-    if time.monotonic() - _held_since.setdefault(key, time.monotonic()) > WRITE_WAIT:
-        raise NoAnswer('the serial port held data of a job longer than WRITE_WAIT')
-    raise Busy('the serial port still holds data of a job')
-
-
 def _held(link) -> int:
     """Bytes a serial port holds that it did not send yet, as its tty tells
     them (TIOCOUTQ), see transports.SerialLink.fd; none on other links, a
-    socket of Bluetooth answers it with its free space to send."""
+    socket of Bluetooth answers it with its free space to send. Closed
+    where the port hung up (EIO), any other error as it is."""
     fd = getattr(link, 'fd', None)
     if fd is None:
         return 0
     try:
         return struct.unpack('i', fcntl.ioctl(fd, termios.TIOCOUTQ, bytes(4)))[0]
-    except OSError:
-        return 0
+    except OSError as e:
+        # E.g. the printer switched off or unplugged
+        if e.errno == errno.EIO:
+            raise Closed(errno.ECONNRESET, 'the serial port hung up') from e
+        raise
 
 
 def connect(device: str, le: bool = False) -> Connection:
@@ -331,11 +334,9 @@ def state(c: Connection, job: bool = False) -> dict:
     answered, empty where it answers nothing. Waited for until it told of
     its paper and cover, at most ANSWER_WAIT, its battery is taken where it
     comes within BATTERY_WAIT after them. Answers left from before are read
-    first. The queries of a job are written as the job, after one before;
-    those of a status not while a serial port still holds data of a job, see
-    _still_held()."""
-    if not job:
-        _still_held(c)
+    first. The queries of a job are written as the job, after one before.
+    Of a status, NoAnswer where a serial port still holds the queries and
+    nothing was told, Closed where it hung up meanwhile."""
     while c.answers(0.01):
         pass
     told, deadline = {}, time.monotonic() + ANSWER_WAIT
@@ -344,10 +345,16 @@ def state(c: Connection, job: bool = False) -> dict:
     while len(told) < 3 and (left := deadline - time.monotonic()) > 0:
         found = c.answers(left)
         if found is None:
+            # A serial port hung up: the printer is gone, not ready
+            if not job and getattr(c.s, 'fd', None) is not None:
+                raise Closed(errno.ECONNRESET, 'the serial port hung up')
             break
         told.update((what, value) for what, value in found if what in (PAPER, COVER, BATTERY))
         if {PAPER, COVER} <= told.keys():
             deadline = min(deadline, time.monotonic() + BATTERY_WAIT)
+    # A serial port queues them at once: still queued, the printer read not all of them
+    if not job and not told and _held(c.s):
+        raise NoAnswer('the printer took not all status queries and answered none')
     return told
 
 
@@ -363,12 +370,48 @@ def _wait(c: Connection, wait: float, bound: float | None = None) -> tuple[str, 
             raise Closed(errno.ECONNRESET, 'the printer closed the connection')
         if not found:
             return '', False
-        for what, value in found:
-            if message := problem(what, value):
-                return message, False
-            if what == PRINTED and value == DONE:
-                return '', True
+        error, done = _answer(found)
+        if error or done:
+            return error, done
     return '', None
+
+
+def _answer(found: list[tuple[int, int]], done: bool = True) -> tuple[str, bool]:
+    """The first of the answers that tells an error that keeps the printer
+    from printing: (it, False), or, with done, that it printed a label:
+    ('', True); ('', False) where none does."""
+    for what, value in found:
+        if message := problem(what, value):
+            return message, False
+        if done and what == PRINTED and value == DONE:
+            return '', True
+    return '', False
+
+
+def _drain(c: Connection) -> str:
+    """Until a serial port sent all of the job, see _held(): empty, or the
+    error the printer tells meanwhile, e.g. that its cover is open, and
+    Stalled where it sent none of the rest for WRITE_WAIT. It ends where
+    the port hung up: nothing is left to send then."""
+    try:
+        left, deadline = _held(c.s), time.monotonic() + WRITE_WAIT
+        while left:
+            found = c.answers(DRAIN_PAUSE)
+            if found is None:
+                raise Closed(errno.ECONNRESET, 'the serial port hung up')
+            # A printed label told meanwhile may be a late answer of the one before
+            if error := _answer(found, done=False)[0]:
+                return error
+            now = _held(c.s)
+            # A long label sent as slowly as it prints is not cut
+            if now < left:
+                deadline = time.monotonic() + WRITE_WAIT
+            elif time.monotonic() >= deadline:
+                raise Stalled(errno.ETIMEDOUT, 'the printer took none of the rest of the job')
+            left = now
+    except Closed:
+        pass
+    return ''
 
 
 def print_labels(c: Connection, jobs: list[bytes], printed, seconds: list[float] | None = None) -> str:
@@ -381,7 +424,13 @@ def print_labels(c: Connection, jobs: list[bytes], printed, seconds: list[float]
     empty string when all were printed, else the error the printer
     reports. printed(n) is called with the labels printed. A connection
     that closes once the last label was written counts as printed, before
-    that the rest fails with Closed."""
+    that the rest fails with Closed. On a serial port the job is over once
+    the port sent all of it, see _drain()."""
+    return _labels(c, jobs, printed, seconds) or _drain(c)
+
+
+def _labels(c: Connection, jobs: list[bytes], printed, seconds: list[float] | None) -> str:
+    """The jobs printed, see print_labels(), a serial port not drained."""
     tells, quiet, paced = True, False, False
     for i, job in enumerate(jobs):
         c.send(job)

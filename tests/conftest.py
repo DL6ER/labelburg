@@ -107,7 +107,6 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(devices, '_unreached', {})
     monkeypatch.setattr(devices, 'classic_search', threading.Event())
     monkeypatch.setattr(escpos_driver, '_told', {})
-    monkeypatch.setattr(phomemo, '_held_since', {})
     monkeypatch.setattr(devices, '_unanswered', {})
     monkeypatch.setattr(devices, '_looked_for', {})
     monkeypatch.setattr(devices, 'looked', 0.0)
