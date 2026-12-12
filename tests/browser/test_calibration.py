@@ -85,8 +85,8 @@ def _panel(designer, **printer):
     return told
 
 
-def _dialog(designer, wide=False):
-    _panel(designer)
+def _dialog(designer, wide=False, **printer):
+    _panel(designer, **printer)
     designer.click('.pp [data-cal-open]')
     designer.wait_for_selector('[data-move="left"]' if wide else '#calLeft')
 
@@ -354,16 +354,32 @@ def test_printing_waits_for_the_printer(designer, calibration):
 
 
 def test_the_calibration_label_waits_in_the_queue(designer, calibration):
-    replies = [{'state': 'waiting'}, {'state': 'printing'}, {'state': 'printed'}]
-    designer.route('**/api/calibration/print', lambda route: route.fulfill(
-        json={'success': True, 'queued': True, 'job': 'c1', 'state': 'waiting', 'start': 's1'}))
-    designer.route('**/api/queue/c1', lambda route: route.fulfill(json=dict({'start': 's1'}, **(replies.pop(0) if len(replies) > 1 else replies[0]))))
-    _dialog(designer)
-    designer.evaluate('() => { labelEditor.S.printer.queue = { printing: true, waiting: 0, held: false }; }')
+    c1 = {'state': None}
+
+    def queued(route):
+        c1['state'] = 'waiting'
+        route.fulfill(json={'success': True, 'queued': True, 'job': 'c1', 'state': 'waiting', 'start': 's1'})
+
+    # The job and its line as the test moves it on, once the page told each
+    def asked(route):
+        route.fulfill(json=dict({'start': 's1'}, **c1))
+
+    # Another label prints, the calibration label waits behind it, as the
+    # status and every read of the queue tell
+    def line(route):
+        job = lambda job_id, state: {'id': job_id, 'title': 'Calibration' if job_id == 'c1' else 'Shelf', 'labels': 1, 'state': state, 'preview': None}
+        printing = job('c1', 'printing') if c1['state'] == 'printing' else None if c1['state'] == 'printed' else job('j1', 'printing')
+        route.fulfill(json={'printing': printing, 'waiting': [job('c1', 'waiting')] if c1['state'] == 'waiting' else [], 'held': None, 'start': 's1'})
+    designer.route('**/api/calibration/print', queued)
+    designer.route('**/api/queue/c1', asked)
+    designer.route(lambda url: '/api/queue?' in url, line)
+    _dialog(designer, queue={'printing': True, 'waiting': 0, 'held': False})
     designer.click('[data-cal-print]')
     designer.wait_for_function('() => document.querySelector("#calResult").textContent === "The calibration label waits in the queue."')
     assert designer.eval_on_selector('[data-cal-print]', 'b => b.disabled')
+    c1['state'] = 'printing'
     designer.wait_for_function('() => document.querySelector("#calResult").textContent === "Printing the calibration label."')
+    c1['state'] = 'printed'
     designer.wait_for_function('() => !document.querySelector("[data-cal-print]").disabled')
     assert designer.inner_text('#calResult') == ''
 

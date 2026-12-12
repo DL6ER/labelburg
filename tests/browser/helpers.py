@@ -1,7 +1,6 @@
 """Helpers shared by the browser tests."""
 
 import io
-import time
 from urllib.request import Request, urlopen
 
 from PIL import Image
@@ -17,8 +16,9 @@ def png(width=200, height=100) -> bytes:
 
 def pause(page):
     """The clock of the page, installed before, stands until the test lets
-    time pass with page.clock.run_for()."""
-    page.clock.pause_at(time.time() + 1)
+    time pass with page.clock.run_for(). A second after the time of the page,
+    which runs ahead of this machine's once it was paused and runs again."""
+    page.clock.pause_at(page.evaluate('() => Date.now()') / 1000 + 1)
 
 
 def clear_printed(server):
