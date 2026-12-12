@@ -53,7 +53,7 @@ RUN pip3 uninstall -q -y pip && \
         grep -vx 'libc.so' | \
         while read -r lib; do [ -n "$(find /usr/local -name "$lib" -print -quit)" ] || echo "so:$lib"; done > /rundeps
 
-FROM --platform=$TARGETPLATFORM alpine:3.24 AS runtime
+FROM --platform=$TARGETPLATFORM alpine:3.25 AS runtime
 
 ENV LANG=C.UTF-8
 WORKDIR /app
