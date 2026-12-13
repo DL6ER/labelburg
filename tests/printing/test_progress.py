@@ -301,3 +301,40 @@ def test_pages_of_several_labels_are_told(clock):
     assert progress.state(DEVICE)['unit'] == 'page'
     progress.start(DEVICE, [10, 10], (10, 0))
     assert 'unit' not in progress.state(DEVICE)
+
+
+def test_a_job_that_ends_before_it_is_printed_tells_nothing_of_the_speed(clock):
+    # E.g. a DYMO printer printing from its buffer
+    progress.start(DEVICE, [100.0], (10.0, 0.0))
+    clock.sleep(2)
+    assert progress.left_printing(DEVICE) == pytest.approx(8)
+    progress.finish(DEVICE, True)
+    assert progress._factors == {}
+
+
+def test_a_job_paused_before_it_starts_keeps_its_estimate(clock):
+    # E.g. a DYMO job waiting for the job before: it counts from when it starts
+    progress.start(DEVICE, [100.0], (10.0, 0.0))
+    progress.paused(DEVICE, 'The label before is still printing')
+    clock.sleep(30)
+    # Not told as waiting, which the label designer shows as an error
+    assert progress.state(DEVICE) == {'labels': 1, 'stage': 'The label before is still printing'}
+    progress.resumed(DEVICE)
+    clock.sleep(2)
+    assert progress.state(DEVICE)['seconds_left'] == 8
+
+
+def test_a_job_that_counts_no_labels_is_estimated_by_its_time(clock):
+    # Not each label but the one printed left: which one that is is not known
+    progress.start(DEVICE, [10.0] * 50, (10.0, 0.0))
+    clock.sleep(45)
+    assert progress.left_printing(DEVICE) == pytest.approx(5)
+
+
+def test_a_job_held_waits_at_least_for_the_labels_after_the_first(clock):
+    # E.g. on a PT-D460BT, which counts none: a status query would break off a label it prints
+    progress.start(DEVICE, [10.0] * 3, (10.0, 0.0))
+    clock.sleep(5)
+    held = clock.now
+    progress.held(DEVICE)
+    assert clock.now - held >= 2

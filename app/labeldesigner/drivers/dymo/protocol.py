@@ -38,6 +38,12 @@ ANSWER_WAIT = 2
 # How long a status request left unanswered counts as outstanding: queries
 # meanwhile send none, they only read whether its answer came
 ASK_AGAIN = 20
+# How long a read for an answer that came already takes at most, past the
+# empty packets usblp tells
+CAME_WAIT = 0.1
+# How many times as long as estimated a printer may print a job before it
+# answers what came after
+SLOWER = 2
 # A job goes to a printer on PyUSB in pieces: PyUSB gives up on a single
 # write after 15 s
 WRITE_CHUNK = 16384
@@ -144,6 +150,9 @@ def connect(device: str) -> Connection:
 # When each printer was asked the request it left unanswered, by the key
 # status() is given
 _asked: dict[str, float] = {}
+# By the same key, when each was sent the job it prints from its buffer and
+# until when it prints it, see printing()
+_printing: dict[str, tuple[float, float]] = {}
 # By the same key: True for a printer that answered once, False for one that
 # was asked and never answered
 _answered: dict[str, bool] = {}
@@ -165,52 +174,110 @@ def left_unanswered(key: str, sent: float):
     _answered.setdefault(key, False)
 
 
+def printing(key: str, seconds: float):
+    """The printer of the key prints the job it was just sent for seconds more."""
+    now = time.monotonic()
+    _printing[key] = (now, now + seconds)
+
+
+def still_printing(key: str) -> bool:
+    """Whether the printer of the key may still print the job it was sent
+    last, see printing()."""
+    return key in _printing and time.monotonic() < _printing[key][1]
+
+
+def _printed_by(key: str) -> float:
+    """When the printer of the key printed the job it was sent last at the latest."""
+    sent, until = _printing.get(key, (0.0, 0.0))
+    return sent + SLOWER * (until - sent)
+
+
 def outstanding(key: str) -> bool:
     """Whether a status request to the printer of the key is outstanding,
-    see asked()."""
-    return key in _asked and time.monotonic() - _asked[key] < ASK_AGAIN
+    see asked(): for ASK_AGAIN s, and while its answer may wait behind the
+    job it was sent last, see _printed_by()."""
+    return key in _asked and time.monotonic() < max(_asked[key] + ASK_AGAIN, _printed_by(key))
+
+
+class Printing(Exception):
+    """The printer may still print the job it was sent last, see polled()."""
+
+
+def polled(key: str, ask):
+    """ask(), a poll of the printer of the key. Printing while it may still
+    print the job it was sent last: it is not asked while that is estimated
+    to print, nor taken as not answering before it printed it at the latest."""
+    if still_printing(key):
+        raise Printing()
+    try:
+        return ask()
+    except NoAnswer:
+        if time.monotonic() < _printed_by(key):
+            raise Printing() from None
+        raise
 
 
 def asked(c: Connection, key: str, request: bytes, at: int, job: bool = False, fresh: bool = False,
-          wait: float | None = None, drop: bool = True) -> int:
+          wait: float | None = None, drop: bool = True, fine=None, pause=time.sleep) -> int:
     """The status byte at that index of the printer's answer to the
     request, NoAnswer if it did not answer within wait s, ANSWER_WAIT if
-    not given. key, the printer's lock key: a request it leaves unanswered
-    counts as outstanding for ASK_AGAIN s, in which a poll sends none and
-    takes an answer that came late. A job waits as long for it, not on a
-    printer that never answered, then takes it as lost and asks itself.
-    Unless fresh. drop: whether what came before is dropped first, once per
-    job on each way, so that a late answer is not taken for one within it."""
+    not given. key, the printer's lock key: while a request it left
+    unanswered is outstanding, none is sent. A job of one that answered
+    waits for its answer, pauses until the job before is printed, see
+    printing(), and asks afresh where only an answer from before that job
+    came and fine(status). drop: whether what came before is dropped first,
+    once per job on each way."""
     wait = ANSWER_WAIT if wait is None else wait
     if not fresh and outstanding(key):
-        late = answer(c, time.monotonic() + wait) if job and not never_answered(key) else c.read(0)
-        if late:
-            del _asked[key]
-            _answered[key] = True
-            if job:
-                backends.discard(lambda: c.read(0))
-            return late[at]
-        # Nothing came, so nothing is left to drop either
-        if not job or never_answered(key):
+        sent = _asked[key]
+        # A read while the printer prints may stop its head, see labelmanager.protocol.printed()
+        if job:
+            _pause(key, pause)
+        late = answer(c, time.monotonic() + CAME_WAIT)
+        if not late and job and not never_answered(key):
+            late = answer(c, max(time.monotonic() + wait, _printed_by(key)))
+        if not late:
             raise NoAnswer('no answer to ESC A')
+        _taken(c, key, late, sent, job)
+        if not job or key not in _printing or not (fine and fine(late[at])):
+            return late[at]
+    if job:
+        _pause(key, pause)
     if drop:
         backends.discard(lambda: c.read(0))
     sent = time.monotonic()
     c.write(request)
-    reply = answer(c, sent + wait)
+    reply = answer(c, max(sent + wait, _printed_by(key) if job else 0.0))
     if not reply:
         left_unanswered(key, sent)
         raise NoAnswer('no answer to ESC A')
+    return _taken(c, key, reply, sent, False)[at]
+
+
+def _pause(key: str, pause):
+    """pause() until the printer of the key printed the job it was sent last, as estimated."""
+    if still_printing(key):
+        pause(max(_printing[key][1] - time.monotonic(), 0.0))
+
+
+def _taken(c: Connection, key: str, reply: bytes, sent: float, drop: bool) -> bytes:
+    """An answer of the printer to the request sent at sent, which it gives
+    once it printed what came before. drop: whether what came after it is
+    dropped."""
     _asked.pop(key, None)
     _answered[key] = True
-    return reply[at]
+    if key in _printing and sent >= _printing[key][0]:
+        del _printing[key]
+    if drop:
+        backends.discard(lambda: c.read(0))
+    return reply
 
 
-def status(c: Connection, key: str, head_bytes: int, roll: str | None = None, job: bool = False) -> int:
+def status(c: Connection, key: str, head_bytes: int, roll: str | None = None, job: bool = False, **then) -> int:
     """The status byte of the printer, of the roll given of a Twin Turbo,
     see request(), the last of its answer, NoAnswer if it did not answer,
-    see asked()."""
-    return asked(c, key, request(head_bytes, roll), -1, job)
+    see asked() for then."""
+    return asked(c, key, request(head_bytes, roll), -1, job, **then)
 
 
 def never_answered(key: str) -> bool:

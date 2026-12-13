@@ -37,6 +37,8 @@ class _Job:
         self.stage = None
         self.percent = None
         self.waiting = False
+        # Waiting before it starts, e.g. for the job before, see paused()
+        self.paused = False
         self.unit = 'label'
 
 
@@ -89,6 +91,24 @@ def waiting(device: str, reason: str | None):
             job.stage, job.percent, job.waiting, job.estimated = reason, None, reason is not None, False
 
 
+def paused(device: str, reason: str):
+    """The job waits for reason before it starts, e.g. for the job before to
+    be printed, see resumed(). Unlike waiting(), its estimate stays."""
+    with _guard:
+        job = _jobs.get(devices.lock_key(device))
+        if job:
+            job.stage, job.paused = reason, True
+
+
+def resumed(device: str):
+    """The job paused starts now, see paused(): its time counts from now."""
+    with _guard:
+        job = _jobs.get(devices.lock_key(device))
+        if job:
+            job.stage, job.paused = None, False
+            job.started = job.printed_at = time.monotonic()
+
+
 def finish(device: str, success: bool):
     """The job ended. One that printed all its labels tells how fast the
     printer prints in its mode."""
@@ -113,6 +133,21 @@ def held(device: str):
         job.measured = False
         left = _seconds_left(job) if job.estimated else 0.0
     time.sleep(max(left, 0.0))
+
+
+def left_printing(device: str) -> float:
+    """How long the printer still prints the job, as estimated, for a job
+    that ends before: it tells nothing of how fast the printer prints."""
+    with _guard:
+        job = _jobs.get(devices.lock_key(device))
+        if not job:
+            return 0.0
+        job.measured = False
+        if not job.estimated:
+            return 0.0
+        # Without labels counted, the label it prints is not known
+        left = _seconds_left(job) if job.counted else sum(job.seconds) - (time.monotonic() - job.started)
+        return max(left, 0.0)
 
 
 def running(device: str) -> bool:
@@ -142,7 +177,7 @@ def state(device: str) -> dict | None:
                 result['percent'] = job.percent
         if job.waiting:
             result['waiting'] = True
-        if job.estimated:
+        if job.estimated and not job.paused:
             result['seconds_left'] = round(_seconds_left(job))
         if job.unit != 'label':
             result['unit'] = job.unit

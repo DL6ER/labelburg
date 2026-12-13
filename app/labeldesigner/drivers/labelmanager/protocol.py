@@ -10,11 +10,9 @@ type, the pins skipped and the bytes of each row, each row after SYN, blank
 rows that feed the print past the cutter, and ESC A for the status byte,
 which also paces a job."""
 
-import time
-
 from .. import backends
 from ..dymo import protocol as dymo_protocol
-from ..dymo.protocol import Connection, NoAnswer, asked, left_unanswered, never_answered
+from ..dymo.protocol import Connection, NoAnswer, Printing, asked, never_answered, polled
 
 ESC = b'\x1b'
 NUL = b'\x00'
@@ -105,22 +103,14 @@ def connect(device: str) -> Connection:
         raise UsbDrive() from e
 
 
-def status(c: Connection, key: str, job: bool = False) -> int:
+def status(c: Connection, key: str, job: bool = False, **then) -> int:
     """See dymo.protocol.asked(), a job waiting as long as for a piece: the
     printer answers once it printed. SYNC first ends a row a broken-off job
     left, so ESC A is a command."""
-    return asked(c, key, SYNC + STATUS, 0, job, wait=PRINT_WAIT if job else None)
+    return asked(c, key, SYNC + STATUS, 0, job, wait=PRINT_WAIT if job else None, **then)
 
 
 def printed(c: Connection, key: str) -> int:
     """The status byte once the printer printed what came before, see
     status(). Nothing dropped first: an empty read on PyUSB stops the head."""
     return asked(c, key, STATUS, 0, fresh=True, wait=PRINT_WAIT, drop=False)
-
-
-def end(c: Connection, key: str):
-    """ESC A at the end of a job not waited for (thermal-label,
-    buildPrinterStream()), outstanding until the next status query reads
-    its answer."""
-    left_unanswered(key, time.monotonic())
-    c.write(STATUS)

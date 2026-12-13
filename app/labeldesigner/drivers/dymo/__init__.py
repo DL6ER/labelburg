@@ -12,6 +12,7 @@ https://thermal-label.github.io/labelwriter (MIT) where named."""
 
 import logging
 import re
+import time
 
 from PIL import Image
 
@@ -91,13 +92,37 @@ def _answer_key(device: str) -> str:
     return f'{devices.lock_key(device)} {devices.known_device_id(device)}'.rstrip()
 
 
-def _problems(c, device: str, model: str, roll: str | None = None, job: bool = False) -> list[str] | None:
-    """What the printer tells is wrong, of the roll given of a Twin Turbo,
-    None if it never answered: it is printed on as a ZPL printer that never
-    answered. NoAnswer if it answered before, see protocol.asked() for a job."""
-    key = _answer_key(device)
+def printing(device: str, key: str):
+    """The printer prints from its buffer the job it was just sent, for as
+    long as estimated, see protocol.printing()."""
+    protocol.printing(key, progress.left_printing(device))
+
+
+# What a job waits for while the printer prints the job before, see waited()
+PRINTING_BEFORE = 'The label before is still printing'
+
+
+def waited(device: str):
+    """The pause of a job until the printer printed the job before, see
+    protocol.asked(), told as the job waiting for it."""
+    def pause(seconds: float):
+        progress.paused(device, PRINTING_BEFORE)
+        try:
+            time.sleep(seconds)
+        finally:
+            progress.resumed(device)
+    return pause
+
+
+def _problems(c, key: str, model: str, roll: str | None = None, job: bool = False, pause=time.sleep) -> list[str] | None:
+    """What the printer of the key, see _answer_key(), tells is wrong, of the
+    roll given of a Twin Turbo, None if it never answered: it is printed on
+    as a ZPL printer that never answered. NoAnswer if it answered before,
+    see protocol.asked() for a job."""
+    jam = model != SE450
     try:
-        return protocol.errors(protocol.status(c, key, HEAD_DOTS[model] // 8, roll, job), jam=model != SE450)
+        status = protocol.status(c, key, HEAD_DOTS[model] // 8, roll, job, fine=lambda status: not protocol.errors(status, jam), pause=pause)
+        return protocol.errors(status, jam)
     except protocol.NoAnswer:
         if protocol.never_answered(key):
             return None
@@ -174,9 +199,16 @@ class Dymo(Driver):
                 state.update(devices.status_cache.get(key, {}))
                 state.update({'errors': [], 'status_type': devices.BUSY_STATUS_TYPE, 'phase_type': 'Printing state'})
                 return state
-            with protocol.connect(device) as c:
-                # Of the roll chosen, once its settings were read
-                errors = _problems(c, device, model, _sides.get(key) if model == TWIN_TURBO else None)
+            answer_key = _answer_key(device)
+
+            def ask():
+                with protocol.connect(device) as c:
+                    # Of the roll chosen, once its settings were read
+                    return _problems(c, answer_key, model, _sides.get(key) if model == TWIN_TURBO else None)
+            try:
+                errors = protocol.polled(answer_key, ask)
+            except protocol.Printing:
+                return devices.busy_state(device, state)
         if errors is None:
             return state
         state['errors'] = errors
@@ -206,14 +238,16 @@ class Dymo(Driver):
         # A Twin Turbo prints on the left roll unless the right one is chosen,
         # as CUPS and LPrint send it, and is asked for the status of that one
         roll = (queue.side or 'left') if model == TWIN_TURBO else None
+        key = _answer_key(device)
         try:
             with protocol.connect(device) as c:
-                problems = _problems(c, device, model, roll, job=True)
+                problems = _problems(c, key, model, roll, job=True, pause=waited(device))
                 if problems:
                     return problems[0]
                 # The SE450 takes no short form feed (SE450 reference, raster mode)
                 c.write(protocol.job([(rows, width) for rows, width, _ in job], HEAD_DOTS[model] // 8,
                                      short_feed=model != SE450, roll=roll))
+            printing(device, key)
         except OSError as e:
             logger.warning('Printing on %s failed: %s', device, e)
             return devices.not_sent(e)

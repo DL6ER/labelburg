@@ -13,13 +13,14 @@ measured are left out: the LabelManager PC, the Wireless PnP, the 500TS, the
 LabelPoint 350 and the MobileLabeler."""
 
 import logging
+import time
 
 from PIL import Image
 
 from ...enums import LabelOrientation
 from .. import bitmap, devices, progress, usbip
 from ..base import Driver, network_status
-from ..dymo import Dymo, _answer_key, _plain
+from ..dymo import Dymo, _answer_key, _plain, printing, waited
 from ..labels import FormFactor, Label
 from . import protocol
 
@@ -110,12 +111,14 @@ def label_rows(label, label_size: str) -> tuple[Image.Image, list[bytes], int]:
     return img, rows, dot_tab
 
 
-def _problems(c, key: str, model: str, job: bool = False) -> list[str] | None:
+def _problems(c, key: str, model: str, job: bool = False, pause=time.sleep) -> list[str] | None:
     """What the printer of the key, see _answer_key(), tells is wrong, None
     if it never answered: it is printed on, as LPrint prints without asking.
     NoAnswer if it answered before, see protocol.status() for a job."""
+    cassette = model in TELLS_CASSETTE
     try:
-        return protocol.errors(protocol.status(c, key, job), model in TELLS_CASSETTE)
+        status = protocol.status(c, key, job, fine=lambda status: not protocol.errors(status, cassette), pause=pause)
+        return protocol.errors(status, cassette)
     except protocol.NoAnswer:
         if protocol.never_answered(key):
             return None
@@ -180,11 +183,17 @@ class LabelManager(Driver):
         with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:
             if not acquired:
                 return devices.busy_state(device, state)
-            try:
+            key = _answer_key(device)
+
+            def ask():
                 with protocol.connect(device) as c:
-                    errors = _problems(c, _answer_key(device), model)
+                    return _problems(c, key, model)
+            try:
+                errors = protocol.polled(key, ask)
             except protocol.UsbDrive:
                 errors = [protocol.USB_DRIVE_TEXT]
+            except protocol.Printing:
+                return devices.busy_state(device, state)
         if errors is None:
             return state
         state['errors'] = errors
@@ -213,14 +222,15 @@ class LabelManager(Driver):
         key = _answer_key(device)
         try:
             with protocol.connect(device) as c:
-                problems = _problems(c, key, queue.model, job=True)
+                problems = _problems(c, key, queue.model, job=True, pause=waited(device))
                 if problems:
                     return problems[0]
                 # Before each job (LPrint, rstartjob), also where no status
                 # request ended a row a job broken off left unfinished
                 c.write(protocol.SYNC)
                 # One that never answered is not waited for, nor one that
-                # stops answering within the job: it printed what came before
+                # stops answering within the job: it printed what came before.
+                # Its request left outstanding is the only one, no ESC A ends the job.
                 paced = problems is not None
                 for piece in protocol.pieces([protocol.label(rows, dot_tab, FEED) for rows, dot_tab in job]):
                     c.write(piece)
@@ -233,8 +243,9 @@ class LabelManager(Driver):
                         continue
                     if found := protocol.errors(status, queue.model in TELLS_CASSETTE):
                         return found[0]
-                if not paced:
-                    protocol.end(c, key)
+            # Paced, it printed the job once it answered for its last piece
+            if not paced:
+                printing(device, key)
         except protocol.UsbDrive:
             return protocol.USB_DRIVE_TEXT
         # Also a printer or HID interface without endpoints

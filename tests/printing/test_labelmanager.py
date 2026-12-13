@@ -17,7 +17,7 @@ import pytest
 from PIL import Image
 
 from app.labeldesigner import drivers, tape
-from app.labeldesigner.drivers import backends, devices, dymo, labelmanager
+from app.labeldesigner.drivers import backends, devices, dymo, labelmanager, progress
 from app.labeldesigner.drivers.dymo import protocol as dymo_protocol
 from app.labeldesigner.drivers.labelmanager import protocol
 from app.labeldesigner.enums import LabelOrientation
@@ -40,6 +40,7 @@ FOUND_USB_PRINTERS, USB_LISTING = devices.found_usb_printers, devices.usb_listin
 def asked_afresh(monkeypatch):
     monkeypatch.setattr(dymo_protocol, '_asked', {})
     monkeypatch.setattr(dymo_protocol, '_answered', {})
+    monkeypatch.setattr(dymo_protocol, '_printing', {})
     monkeypatch.setattr(dymo_protocol, 'ANSWER_WAIT', 0.2)
     monkeypatch.setattr(protocol, 'PRINT_WAIT', 0.2)
     monkeypatch.setattr(devices, 'status_cache', {})
@@ -247,9 +248,9 @@ def test_a_printer_that_never_answered_is_printed_on_without_waiting(printer):
     printer.status = None
     started = time.monotonic()
     assert _send(PNP, 'd1-12', [_black(64, 10), _black(64, 10)]) == ''
-    # The status request and the end of the job only, as LPrint sends a job
-    assert printer.asked == 2 and printer.written[:2] == [SYNC + ASK, SYNC] and printer.written[-1] == ASK
-    assert len(printer.written) == 2 + 4 + 1 and time.monotonic() - started < 1
+    # The status request only, outstanding: no second one ends the job
+    assert printer.asked == 1 and printer.written[:2] == [SYNC + ASK, SYNC]
+    assert len(printer.written) == 2 + 4 and time.monotonic() - started < 1
     assert [len(label[3]) for label in printer.labels] == [10, 10]
 
 
@@ -259,15 +260,15 @@ def test_a_job_goes_on_without_waiting_where_the_printer_stops_answering_within_
     printer.after = {2: None}
     assert _send(PNP, 'd1-12', [_black(64, 100), _black(64, 30)]) == ''
     assert [len(label[3]) for label in printer.labels] == [100, 30]
-    # Asked once more at its end, as outstanding: polls only read its answer
-    assert printer.asked == 3 and printer.written[-1] == ASK
+    # The request it left unanswered is the only one outstanding, polls only read its answer
+    assert printer.asked == 2 and printer.written[-1] != ASK
     assert labelmanager._answer_key('/dev/usb/lp0') in dymo_protocol._asked
 
 
-def test_a_printer_that_answered_only_the_end_of_a_job_is_printed_on_where_it_stops_answering(printer):
+def test_a_printer_that_answered_late_is_printed_on_where_it_stops_answering(printer):
     printer.status = None
     assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
-    # The answer to the end of the job came late, the next poll takes it
+    # The answer to the job's request came late, the next poll takes it
     printer.status = READY
     printer.replies.append(bytes([READY]))
     assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['errors'] == []
@@ -277,14 +278,14 @@ def test_a_printer_that_answered_only_the_end_of_a_job_is_printed_on_where_it_st
     assert [len(label[3]) for label in printer.labels] == [10, 100]
 
 
-def test_a_job_sends_no_status_request_while_one_is_outstanding(printer):
+def test_a_printer_that_never_answered_keeps_one_request_outstanding(printer, monkeypatch):
+    # Answering, it would answer each, and a piece would take one of them
+    monkeypatch.setattr(protocol, 'PRINT_WAIT', 2)
     printer.status = None
     assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
-    asked = printer.asked
-    # The ESC A at the end of the job before is outstanding: as a LabelWriter
-    # job, this one only reads whether it was answered, then asks at its end
+    asked, started = printer.asked, time.monotonic()
     assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
-    assert printer.asked == asked + 1
+    assert printer.asked == asked and time.monotonic() - started < 1
     assert [len(label[3]) for label in printer.labels] == [10, 10]
 
 
@@ -296,21 +297,28 @@ def _unanswered_poll(printer):
         labelmanager.DRIVER.status('/dev/usb/lp0', PNP)
 
 
-def test_a_print_right_after_an_unanswered_poll_prints_on_an_answer_of_its_own(printer):
+def test_a_print_right_after_an_unanswered_poll_is_refused_without_a_second_request(printer):
     _unanswered_poll(printer)
     printer.status = READY
-    # No answer to the poll's request within ANSWER_WAIT: it is lost, the job
-    # asks itself and is paced on the answers
-    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
-    assert [len(label[3]) for label in printer.labels] == [10]
-    assert printer.asked == 2 + 1 + 2
-
-
-def test_a_print_right_after_an_unanswered_poll_is_refused_where_its_own_request_is_unanswered(printer):
-    _unanswered_poll(printer)
     # Never printed without a status, but on a printer that never answered
     assert _send(PNP, 'd1-12', [_black(64, 10)]) == 'Could not send the label to the printer: The printer does not answer'
-    assert printer.labels == [] and printer.asked == 3
+    assert printer.labels == [] and printer.asked == 2
+
+
+def test_a_job_not_waited_for_tells_how_long_the_printer_prints_it(printer, monkeypatch):
+    # As progress estimates it; paced, it was printed once its last piece was
+    monkeypatch.setattr(progress, 'left_printing', lambda device: 7)
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    assert dymo_protocol._printing == {}
+    printer.after = {printer.asked + 2: None}
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    assert dymo_protocol._printing[labelmanager._answer_key('/dev/usb/lp0')][1] - time.monotonic() == pytest.approx(7, abs=1)
+
+
+def test_an_answer_tells_that_the_printer_printed_the_job_before(printer):
+    dymo_protocol.printing('lp0', 5)
+    assert protocol.status(printer, 'lp0') == READY
+    assert dymo_protocol._printing == {}
 
 
 def test_a_job_does_not_wait_for_a_printer_that_never_answered(printer, monkeypatch):
@@ -324,7 +332,7 @@ def test_a_job_does_not_wait_for_a_printer_that_never_answered(printer, monkeypa
     assert time.monotonic() - started < 1
 
 
-def test_a_late_answer_to_the_end_of_a_job_is_not_taken_for_one_within_the_next(printer):
+def test_late_answers_from_before_are_not_taken_for_ones_within_a_job(printer):
     _unanswered_poll(printer)
     # The answers to the poll and to another request left before come late:
     # the first is taken, the other dropped, not read as a piece printed
@@ -404,6 +412,187 @@ def test_a_job_waits_for_an_outstanding_answer_as_long_as_for_a_piece_printed(sl
     # first piece would take for its own
     assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
     assert [len(label[3]) for label in slow.labels] == [10] and slow.asked == 2 + 2 and slow.replies == []
+
+
+class _Behind(_SlowPrinter):
+    """Answers the ESC A of each number in late only after that many s, the
+    others at once, in order: the answers after a late one wait for it."""
+
+    def __init__(self, late):
+        super().__init__(0)
+        self.late = late
+
+    def feed(self, data):
+        before, asked = len(self.replies), self.asked
+        D1.feed(self, data)
+        self.due += [time.monotonic() + self.late.get(asked + 1 + n, 0) for n in range(len(self.replies) - before)]
+
+
+def test_a_job_after_one_left_unpaced_is_paced_on_its_own_answers(monkeypatch):
+    # The first piece is answered once printed, after PRINT_WAIT: the job goes
+    # on unpaced, the next takes that answer from within it, asks afresh,
+    # then each piece its own
+    fake = _Behind({3: 0.5})
+    monkeypatch.setattr(protocol, 'connect', lambda device: fake)
+    monkeypatch.setattr(protocol, 'PRINT_WAIT', 0.3)
+    assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['errors'] == []
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    assert fake.asked == 3
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    assert fake.asked == 3 + 1 + 2 and fake.replies == []
+
+
+def test_a_job_does_not_wait_long_for_a_printer_that_stopped_answering(printer, monkeypatch):
+    # Its poll's request is not answered within PRINT_WAIT either: refused,
+    # with no request of its own to wait for
+    monkeypatch.setattr(protocol, 'PRINT_WAIT', 1)
+    _unanswered_poll(printer)
+    started = time.monotonic()
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == 'Could not send the label to the printer: The printer does not answer'
+    assert time.monotonic() - started < protocol.PRINT_WAIT + 0.5 and printer.asked == 2
+
+
+def test_a_job_reads_an_outstanding_answer_past_an_empty_packet(printer):
+    # usblp tells one before it
+    _unanswered_poll(printer)
+    printer.status = READY
+    printer.replies += [b'', bytes([READY])]
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    assert printer.asked == 2 + 2
+
+
+def _left_printing(printer, monkeypatch, late=READY, seconds=0.5):
+    """A job of 400 rows the printer stops answering in at its first piece,
+    estimated to print for seconds more, whose late answer came where given."""
+    monkeypatch.setattr(progress, 'left_printing', lambda device: seconds)
+    printer.after = {2: None}
+    assert _send(PNP, 'd1-12', [_black(64, 400)]) == ''
+    if late is not None:
+        printer.replies.append(bytes([late]))
+
+
+def test_a_poll_of_an_answer_from_within_the_job_before_tells_it_printing(printer, monkeypatch):
+    _left_printing(printer, monkeypatch, seconds=30)
+    assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['status_type'] == devices.BUSY_STATUS_TYPE
+
+
+def test_a_job_after_one_not_waited_for_prints_once_that_is_printed(printer, monkeypatch):
+    # Queued, it is not refused: it asks afresh once the job before is
+    # printed as estimated, as the late answer is from within that job
+    _left_printing(printer, monkeypatch)
+    printer.status = READY
+    started = time.monotonic()
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    assert time.monotonic() - started >= 0.4 and [len(label[3]) for label in printer.labels] == [400, 10]
+
+
+def test_a_late_answer_that_tells_an_error_is_told(printer, monkeypatch):
+    # Once the job before is printed
+    _left_printing(printer, monkeypatch, late=0x00)
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == protocol.NO_TAPE_TEXT
+    assert len(printer.labels) == 1
+
+
+def test_a_job_reads_nothing_from_a_printer_that_never_answered_while_the_job_before_prints(printer, monkeypatch):
+    key = labelmanager._answer_key('/dev/usb/lp0')
+    dymo_protocol._answered[key] = False
+    dymo_protocol.printing(key, 0.5)
+    printer.status = None
+    read, started = [], time.monotonic()
+    reading = printer.read
+    monkeypatch.setattr(printer, 'read', lambda wait: read.append(time.monotonic() - started) or reading(wait))
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    assert min(read) >= 0.4
+
+
+def test_a_job_reads_nothing_while_the_job_before_prints(printer, monkeypatch):
+    # A read may stop the head, see protocol.printed()
+    _left_printing(printer, monkeypatch)
+    printer.status = READY
+    read, started = [], time.monotonic()
+    reading = printer.read
+    monkeypatch.setattr(printer, 'read', lambda wait: read.append(time.monotonic() - started) or reading(wait))
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    assert min(read) >= 0.4
+
+
+def test_a_request_not_answered_once_the_job_before_is_printed_is_not_answered(printer, monkeypatch):
+    _left_printing(printer, monkeypatch, late=None)
+    started = time.monotonic()
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == 'Could not send the label to the printer: The printer does not answer'
+    assert time.monotonic() - started >= 0.4 and len(printer.labels) == 1
+
+
+def test_a_printer_that_never_answered_is_not_asked_again_where_its_answer_came(printer):
+    # Behind an empty packet, as usblp tells them
+    printer.status = None
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    asked = printer.asked
+    printer.status = READY
+    printer.replies += [b'', bytes([READY])]
+    # That answer is from before the job before: asked afresh, then each piece
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    assert printer.asked == asked + 1 + 2
+
+
+def test_a_poll_while_the_job_before_prints_tells_it_printing_without_asking(printer):
+    # Its request would wait behind the job before
+    assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['errors'] == []
+    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), 5)
+    assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['status_type'] == devices.BUSY_STATUS_TYPE
+    assert printer.asked == 1
+
+
+def test_a_printer_slower_than_estimated_is_waited_for(monkeypatch):
+    # It answers what came after the job before only once it printed that
+    fake = _Behind({})
+    monkeypatch.setattr(protocol, 'connect', lambda device: fake)
+    assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['errors'] == []
+    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), 0.3)
+    fake.late = {2: 0.25}
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    assert [len(label[3]) for label in fake.labels] == [10]
+
+
+def test_a_job_tells_that_it_waits_for_the_job_before(printer, monkeypatch):
+    # Neither its time left nor how fast the printer prints count the wait
+    told = []
+    monkeypatch.setattr(progress, 'paused', lambda device, reason: told.append(reason))
+    monkeypatch.setattr(progress, 'resumed', lambda device: told.append(None))
+    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), 0.1)
+    assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
+    assert told == [dymo.PRINTING_BEFORE, None]
+
+
+def test_a_job_that_fails_to_wait_no_longer_tells_it_waits(monkeypatch):
+    def interrupted(seconds):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(dymo, 'time', SimpleNamespace(sleep=interrupted))
+    progress.start('/dev/usb/lp0', [10.0], (10.0, 0.0))
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            dymo.waited('/dev/usb/lp0')(1)
+        assert 'stage' not in progress.state('/dev/usb/lp0')
+    finally:
+        progress.finish('/dev/usb/lp0', False)
+
+
+def test_a_request_waits_behind_the_job_before_as_long_as_that_may_print():
+    # Also past ASK_AGAIN: asked again, the answers to both would be taken for one
+    dymo_protocol._answered['lp0'] = True
+    dymo_protocol.printing('lp0', 30)
+    dymo_protocol.left_unanswered('lp0', time.monotonic() - dymo_protocol.ASK_AGAIN - 1)
+    assert dymo_protocol.outstanding('lp0')
+
+
+def test_a_poll_unanswered_before_the_job_before_is_printed_at_the_latest_tells_it_printing(printer):
+    # Printers rarely reach the speed of their product sheet
+    assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['errors'] == []
+    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), 1)
+    time.sleep(1.05)
+    printer.status = None
+    assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['status_type'] == devices.BUSY_STATUS_TYPE
+    assert printer.asked == 2
 
 
 def test_a_printer_that_stopped_answering_is_not_printed_on(printer):
