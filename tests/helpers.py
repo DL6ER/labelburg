@@ -102,6 +102,19 @@ def _on_paper(color: tuple) -> tuple:
     return saturate(Image.new('RGB', (1, 1), color), vc_image.SATURATION).getpixel((0, 0))
 
 
+def as_sent(color: tuple) -> tuple:
+    """A color as the VC-500W driver sends it, with less blue for its paper."""
+    return color[:2] + (vc_image.BLUE[color[2]],)
+
+
+def near_sent(pixel: tuple, color: tuple, within: int = 2) -> bool:
+    """Whether pixel is color as the VC-500W driver sends it, each value
+    within that much of it before the blue is lowered."""
+    *rest, blue = color
+    return (all(abs(a - b) <= within for a, b in zip(pixel[:2], rest))
+            and vc_image.BLUE[max(blue - within, 0)] <= pixel[2] <= vc_image.BLUE[min(blue + within, 255)])
+
+
 def _upload(image: Image.Image, filename: str) -> FileStorage:
     buffer = io.BytesIO()
     if filename.endswith('.pdf'):
