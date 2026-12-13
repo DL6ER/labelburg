@@ -20,7 +20,7 @@ from app.labeldesigner.label_names import LABELS, PRINTED_COLORS, label_saturati
 from app.labeldesigner.routes import create_label_from_request
 from app.utils import looks_faint
 
-from tests.helpers import _on_paper, _upload, make_client, outcome, photo_like
+from tests.helpers import _on_paper, _upload, as_sent, make_client, near_sent, outcome, photo_like
 from tests.repository.helpers import SAVE_URL
 
 PREVIEW = '/labeldesigner/api/preview'
@@ -130,14 +130,15 @@ def test_the_image_of_a_label_in_natural_colors(tmp_path, label_size):
 
 
 @pytest.mark.parametrize('color', SKIN + [(200, 60, 60), (70, 110, 200), (90, 150, 100), (128, 128, 128)])
-def test_natural_colors_come_out_of_the_driver_as_given(tmp_path, color):
-    # The image as the VC-500W prints it: weaker before, saturated by the driver
+def test_natural_colors_come_out_of_the_driver_with_only_less_blue(tmp_path, color):
+    # The image as the VC-500W prints it: weaker before, saturated by the driver,
+    # which lowers its blue for the paper
     client = make_client(tmp_path)
     form = {'label_size': 'vc25', 'print_type': 'image', 'image_fit': '1', 'text': '[]', 'image_colors': 'natural'}
     with client.application.test_request_context():
         label = create_label_from_request(form, image=Image.new('RGB', (300, 200), color))
         printed = vc_image.label_image(label, 'vc25', 'quality', vc_image.SATURATION)
-    assert max(abs(a - b) for a, b in zip(printed.getpixel((printed.width // 2, printed.height // 2)), color)) <= 2
+    assert near_sent(printed.getpixel((printed.width // 2, printed.height // 2)), color)
 
 
 def test_the_driver_prints_with_its_own_saturation(tmp_path):
@@ -150,7 +151,7 @@ def test_the_driver_prints_with_its_own_saturation(tmp_path):
     with client.application.test_request_context():
         label = create_label_from_request({'label_size': 'vc25', 'print_type': 'image', 'image_fit': '1', 'text': '[]'}, image=flat)
     [(_, _, printed)] = Weaker().render(types.SimpleNamespace(label_size='vc25'), [{'label': label, 'fast': False, 'cut': True}])
-    assert printed.getpixel((printed.width // 2, printed.height // 2)) == _saturated(flat, 1.5).getpixel((0, 0))
+    assert printed.getpixel((printed.width // 2, printed.height // 2)) == as_sent(_saturated(flat, 1.5).getpixel((0, 0)))
 
 
 @pytest.mark.parametrize('label_size', ['vc99', '62', None])
