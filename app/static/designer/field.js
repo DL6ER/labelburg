@@ -928,8 +928,10 @@ export function mountField(el, context) {
     root.addEventListener('focusout', e => {
         if (tipEl && !root.contains(e.relatedTarget) && document.hasFocus()) tipEl.classList.remove('on');
     });
-    // A click on the row of the tip goes to the end of the text, as below it
-    if (tipEl) tipEl.addEventListener('mousedown', e => { e.preventDefault(); focusLine(design().text.length - 1); });
+    // While the tip shows, a click on it or the free space around it leaves the field and its caret as they are
+    if (tipEl) tipEl.closest('.tipbox').addEventListener('mousedown', e => {
+        if (tipEl.classList.contains('on') && tipEl.offsetParent && root.contains(document.activeElement)) e.preventDefault();
+    });
     root.addEventListener('blur', () => setTimeout(() => { if (menu && !root.contains(document.activeElement)) closeMenu(); }, 100));
     // The field is mounted again after another view, the page listens once
     if (mounted) return;
