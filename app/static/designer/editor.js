@@ -318,11 +318,10 @@ export function renderEditor() {
                     <div class="fill printlist" id="listBox" hidden></div>
                     <div class="composer">
                         <div class="field" id="field" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Label text" aria-describedby="fieldTip"></div>
-                        <p class="ftip" id="fieldTip">[ for blanks and dates</p>
                         <div class="cbar">
                             <button class="btn ghost" type="button" id="addImage">${icon('image')}<span>Image</span></button>
                             <button class="btn ghost" type="button" id="addCode">${icon('qr')}<span>Code</span></button>
-                            <span class="sp"></span>
+                            <span class="sp tipbox"><span class="ftip" id="fieldTip">[ for blanks and dates</span></span>
                             <span class="hist">
                                 <button class="iconbtn" id="undo" type="button" title="Undo (Ctrl Z)" aria-label="Undo" disabled>${icon('undo', '')}</button>
                                 <button class="iconbtn" id="redo" type="button" title="Redo (Ctrl Y)" aria-label="Redo" disabled>${icon('undo', 'flip')}</button>

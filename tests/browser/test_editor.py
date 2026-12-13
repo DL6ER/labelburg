@@ -77,6 +77,9 @@ def test_the_bracket_tip_shows_in_the_card_while_typing(editor):
     assert editor.get_attribute('#field', 'aria-describedby') == 'fieldTip'
     assert editor.is_hidden('#fieldTip')
     card = editor.locator('.composer').bounding_box()
+    # No row of its own, the card is the field and its buttons
+    field, bar = editor.locator('#field').bounding_box(), editor.locator('.cbar').bounding_box()
+    assert card['height'] == pytest.approx(field['height'] + bar['height'] + 2, abs=1)
     editor.click('#field')
     editor.keyboard.press('Enter')
     editor.wait_for_function('() => labelEditor.S.edit.design.text.length === 2')
@@ -84,14 +87,20 @@ def test_the_bracket_tip_shows_in_the_card_while_typing(editor):
     editor.keyboard.press('Backspace')
     type_label(editor, 'Basil')
     assert editor.is_visible('#fieldTip') and editor.inner_text('#fieldTip') == '[ for blanks and dates'
-    # Its row in the card, between the text and the buttons, is there all along
-    tip, field, bar = (editor.locator(s).bounding_box() for s in ('#fieldTip', '#field', '.cbar'))
-    assert field['y'] + field['height'] <= tip['y'] + 4 and tip['y'] + tip['height'] <= bar['y']
+    # It takes the free space between Code and Undo, nothing moves
+    tip, bar, code, undo = (editor.locator(s).bounding_box() for s in ('#fieldTip', '.cbar', '#addCode', '#undo'))
+    assert bar['y'] <= tip['y'] and tip['y'] + tip['height'] <= bar['y'] + bar['height']
+    assert code['x'] + code['width'] <= tip['x'] and tip['x'] + tip['width'] <= undo['x']
     assert editor.locator('.composer').bounding_box()['height'] == card['height']
-    # A click on its row keeps the field, with the caret at the end
+    # A click on it or the free space around it keeps the field and the caret where it is
+    editor.keyboard.press('Home')
     editor.click('#fieldTip')
+    editor.click('.tipbox', position={'x': 2, 'y': 2})
     assert editor.evaluate('() => document.activeElement.id') == 'field' and editor.is_visible('#fieldTip')
+    editor.keyboard.type('Sweet ')
+    editor.wait_for_function("() => labelEditor.S.edit.design.text[0].text === 'Sweet Basil'")
     # A new line is typing too
+    editor.keyboard.press('End')
     editor.keyboard.press('Enter')
     editor.keyboard.type('Fresh')
     editor.wait_for_function("() => labelEditor.S.edit.design.text.length === 2 && labelEditor.S.edit.design.text[1].text === 'Fresh'")
@@ -99,6 +108,9 @@ def test_the_bracket_tip_shows_in_the_card_while_typing(editor):
     # Out of the field it goes; back in, moving the caret is no typing, a new line is
     editor.click('#title')
     assert editor.is_hidden('#fieldTip')
+    # Without it, a click on the free space takes the focus away as anywhere else
+    editor.click('.tipbox', position={'x': 2, 'y': 2})
+    assert editor.evaluate('() => document.activeElement === document.body')
     editor.click('#field')
     editor.keyboard.press('Control+End')
     editor.keyboard.press('ArrowUp')
@@ -108,8 +120,13 @@ def test_the_bracket_tip_shows_in_the_card_while_typing(editor):
     assert editor.is_visible('#fieldTip')
     editor.keyboard.press('Backspace')
     editor.wait_for_function('() => labelEditor.S.edit.design.text.length === 2')
-    # Pasting counts as typing
+    # Back in the field without it, a click on the free space takes the focus away too
     editor.click('#title')
+    editor.click('#field')
+    assert editor.is_hidden('#fieldTip')
+    editor.click('.tipbox', position={'x': 2, 'y': 2})
+    assert editor.evaluate('() => document.activeElement === document.body')
+    # Pasting counts as typing
     editor.click('#field')
     editor.keyboard.press('Control+End')
     editor.evaluate("""() => { const data = new DataTransfer(); data.setData('text/plain', ' leaves');
@@ -117,7 +134,7 @@ def test_the_bracket_tip_shows_in_the_card_while_typing(editor):
     editor.wait_for_function("() => labelEditor.S.edit.design.text[1].text === 'Fresh leaves'")
     assert editor.is_visible('#fieldTip')
     # Undo back to nothing hides it
-    for _ in range(20):
+    for _ in range(40):
         before = editor.evaluate('() => JSON.stringify(labelEditor.S.edit.design.text)')
         if editor.evaluate('() => labelEditor.S.edit.design.text.every(l => !l.text)'):
             break
@@ -163,6 +180,53 @@ def test_the_bracket_tip_shows_in_the_card_while_typing(editor):
     editor.focus('#field .chip.break')
     editor.focus('#addImage')
     assert editor.is_hidden('#fieldTip')
+
+
+ROW = """() => { const bar = document.querySelector('.cbar'), cs = getComputedStyle(bar), tip = document.querySelector('#fieldTip');
+    const tallest = Math.max(...[...bar.querySelectorAll('button')].filter(b => b.offsetParent).map(b => b.getBoundingClientRect().height));
+    const text = document.createRange();
+    text.selectNodeContents(tip);
+    return { inner: bar.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom), tallest, inside: bar.scrollWidth <= bar.clientWidth,
+        shown: getComputedStyle(tip).display !== 'none', lines: new Set([...text.getClientRects()].map(r => Math.round(r.top))).size, wide: tip.scrollWidth <= tip.clientWidth }; }"""
+
+
+@pytest.mark.parametrize('width, advanced, size, shown', [(360, False, None, True), (390, False, None, True), (940, True, None, True), (360, False, 18, False)])
+def test_the_bracket_tip_never_makes_the_row_of_buttons_taller(editor, width, advanced, size, shown):
+    editor.set_viewport_size({'width': width, 'height': 780})
+    editor.wait_for_function('w => innerWidth === w', arg=width)
+    if size:
+        editor.add_style_tag(content=f'.tipbox {{ font-size: {size}px; }}')
+    type_label(editor, 'Basil')
+    if advanced:
+        editor.click('#advBtn')
+        editor.wait_for_function("() => getComputedStyle(document.querySelector('#center')).marginRight === '360px'")
+        editor.click('#field')
+        editor.keyboard.press('End')
+        editor.keyboard.type('s')
+        editor.wait_for_function("() => labelEditor.S.edit.design.text[0].text === 'Basils'")
+    assert editor.evaluate("() => document.querySelector('#fieldTip').classList.contains('on')")
+    # The row is as tall as its buttons and holds them all, the tip shows where two lines of it fit
+    row = editor.evaluate(ROW)
+    assert row['inner'] == pytest.approx(row['tallest'], abs=0.5) and row['inside']
+    assert row['shown'] == shown
+    if shown:
+        assert 1 <= row['lines'] <= 2 and row['wide']
+        tip, code, undo = (editor.locator(s).bounding_box() for s in ('#fieldTip', '#addCode', '#undo'))
+        assert code['x'] + code['width'] <= tip['x'] and tip['x'] + tip['width'] <= undo['x']
+    else:
+        # Left out, it does not keep the field on a click beside the buttons
+        editor.click('.tipbox', position={'x': 2, 'y': 2})
+        assert editor.evaluate('() => document.activeElement === document.body')
+
+
+def test_a_click_beside_the_buttons_closes_the_bracket_menu(editor):
+    type_label(editor, 'Jam ')
+    editor.keyboard.type('[')
+    editor.wait_for_selector('.pop-menu')
+    # At its far end, the menu lies over the rest
+    box = editor.locator('.tipbox').bounding_box()
+    editor.click('.tipbox', position={'x': box['width'] - 4, 'y': 2})
+    editor.wait_for_selector('.pop-menu', state='detached')
 
 
 def test_a_date_and_a_blank_from_the_bracket_menu(editor):

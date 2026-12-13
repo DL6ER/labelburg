@@ -519,9 +519,12 @@ textarea.in { width: 100%; resize: vertical; }
 .field .ln { border-radius: 6px; padding: 0 6px; margin: 0 -6px; }
 .field .ln.on { background: var(--select-soft); }
 .field.empty .ln:first-child::before { content: "Type the label text"; color: var(--muted); pointer-events: none; position: absolute; }
-/* The bracket tip has its row in the card, so nothing moves when it shows */
-.ftip { height: 16px; margin: -4px 16px 4px; font-size: 12px; line-height: 16px; color: var(--muted); visibility: hidden; }
+/* The bracket tip lies over the free space beside the buttons, the row never grows for it */
+.tipbox { position: relative; align-self: stretch; container-type: inline-size; font-size: 12px; }
+.ftip { position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding: 0 2px; line-height: 1.34; text-wrap: balance; color: var(--muted); visibility: hidden; }
 .ftip.on { visibility: visible; }
+/* Where two lines of it do not fit, it is left out */
+@container (width < 5.2em) { .ftip { display: none; } }
 .chip { display: inline-flex; align-items: center; gap: 4px; background: var(--select-soft); color: var(--select); border-radius: 7px; padding: 0 7px; margin: 0 1px; font-size: 15px; font-weight: 600; line-height: 1.6; cursor: pointer; user-select: none; vertical-align: 1px; }
 .chip:hover, .chip.picked { box-shadow: 0 0 0 2px var(--select); }
 .chip.break { background: var(--surface-2); color: var(--muted); padding: 0 4px; }
@@ -748,9 +751,8 @@ textarea.scan-field { width: 100%; min-height: 96px; resize: none; padding: 14px
     .stage.adv-open .center { margin-right: 0; }
     .composer { margin-top: 26px; width: 100%; }
     .field { font-size: 17px; line-height: 2.1; padding: 10px 14px 6px; }
-    .ftip { margin: -2px 14px 4px; }
     .cbar #advBtn { display: none; }
-    .cbar .btn { min-height: 40px; }
+    .cbar .btn { min-height: 40px; padding: 6px 8px; }
 
     .float { position: fixed; top: auto !important; bottom: calc(var(--foot-h) + env(safe-area-inset-bottom)); left: 0; right: 0; width: auto; max-width: none; transform: none; z-index: 4;
         flex-wrap: wrap; justify-content: center; row-gap: 6px; white-space: normal; padding: 8px 10px; border-width: 1px 0 0; border-radius: 18px 18px 0 0; box-shadow: 0 -8px 24px rgba(16, 24, 40, .08); }
