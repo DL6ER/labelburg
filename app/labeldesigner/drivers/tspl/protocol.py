@@ -65,8 +65,14 @@ def write(device: str, data: bytes):
         finally:
             printer.dispose()
     elif device.startswith('tcp://'):
-        with reach.create_connection(devices.tcp_address(device, PORT), timeout=CONNECT_WAIT) as s:
+        s = reach.create_connection(devices.tcp_address(device, PORT), timeout=CONNECT_WAIT)
+        try:
             s.sendall(data)
+        finally:
+            # Not closed right away: a socket closed with unread data
+            # answers with an RST, which throws away everything still in
+            # flight, see reach.finish()
+            reach.finish(s)
     else:
         with open(device.removeprefix('file://'), 'wb') as f:
             f.write(data)

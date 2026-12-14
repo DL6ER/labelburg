@@ -74,7 +74,11 @@ def send(data: bytes, device_specifier: str):
     with reach.create_connection((address.hostname, address.port or 9100), timeout=10) as connection:
         connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         connection.sendall(data)
-        connection.shutdown(socket.SHUT_RDWR)
+        # Not closed right away: a socket closed with unread data answers
+        # with an RST, which throws away everything still in flight. A
+        # print server that writes to the client mid-job cut a 1 MB one to
+        # the third the client had sent
+        reach.finish(connection)
 
 
 def network_printer(device_specifier: str, model: str) -> dict:

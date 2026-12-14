@@ -360,3 +360,34 @@ def test_a_slow_name_leaves_the_connection_its_timeout(names, listener):
     reach.watch(['slow.test'], 'local')
     with reach.create_connection(('slow.test', listener.port), timeout=0.5) as connection:
         assert connection.getpeername() == listener.address
+
+
+def test_finish_delivers_a_job_to_a_server_that_writes_during_it():
+    # A peer that writes while it receives a job leaves its answer unread,
+    # and a socket closed with unread data answers with an RST rather than
+    # a FIN. The RST throws away everything still in flight: this cut a
+    # 1 MB job sent to a print server to the third the client had sent
+    server = socket.create_server(('127.0.0.1', 0))
+    received, reset = [], threading.Event()
+
+    def serve():
+        connection, _ = server.accept()
+        # What the printer volunteered, mid-job: the client reads no answer
+        connection.sendall(b'\x80\x20B' + b'\x00' * 29)
+        try:
+            while data := connection.recv(4096):
+                received.append(data)
+        except OSError:
+            reset.set()
+        connection.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    job = b'raster data ' * 100000
+    with reach.create_connection(server.getsockname(), timeout=10) as connection:
+        connection.sendall(job)
+        reach.finish(connection)
+    thread.join(10)
+    server.close()
+    assert not reset.is_set()
+    assert b''.join(received) == job

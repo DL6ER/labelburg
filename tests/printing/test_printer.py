@@ -2,6 +2,7 @@ import errno
 import functools
 import logging
 import os
+import socket
 import threading
 import time
 from types import SimpleNamespace
@@ -799,3 +800,34 @@ def test_configured_printers_with_names(client, monkeypatch):
     response = client.post('/labeldesigner/api/print', data=data)
     assert outcome(client, response) == ('printed', '')
     assert len(os.listdir(printer.SIMULATED_LABELS_DIR)) == 1
+
+
+def test_a_job_is_not_cut_off_by_a_server_that_writes_during_it():
+    # bups, a print server for USB label printers, forwards what the
+    # printer volunteered during the job. The unread frame turned the
+    # client's close into an RST rather than a FIN, and the RST threw away
+    # everything still in flight: a 1 MB job reached a third of the
+    # printer, which printed 30 of 300 lines and wedged mid-raster
+    server = socket.create_server(('127.0.0.1', 0))
+    received, reset = [], threading.Event()
+
+    def serve():
+        connection, _ = server.accept()
+        connection.sendall(b'\x80\x20B' + b'\x00' * 29)
+        try:
+            while data := connection.recv(8192):
+                received.append(data)
+                # A printer prints while it receives, and slower
+                time.sleep(0.01)
+        except OSError:
+            reset.set()
+        connection.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    job = b'raster line\n' * 100000
+    network.send(job, f'tcp://127.0.0.1:{server.getsockname()[1]}')
+    thread.join(20)
+    server.close()
+    assert not reset.is_set()
+    assert b''.join(received) == job
