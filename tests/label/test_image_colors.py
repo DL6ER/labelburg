@@ -130,9 +130,9 @@ def test_the_image_of_a_label_in_natural_colors(tmp_path, label_size):
 
 
 @pytest.mark.parametrize('color', SKIN + [(200, 60, 60), (70, 110, 200), (90, 150, 100), (128, 128, 128)])
-def test_natural_colors_come_out_of_the_driver_with_only_less_blue(tmp_path, color):
+def test_natural_colors_come_out_of_the_driver_only_corrected_for_the_paper(tmp_path, color):
     # The image as the VC-500W prints it: weaker before, saturated by the driver,
-    # which lowers its blue for the paper
+    # which then corrects it for the paper
     client = make_client(tmp_path)
     form = {'label_size': 'vc25', 'print_type': 'image', 'image_fit': '1', 'text': '[]', 'image_colors': 'natural'}
     with client.application.test_request_context():

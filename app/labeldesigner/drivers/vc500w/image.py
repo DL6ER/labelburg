@@ -1,6 +1,8 @@
 """A label as the raw RGB image the VC-500W prints."""
 
-from PIL import Image
+from pathlib import Path
+
+from PIL import Image, ImageFilter
 
 from ...label import LabelOrientation, saturate
 from . import protocol
@@ -11,20 +13,16 @@ from .tapes import LABELS
 # Natural colors invert it up to rounding, see _saturation_for() in routes.py.
 SATURATION = 2.0
 
-# The paper puts weight on blue, grays and skin print bluish. Blue to these
-# powers by its value balances it, a gray ramp printed neutral.
-BLUE_POWERS = ((0, 1.3), (85, 1.3), (128, 1.625), (170, 1.8), (255, 1.8))
+
+# The paper prints colors off, grays pinkish and skin too red. colors.png has
+# the color to send for each, measured on printed color charts (docs/vc500w.md):
+# 17 steps of red along a row, then of green, then of blue.
+def _correction() -> ImageFilter.Color3DLUT:
+    with Image.open(Path(__file__).with_name('colors.png')) as table:
+        return ImageFilter.Color3DLUT(table.width, [value / 255 for value in table.convert('RGB').tobytes()])
 
 
-def _blue(value: int) -> int:
-    """value of blue as sent for the paper."""
-    (low, p_low), (high, p_high) = next(pair for pair in zip(BLUE_POWERS, BLUE_POWERS[1:]) if value <= pair[1][0])
-    power = p_low + (p_high - p_low) * (value - low) / (high - low)
-    return round(255 * (value / 255) ** power)
-
-
-BLUE = [_blue(value) for value in range(256)]
-_LESS_BLUE = list(range(256)) * 2 + BLUE
+CORRECTION = _correction()
 
 # The printer places an image this many dots off the middle of the tape,
 # toward its first pixel, on 9 mm tape in the middle, and its cuts take off
@@ -67,8 +65,8 @@ def label_image(label, label_size: str, mode: str, saturation: float) -> Image.I
     edges are repeated beyond those of the tape, so a color at one reaches
     it. Beyond both ends it goes on in the color most of each end has, a
     background without the letters on it, as a cut may leave some of it on
-    the label. Colors are saturation times as saturated for the paper, with
-    less blue."""
+    the label. Colors are saturation times as saturated for the paper, then
+    corrected for it."""
     img = label.generate().convert('RGB')
     if label.label_orientation == LabelOrientation.STANDARD:
         img = img.rotate(-90, expand=True)
@@ -82,5 +80,5 @@ def label_image(label, label_size: str, mode: str, saturation: float) -> Image.I
     img = _repeat_rows(img, top, extra - top).transpose(Image.Transpose.TRANSPOSE)
     ends = round(CUT_MM / 25.4 * lpi)
     img = _color_rows(img, ends, ends).transpose(Image.Transpose.TRANSPOSE)
-    img = saturate(img, saturation).point(_LESS_BLUE)
+    img = saturate(img, saturation).filter(CORRECTION)
     return img.transpose(Image.Transpose.ROTATE_90)
