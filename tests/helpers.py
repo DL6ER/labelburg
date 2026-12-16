@@ -3,6 +3,7 @@ label and the comparison with reference images."""
 
 import contextlib
 import io
+import itertools
 import json
 import os
 import socket
@@ -102,17 +103,23 @@ def _on_paper(color: tuple) -> tuple:
     return saturate(Image.new('RGB', (1, 1), color), vc_image.SATURATION).getpixel((0, 0))
 
 
+def sent_colors(colors) -> list:
+    """Colors as the VC-500W driver sends them, corrected for its paper."""
+    given = bytes(itertools.chain.from_iterable(colors))
+    sent = Image.frombytes('RGB', (len(given) // 3, 1), given).filter(vc_image.CORRECTION).tobytes()
+    return [tuple(sent[i:i + 3]) for i in range(0, len(sent), 3)]
+
+
 def as_sent(color: tuple) -> tuple:
-    """A color as the VC-500W driver sends it, with less blue for its paper."""
-    return color[:2] + (vc_image.BLUE[color[2]],)
+    """A color as the VC-500W driver sends it."""
+    return sent_colors([color])[0]
 
 
 def near_sent(pixel: tuple, color: tuple, within: int = 2) -> bool:
     """Whether pixel is color as the VC-500W driver sends it, each value
-    within that much of it before the blue is lowered."""
-    *rest, blue = color
-    return (all(abs(a - b) <= within for a, b in zip(pixel[:2], rest))
-            and vc_image.BLUE[max(blue - within, 0)] <= pixel[2] <= vc_image.BLUE[min(blue + within, 255)])
+    within that much of it before the correction."""
+    near = itertools.product(*(range(max(value - within, 0), min(value + within, 255) + 1) for value in color))
+    return tuple(pixel) in set(sent_colors(near))
 
 
 def _upload(image: Image.Image, filename: str) -> FileStorage:

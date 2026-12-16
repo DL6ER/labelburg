@@ -28,7 +28,7 @@ from app.labeldesigner.drivers.brother import usb
 from app.labeldesigner.drivers.vc500w import image as vc_image
 from app.labeldesigner.drivers.vc500w import protocol as vc500w
 from app.labeldesigner.drivers.vc500w import status as vc_status
-from tests.helpers import Answering, _on_paper, as_sent, make_client, near_sent, outcome, within
+from tests.helpers import Answering, _on_paper, as_sent, make_client, near_sent, outcome, sent_colors, within
 from tests.printing.usbip_host import VC500W_ID, FakeHost, SharedDevice
 
 CONFIG = b'''<?xml version="1.0" encoding="UTF-8"?>
@@ -531,7 +531,7 @@ def _printed(image, orientation, label_size='vc25', mode='quality'):
 
 
 def _is(pixel, color):
-    return all(abs(a - b) < 60 for a, b in zip(pixel, color))
+    return all(abs(a - b) < 60 for a, b in zip(pixel, as_sent(color)))
 
 
 RED, BLUE, WHITE = (255, 0, 0), (0, 0, 255), (255, 255, 255)
@@ -571,7 +571,7 @@ def test_edges_are_repeated_beyond_the_tape_and_the_cuts():
     label.paste(BLUE, (0, 312, 640, 313))
     image = _printed(label, LabelOrientation.ROTATED)
     row = image.height // 2
-    assert [image.getpixel((column, row)) for column in (0, 13, 14, 324, 325, 332)] == [RED, RED, WHITE, WHITE, BLUE, BLUE]
+    assert [image.getpixel((column, row)) for column in (0, 13, 14, 324, 325, 332)] == [as_sent(color) for color in (RED, RED, WHITE, WHITE, BLUE, BLUE)]
     # The cuts take off 0.8 mm of each end: 10 lines in quality, 8 in fast
     label = Image.new('RGB', (640, 313), 'white')
     label.paste((0, 255, 0), (0, 0, 20, 313))
@@ -590,7 +590,7 @@ def test_labels_on_9_mm_tape_are_in_the_middle():
     label.paste(BLUE, (0, 116, 640, 117))
     image = _printed(label, LabelOrientation.ROTATED, label_size='vc9')
     row = image.height // 2
-    assert [image.getpixel((column, row)) for column in (0, 10, 11, 125, 126, 136)] == [RED, RED, WHITE, WHITE, BLUE, BLUE]
+    assert [image.getpixel((column, row)) for column in (0, 10, 11, 125, 126, 136)] == [as_sent(color) for color in (RED, RED, WHITE, WHITE, BLUE, BLUE)]
 
 
 def test_beyond_the_ends_is_the_color_most_of_each_end_has():
@@ -612,31 +612,42 @@ def test_colors_are_saturated_for_the_paper():
     image.paste((192, 0, 0), (0, 0, 200, 313))
     image.paste((128, 128, 128), (200, 0, 400, 313))
     printed = _printed(image, LabelOrientation.ROTATED)
-    # The white end comes out first, the dark red, which prints as bright
-    # red, last; gray stays, with less blue for the paper
-    r, g, b = printed.getpixel((166, printed.height - 110))
-    assert r > 245 and g < 15 and b < 15
-    assert printed.getpixel((166, printed.height // 2)) == (128, 128, vc_image.BLUE[128])
+    # The white end comes out first, the dark red, saturated to bright red,
+    # last; gray is not saturated
+    assert _on_paper((192, 0, 0)) == RED
+    assert printed.getpixel((166, printed.height - 110)) == as_sent(RED)
+    assert printed.getpixel((166, printed.height // 2)) == as_sent((128, 128, 128))
     assert printed.getpixel((166, 110)) == WHITE
 
 
-def test_grays_are_sent_with_less_blue_for_the_paper():
-    # The paper puts weight on blue. With this much less blue, the least in
-    # the dark tones, a gray ramp printed neutral.
-    assert [vc_image.BLUE[gray] for gray in (0, 42, 85, 128, 170, 212, 255)] == [0, 24, 61, 83, 123, 183, 255]
-    assert vc_image.BLUE == sorted(vc_image.BLUE)
+def test_colors_are_corrected_for_the_paper():
+    # The paper prints grays pinkish, skin too red and yellow orange: grays go
+    # out with less blue than green, from dark to light, skin and yellow with
+    # less red. White stays bare paper.
+    grays = sent_colors((gray,) * 3 for gray in range(255))
+    assert all(b < g for r, g, b in grays)
+    luma = [0.299 * r + 0.587 * g + 0.114 * b for r, g, b in grays]
+    assert luma == sorted(luma) and as_sent(WHITE) == WHITE
+    for color in ((241, 194, 167), (224, 172, 138), (198, 134, 103), (255, 255, 0)):
+        assert as_sent(color)[0] < color[0]
     image = Image.new('RGB', (600, 313), 'white')
     image.paste((255, 0, 0), (0, 0, 130, 313))
     image.paste((0, 0, 255), (130, 0, 260, 313))
     image.paste((0, 0, 0), (260, 0, 390, 313))
     image.paste((64, 64, 64), (390, 0, 520, 313))
     printed = _printed(image, LabelOrientation.ROTATED)
-    # Red, blue, black and the white end, which comes out first, stay as they are
     lpi = vc500w.MODES['quality'][2]
     ends = round(vc_image.CUT_MM / 25.4 * lpi)
     rows = [printed.height - ends - round(x * lpi / vc500w.DPI) for x in (65, 195, 325, 455)]
-    assert [printed.getpixel((166, row)) for row in rows] == [RED, BLUE, (0, 0, 0), (64, 64, vc_image.BLUE[64])]
+    assert [printed.getpixel((166, row)) for row in rows] == [as_sent(color) for color in (RED, BLUE, (0, 0, 0), (64, 64, 64))]
     assert printed.getpixel((166, 5)) == WHITE
+
+
+def test_the_color_table_is_the_one_measured():
+    # Corners of the table, as colors.png holds them; pure blue prints bluest
+    # on this paper from about as much red as blue
+    corners = ((0, 0, 0), RED, (0, 255, 0), BLUE, (255, 255, 0))
+    assert [as_sent(color) for color in corners] == [(6, 14, 10), (201, 128, 0), (34, 241, 125), (147, 2, 142), (237, 255, 29)]
 
 
 @pytest.mark.parametrize('label_size, media_inches', [('vc9', 0.367), ('vc12', 0.489), ('vc19', 0.734), ('vc25', 0.978),
@@ -1027,9 +1038,10 @@ def test_images_print_with_stronger_contrast(client, fake, tmp_path, route):
         image = _sent(fake)[-1]
         return image.getpixel((image.width // 2, image.height // 2))
 
+    grays = dict(zip(sent_colors((gray,) * 3 for gray in range(256)), range(256)))
     plain, strong = printed(0), printed(1)
-    assert plain == as_sent((plain[0],) * 3) and strong == as_sent((strong[0],) * 3)
-    assert strong[0] < plain[0] - 30
+    assert plain in grays and strong in grays
+    assert grays[strong] < grays[plain] - 30
 
 
 @pytest.mark.parametrize('route', ['print', 'repository', 'webhook'])
