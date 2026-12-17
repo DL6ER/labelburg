@@ -203,3 +203,33 @@ def create_connection(address: tuple, timeout: float | None, source_address=None
             error = e
     raise error
 
+
+
+# How long the end of a job waits for what the peer may still write: a
+# print server can forward what the printer volunteered while the job was
+# sent, or answer once it has taken it all. What arrives until now is read
+# and discarded, see finish().
+FINISH_TIMEOUT = 0.5
+
+
+def finish(connection: socket.socket):
+    """End a connection that has sent its job: half-closed for writing, so
+    that what is still queued is delivered and the FIN follows it, and what
+    the peer wrote until now is read and discarded, so that the socket
+    closes empty.
+
+    A socket closed with unread data answers with an RST rather than a FIN,
+    and an RST throws away everything still in flight. A print server that
+    forwarded a status frame mid-job had a 1 MB one cut to the third the
+    client had sent: the rest was queued when the unread frame turned the
+    client's close into an RST. What arrives after the FIN can only be
+    written once the whole job was received, so an RST for it truncates at
+    most the peer's own goodbye."""
+    connection.shutdown(socket.SHUT_WR)
+    connection.settimeout(FINISH_TIMEOUT)
+    try:
+        while connection.recv(4096):
+            pass
+    except OSError:
+        pass
+    connection.close()
