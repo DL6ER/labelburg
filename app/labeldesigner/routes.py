@@ -3099,7 +3099,7 @@ def queue_continue():
 # history is not 0
 
 # Parameters of a print request, not of the label it printed
-PRINT_PARAMETERS = ('printer', 'model', 'print_count', 'source', 'return_format', 'timestamp', 'title', 'picture')
+PRINT_PARAMETERS = ('printer', 'model', 'print_count', 'source', 'return_format', 'timestamp', 'title')
 # Set for the printer a label printed again prints on, not taken from the first print
 PRINTER_PARAMETERS = ('high_res', 'fast_printing', 'leaves_first', 'cut', 'cut_once', 'half_cut', 'chain')
 

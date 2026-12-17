@@ -3,6 +3,7 @@ request asks for it, as one picture to save, its labels or pages one below
 the other."""
 import io
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -59,6 +60,16 @@ def shown(client, data=DEMO, **values) -> Image.Image:
     response = client.post(f'{API}/preview', data={**data, **values})
     assert response.status_code == 200, response.get_json()
     return Image.open(io.BytesIO(response.data)).convert('RGB')
+
+
+def png_of(image: Image.Image) -> bytes:
+    out = io.BytesIO()
+    image.save(out, 'PNG')
+    return out.getvalue()
+
+
+def opened(pngs: list) -> list:
+    return [Image.open(io.BytesIO(png)) for png in pngs]
 
 
 def gone(client, job: str, message=printer.PICTURE_GONE):
@@ -129,8 +140,8 @@ def test_each_page_is_the_one_printed_also_where_a_label_starts_one_page_and_fil
     for entry in entries:
         printer._Picturing.__call__(picturing, entry['label'].generate(), 'x')
     picturing.close()
-    assert [image.size for image in picturing.made] == [size.dots_printable] * 3
-    assert [sorted(color for _, color in image.getcolors()) for image in picturing.made] == [[0], [0, 128], [128]]
+    assert [image.size for image in opened(picturing.made)] == [size.dots_printable] * 3
+    assert [sorted(color for _, color in image.getcolors()) for image in opened(picturing.made)] == [[0], [0, 128], [128]]
 
 
 def test_the_picture_is_saved_under_the_title(client):
@@ -213,37 +224,40 @@ def test_none_is_served_where_printed_labels_are_not_kept(client, monkeypatch):
     gone(client, job, print_store.NOT_KEPT)
 
 
-def test_the_pictures_kept_stay_within_their_bytes_the_newest_one_always(client, monkeypatch):
+def test_the_pictures_kept_stay_within_their_bytes_also_the_newest(client, monkeypatch):
     first, second = printed(client), printed(client)
-    size = len(client.get(f'{API}/demo/{second}/picture.png').data)
+    # Kept as the PNGs of its labels until it is asked for
+    assert all(png.startswith(b'\x89PNG') for png in printer._demo_pictures[second].pngs)
+    size = printer._demo_pictures[second].size
     monkeypatch.setattr(printer, 'MAX_DEMO_PICTURE_BYTES', size + 1)
     third = printed(client)
     gone(client, first)
     gone(client, second)
     picture(client, third)
+    # One larger alone keeps none, and says so
     monkeypatch.setattr(printer, 'MAX_DEMO_PICTURE_BYTES', 1)
-    picture(client, printed(client))
+    gone(client, printed(client), printer.PICTURE_NOT_MADE)
 
 
 def test_a_job_queued_before_printed_labels_stopped_being_kept_keeps_none():
     epoch = printer.demo_epoch()
     printer.clear_demo_pictures(queued_too=True)
-    printer.keep_demo_picture('a' * 32, 'Jar', epoch, [Image.new('RGB', (4, 4))])
+    printer.keep_demo_picture('a' * 32, 'Jar', epoch, [png_of(Image.new('RGB', (4, 4)))])
     assert printer.demo_picture('a' * 32) is None
-    printer.keep_demo_picture('a' * 32, 'Jar', printer.demo_epoch(), [Image.new('RGB', (4, 4))])
+    printer.keep_demo_picture('a' * 32, 'Jar', printer.demo_epoch(), [png_of(Image.new('RGB', (4, 4)))])
     assert printer.demo_picture('a' * 32)[0] == 'Jar'
 
 
 def test_a_job_queued_before_the_printed_labels_were_cleared_keeps_its_picture(kept):
     epoch = printer.demo_epoch()
     assert kept.post(f'{API}/history/clear').status_code == 200
-    printer.keep_demo_picture('b' * 32, 'Jar', epoch, [Image.new('RGB', (4, 4))])
+    printer.keep_demo_picture('b' * 32, 'Jar', epoch, [png_of(Image.new('RGB', (4, 4)))])
     assert printer.demo_picture('b' * 32)[0] == 'Jar'
 
 
 def test_the_picture_is_made_once_and_only_when_asked_for(client, monkeypatch):
     made, stack = [], printer.stacked
-    monkeypatch.setattr(printer, 'stacked', lambda images: made.append(len(images)) or stack(images))
+    monkeypatch.setattr(printer, 'stacked', lambda images, gray=False: made.append(len(images)) or stack(images, gray))
     job = printed(client, print_count='2')
     assert made == []
     first, _ = picture(client, job)
@@ -261,6 +275,52 @@ def test_a_label_in_color_is_saved_in_color(client):
     assert client.post(f'{API}/settings', data={'printer': 'simulation', 'demo_model': 'VC-500W'}).status_code == 200
     response = client.get(f'{API}/demo/{printed(client, data)}/picture.png')
     assert Image.open(io.BytesIO(response.data)).mode == 'RGB'
+
+
+def test_a_gray_picture_is_made_in_gray():
+    image = printer.stacked([Image.new('L', (4, 2), 0), Image.new('1', (2, 2), 1)], gray=True)
+    assert image.mode == 'L' and image.getpixel((0, 2)) == printer.PICTURE_GAP_COLOR[0]
+
+
+def test_a_picture_cleared_while_it_is_made_is_not_given(client, monkeypatch):
+    job, stack = printed(client), printer.stacked
+
+    def clearing(images, gray=False):
+        printer.clear_demo_pictures()
+        return stack(images, gray)
+    monkeypatch.setattr(printer, 'stacked', clearing)
+    assert printer.demo_picture(job) is None
+
+
+def test_a_picture_asked_for_twice_at_once_is_made_once(client, monkeypatch):
+    job, stack, made, started, go = printed(client), printer.stacked, [], threading.Event(), threading.Event()
+
+    def slow(images, gray=False):
+        made.append(1)
+        started.set()
+        go.wait(5)
+        return stack(images, gray)
+    monkeypatch.setattr(printer, 'stacked', slow)
+    answers = []
+    threads = [threading.Thread(target=lambda: answers.append(printer.demo_picture(job))) for _ in range(2)]
+    threads[0].start()
+    assert started.wait(5)
+    threads[1].start()
+    go.set()
+    for thread in threads:
+        thread.join(5)
+    assert made == [1] and len(answers) == 2 and answers[0] == answers[1] and answers[0][1]
+
+
+def test_only_the_labels_of_the_entry_that_printed_are_let_go(monkeypatch, tmp_path):
+    monkeypatch.setattr(printer, 'SIMULATED_LABELS_DIR', str(tmp_path))
+    monkeypatch.setattr(printer._Simulator, '__call__', lambda self, image, name: None)
+    first, second = SimpleNamespace(), SimpleNamespace()
+    picturing = printer._Picturing([{'label': first}, {'label': second}])
+    first.generated = first.shown = Image.new('L', (4, 2))
+    second.generated = 'not touched'
+    picturing(first.shown, 'x')
+    assert first.generated is None and second.generated == 'not touched'
 
 
 def test_what_a_transparency_key_hides_is_white():
@@ -296,7 +356,7 @@ def test_more_labels_kept_than_the_job_has_drop_the_picture(monkeypatch, tmp_pat
 
 def test_a_picture_kept_again_is_the_newest(monkeypatch):
     monkeypatch.setattr(printer, 'MAX_DEMO_PICTURES', 2)
-    epoch, image = printer.demo_epoch(), Image.new('L', (4, 2))
+    epoch, image = printer.demo_epoch(), png_of(Image.new('L', (4, 2)))
     for job in ('c' * 32, 'd' * 32, 'c' * 32, 'e' * 32):
         printer.keep_demo_picture(job, 'Jar', epoch, [image])
     assert printer.demo_picture('d' * 32) is None
@@ -360,7 +420,7 @@ def test_a_job_of_labels_of_several_widths_fits_its_picture_into_the_limit(monke
         label.generated = label.shown = Image.new('L', size)
         printer._Picturing.__call__(picturing, label.shown, 'x')
     picturing.close()
-    assert [image.size for image in picturing.made] == [(10, 1)]
+    assert [image.size for image in opened(picturing.made)] == [(10, 1)]
 
 
 def test_labels_are_let_go_as_they_print_and_put_back_as_they_were(monkeypatch, tmp_path):
@@ -379,7 +439,7 @@ def test_labels_are_let_go_as_they_print_and_put_back_as_they_were(monkeypatch, 
 
 
 def test_a_picture_that_cannot_be_made_leaves_the_job_printed_and_says_so(client, monkeypatch):
-    def broken(images):
+    def broken(images, gray=False):
         raise MemoryError
     monkeypatch.setattr(printer, 'stacked', broken)
     response = client.post(f'{API}/print', data=DEMO)
