@@ -8,7 +8,7 @@ import pytest
 
 from app.labeldesigner import printer
 from tests.browser.test_demo_printer import designer  # noqa: F401
-from tests.browser.test_editor import editor, type_label  # noqa: F401
+from tests.browser.test_editor import editor, sent, type_label  # noqa: F401
 from tests.browser.test_print_queue import answer_print, answer_queue, choose, job, printer as a_printer
 from tests.browser.test_printed import page, print_over_the_api  # noqa: F401
 from tests.browser.test_settings import open_settings
@@ -78,9 +78,23 @@ def test_a_label_printed_on_another_printer_offers_no_picture(editor):  # noqa: 
     choose(editor, a_printer())
     answer_print(editor)
     answer_queue(editor, [job('printed')])
-    editor.click('#print')
+    with editor.expect_request('**/api/print') as request:
+        editor.click('#print')
+    # Nor does it ask for one
+    assert 'picture' not in sent(request.value)
     editor.wait_for_selector('#toast:has-text("Printed 1 label: Shelf")', timeout=15000)
     assert actions(editor) == ['Print again']
+
+
+def test_no_picture_is_offered_once_printed_labels_are_not_kept(designer):  # noqa: F811
+    print_label(designer, 'Shelf')
+    offered = designer.evaluate("""async () => {
+        const core = await import('/static/designer/core.js');
+        const entry = core.S.history[0], before = core.printedActions(entry, () => { }).map(a => a.label);
+        core.S.settings.history = '0';
+        return [before, core.printedActions(entry, () => { }).map(a => a.label)];
+    }""")
+    assert offered == [['Print again', 'Save picture'], ['Print again']]
 
 
 def test_a_label_printed_again_from_the_printed_labels_is_saved_as_well(page, server):  # noqa: F811

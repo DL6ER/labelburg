@@ -7,7 +7,6 @@ import concurrent.futures
 import contextlib
 import datetime
 import functools
-import io
 import ipaddress
 import logging
 import os
@@ -19,12 +18,14 @@ from urllib.parse import urlsplit
 from flask import Config
 from PIL import Image
 
+from app.utils import image_to_png_bytes
 from config import Default
 
 from . import bluetooth, drivers, ipp, mdns, sheets, unknown
 from .drivers import devices, progress, reach, transports, usbip
 from .drivers.backends import NO_DEVICES, NoLibusb
 from .drivers.base import network_status
+from .label import on_white
 from .label_names import check_label_size, label_dpi, label_of
 
 SIMULATED_LABELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'simulated_labels')
@@ -39,7 +40,7 @@ MAX_SIMULATED_LABELS = 100
 # The simulator as the label designer lists it
 DEMO_NAME = 'Demo printer'
 # What the newest jobs printed on the demo printer, by job: their labels or
-# pages one below the other, as many as fit into the limits, at least one
+# pages, made into one picture once it is asked for
 PICTURE_GONE = 'This picture is no longer kept, print the label again'
 PICTURE_NOT_MADE = 'This picture could not be made'
 MAX_DEMO_PICTURES = 20
@@ -48,9 +49,10 @@ MAX_PICTURE_LABELS = 100
 MAX_PICTURE_PIXELS = 20_000_000
 PICTURE_GAP = 12
 PICTURE_GAP_COLOR = (217, 217, 217)
-_demo_pictures: collections.OrderedDict[str, tuple[str, bytes | None]] = collections.OrderedDict()
+_demo_pictures: collections.OrderedDict[str, '_Kept'] = collections.OrderedDict()
+_demo_bytes = 0
 _demo_lock = threading.Lock()
-# Counted up as the pictures are cleared: a job queued before keeps none
+# Counted up as printed labels stop being kept: a job queued before keeps none
 _demo_epoch = 0
 
 logger = logging.getLogger(__name__)
@@ -132,7 +134,7 @@ class _Picturing(_Simulator):
 
     def __init__(self, entries: list):
         super().__init__()
-        self.made, self._width, self._height = [], 0, 0
+        self.made, self.failed, self.gray, self._width, self._height = [], False, True, 0, 0
         # A page (sheets.Sheet) keeps what it made in its first label. The
         # drivers keep each entry as it prints, in their order.
         self._firsts = [entry['label'].labels[0] if isinstance(entry['label'], sheets.Sheet) else entry['label'] for entry in entries]
@@ -143,12 +145,19 @@ class _Picturing(_Simulator):
 
     def __call__(self, image, name: str):
         super().__call__(image, name)
-        self._take()
+        # The picture is a side job: without it the labels print all the same
+        try:
+            self._take()
+        except Exception:
+            logger.exception('The picture of a job on the demo printer could not be taken')
+            self.failed = True
+            self.close()
 
     def _take(self):
         if not self._labels:
             return
-        shown = getattr(self._firsts[len(self.made)], 'shown', None)
+        made = self._firsts[len(self.made)]
+        shown = getattr(made, 'shown', None)
         # Also those another label of a page made
         for label in self._labels:
             label.generated = label.shown = None
@@ -161,6 +170,8 @@ class _Picturing(_Simulator):
             return
         self.made.append(shown)
         self._width, self._height = width, height
+        # Known once it is made, e.g. the colors of its templates
+        self.gray = self.gray and not getattr(made, 'in_color', False)
 
     def close(self):
         """Back as the labels were, none kept."""
@@ -176,25 +187,29 @@ def stacked(images: list) -> Image.Image:
     out = Image.new('RGB', (width, sum(image.height for image in images) + PICTURE_GAP * (len(images) - 1)), PICTURE_GAP_COLOR)
     top = 0
     for image in images:
-        image = _on_white(image)
+        image = on_white(image).convert('RGB')
         out.paste(image, ((width - image.width) // 2, top))
         top += image.height + PICTURE_GAP
     return out
 
 
-def _on_white(image: Image.Image) -> Image.Image:
-    if 'A' not in image.getbands():
-        return image.convert('RGB')
-    white = Image.new('RGB', image.size, 'white')
-    white.paste(image, mask=image.getchannel('A'))
-    return white
+class _Kept:
+    """The picture of a job: its images until it is asked for, then its PNG;
+    neither where it could not be made."""
+
+    def __init__(self, title: str, images: list | None, gray: bool):
+        self.title, self.images, self.gray, self.png = title, images, gray, None
+        self.size = sum(image.width * image.height * len(image.getbands()) for image in images or ())
 
 
-def clear_demo_pictures():
-    global _demo_epoch
+def clear_demo_pictures(queued_too: bool = False):
+    """Remove the pictures kept, with queued_too also those of the jobs
+    queued now, see keep_demo_picture()."""
+    global _demo_epoch, _demo_bytes
     with _demo_lock:
         _demo_pictures.clear()
-        _demo_epoch += 1
+        _demo_bytes = 0
+        _demo_epoch += queued_too
 
 
 def demo_epoch() -> int:
@@ -202,34 +217,46 @@ def demo_epoch() -> int:
         return _demo_epoch
 
 
-def keep_demo_picture(job_id: str, title: str, epoch: int, images: list | None):
-    """What a job printed on the demo printer, images of its labels or pages
-    (taken), as one PNG picture for demo_picture(), else that it could not be
-    made. None is kept where the pictures were cleared since epoch."""
-    png = None
-    # The labels printed, also where their picture cannot be made
-    try:
-        if images:
-            out = io.BytesIO()
-            stacked(images).save(out, 'PNG', compress_level=1)
-            png = out.getvalue()
-    except Exception:
-        logger.exception('The picture of job %s could not be made', job_id)
+def keep_demo_picture(job_id: str, title: str, epoch: int, images: list | None, gray: bool = False):
+    """Keep what a job printed on the demo printer, images of its labels or
+    pages (taken), for demo_picture(); None where they could not be taken.
+    Nothing where clear_demo_pictures(queued_too=True) ran since epoch."""
+    global _demo_bytes
+    kept = _Kept(title, images, gray)
     with _demo_lock:
         if epoch != _demo_epoch:
             return
-        _demo_pictures[job_id] = (title, png)
+        if job_id in _demo_pictures:
+            _demo_bytes -= _demo_pictures[job_id].size
+        _demo_pictures[job_id] = kept
+        _demo_pictures.move_to_end(job_id)
+        _demo_bytes += kept.size
         # The newest one stays, also a large one
-        while len(_demo_pictures) > 1 and (len(_demo_pictures) > MAX_DEMO_PICTURES or
-                                           sum(len(kept or b'') for _, kept in _demo_pictures.values()) > MAX_DEMO_PICTURE_BYTES):
-            _demo_pictures.popitem(last=False)
+        while len(_demo_pictures) > 1 and (len(_demo_pictures) > MAX_DEMO_PICTURES or _demo_bytes > MAX_DEMO_PICTURE_BYTES):
+            _demo_bytes -= _demo_pictures.popitem(last=False)[1].size
 
 
 def demo_picture(job_id: str) -> tuple[str, bytes | None] | None:
-    """The title and the PNG picture keep_demo_picture() kept for a job, None
-    for an older or unknown one."""
+    """The title and the PNG picture of what a job printed, made from what
+    keep_demo_picture() kept the first time it is asked for, None in place
+    of one that could not be made; None for an older or unknown job."""
+    global _demo_bytes
     with _demo_lock:
-        return _demo_pictures.get(job_id)
+        kept = _demo_pictures.get(job_id)
+        if kept is None or kept.images is None:
+            return None if kept is None else (kept.title, kept.png)
+        images = kept.images
+    png = None
+    try:
+        png = image_to_png_bytes(stacked(images), gray=kept.gray)
+    except Exception:
+        logger.exception('The picture of job %s could not be made', job_id)
+    with _demo_lock:
+        if _demo_pictures.get(job_id) is kept and kept.images is not None:
+            kept.images, kept.png = None, png
+            _demo_bytes += len(png or b'') - kept.size
+            kept.size = len(png or b'')
+    return kept.title, png
 
 
 class Drawn(NamedTuple):
@@ -409,7 +436,7 @@ class PrinterQueue:
                         keep.close()
                 _prune_simulated_labels()
                 if self.picture:
-                    keep_demo_picture(*self.picture, keep.made or None)
+                    keep_demo_picture(*self.picture, None if keep.failed else keep.made or None, keep.gray)
                 return ''
             job = self.driver.render(self, entries, None)
             # Estimated for the mode the printer prints in: fast or for

@@ -2672,7 +2672,7 @@ def label_settings_route():
         return _refused('Saving the label settings', e, refusals.INVALID_INPUT)
     # Not kept from now on, those kept go too
     if changes.get('history') == '0':
-        clear_demo_pictures()
+        clear_demo_pictures(queued_too=True)
         try:
             print_store.clear()
         except OSError as e:
@@ -3255,7 +3255,9 @@ def history_preview(job_id):
 def demo_print_picture(job_id):
     """What a job printed on the demo printer as one picture, to save: its
     labels or pages one below the other."""
-    kept = demo_picture(job_id) if _keeping() else None
+    if not _keeping():
+        return _fail(print_store.NOT_KEPT, 404)
+    kept = demo_picture(job_id)
     if kept is None:
         return _fail(PICTURE_GONE, 404)
     title, png = kept
@@ -3481,6 +3483,9 @@ def print_label():
         printer.leaves_first = _leaves_first(values.get('leaves_first'))
         # A label for each line of a list, else today's print
         listed = print_list.parse(values.pop('list', ''), _max_count(values['label_size']))
+        # Not kept with the label printed
+        picture = _asked_picture()
+        values.pop('picture', None)
     except HTTPException:
         raise
     except PrinterUnreachable as e:
@@ -3489,7 +3494,7 @@ def print_label():
         return _refused('Print job', e, refusals.PRINT_FAILED)
     # Every uploaded image, not only the first
     return _print_job(printer, values, request.files, print_count, collate, high_res, fast, request.values.get('return_format'),
-                      listed=listed, picture=_asked_picture())
+                      listed=listed, picture=picture)
 
 
 def _log_refused_request(what: str, error: Exception):

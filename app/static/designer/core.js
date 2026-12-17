@@ -1281,7 +1281,7 @@ export async function printJob(job, onDone, printer = S.printer, onAccepted = nu
             if (name) form.set('title', name);
             form.set('source', 'designer');
             // Its message offers to save the picture of what it printed, kept where the server can
-            if (job.picture) form.set('picture', '1');
+            if (job.picture && isDemo(printer)) form.set('picture', '1');
             if (start) form.set('sheet_start', String(start));
             if (job.list) form.set('list', job.list);
             return ['/print', form];
@@ -1490,7 +1490,7 @@ export async function savePicture(entry) {
 // the picture of what it printed (the demo printer), saving it as well
 export function printedActions(entry, again) {
     const actions = [{ label: 'Print again', run: again }];
-    if (entry.job && entry.picture) actions.push({ label: 'Save picture', run: () => savePicture(entry) });
+    if (entry.job && entry.picture && S.settings.history !== '0') actions.push({ label: 'Save picture', run: () => savePicture(entry) });
     return actions;
 }
 export function announcePrint(entry, again = () => printAgain(entry)) {
@@ -1550,7 +1550,8 @@ async function sendAgain(h, asBefore, onDone, opts = {}) {
         if (start === null) return null;
         const entry = Object.assign(newEntry(printer, opts.copies || h.labels), { title: h.title }, start ? { sheet: true } : {});
         return await sendJob(entry, printer, () => {
-            const form = new URLSearchParams({ as_before: asBefore ? '1' : '0', source: 'designer', picture: '1' });
+            const form = new URLSearchParams({ as_before: asBefore ? '1' : '0', source: 'designer' });
+            if (isDemo(printer)) form.set('picture', '1');
             if (printer && printer.path) form.set('printer', printer.path);
             if (printer && printer.model) form.set('model', printer.model);
             if (opts.copies) form.set('print_count', String(opts.copies));
