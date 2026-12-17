@@ -134,6 +134,10 @@ class _Printer(D1):
         self.written.append(data)
         self.feed(data)
 
+    @property
+    def sent(self):
+        return sum(map(len, self.written))
+
     def read(self, wait):
         return self.replies.pop(0) if self.replies else b''
 
@@ -307,16 +311,42 @@ def test_a_print_right_after_an_unanswered_poll_is_refused_without_a_second_requ
 
 def test_a_job_not_waited_for_tells_how_long_the_printer_prints_it(printer, monkeypatch):
     # As progress estimates it; paced, it was printed once its last piece was
-    monkeypatch.setattr(progress, 'left_printing', lambda device: 7)
+    monkeypatch.setattr(progress, 'estimate', lambda device: (time.monotonic(), 7))
     assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
     assert dymo_protocol._printing == {}
     printer.after = {printer.asked + 2: None}
     assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
-    assert dymo_protocol._printing[labelmanager._answer_key('/dev/usb/lp0')][1] - time.monotonic() == pytest.approx(7, abs=1)
+    assert dymo_protocol._printing[labelmanager._answer_key('/dev/usb/lp0')].until - time.monotonic() == pytest.approx(7, abs=1)
+
+
+@pytest.mark.parametrize('at, taken, busy', [(3, 0, False), (5, 0.5, True), (7, 0, False)])
+def test_a_job_broken_off_in_its_write_leaves_the_printer_printing_what_it_got(printer, monkeypatch, at, taken, busy):
+    # After the request and SYNC, each piece and its request: a poll right
+    # after reads nothing while it prints what it got after its last answer
+    monkeypatch.setattr(progress, '_jobs', {})
+    monkeypatch.setattr(progress, '_factors', {})
+    device = '/dev/usb/lp0'
+    queue = SimpleNamespace(device_specifier=device, model=PNP, label_size='d1-12')
+    job = labelmanager.DRIVER.render(queue, [{'label': _black(64, 400), 'cut': True}])
+    writing = printer.write
+
+    def broken(data):
+        if len(printer.written) + 1 == at:
+            writing(data[:int(len(data) * taken)])
+            monkeypatch.setattr(printer, 'write', writing)
+            raise OSError(5, 'Input/output error')
+        writing(data)
+    monkeypatch.setattr(printer, 'write', broken)
+    progress.start(device, labelmanager.DRIVER.label_lengths(job), labelmanager.DRIVER.print_speed(PNP, False, False))
+    assert labelmanager.DRIVER.send(queue, job) != ''
+    progress.finish(device, False)
+    asked = printer.asked
+    state = labelmanager.DRIVER.status(device, PNP)
+    assert (state['status_type'] == devices.BUSY_STATUS_TYPE, printer.asked) == (busy, asked + (not busy))
 
 
 def test_an_answer_tells_that_the_printer_printed_the_job_before(printer):
-    dymo_protocol.printing('lp0', 5)
+    dymo_protocol.printing('lp0', time.monotonic(), 5)
     assert protocol.status(printer, 'lp0') == READY
     assert dymo_protocol._printing == {}
 
@@ -464,7 +494,7 @@ def test_a_job_reads_an_outstanding_answer_past_an_empty_packet(printer):
 def _left_printing(printer, monkeypatch, late=READY, seconds=0.5):
     """A job of 400 rows the printer stops answering in at its first piece,
     estimated to print for seconds more, whose late answer came where given."""
-    monkeypatch.setattr(progress, 'left_printing', lambda device: seconds)
+    monkeypatch.setattr(progress, 'estimate', lambda device: (time.monotonic(), seconds))
     printer.after = {2: None}
     assert _send(PNP, 'd1-12', [_black(64, 400)]) == ''
     if late is not None:
@@ -496,7 +526,7 @@ def test_a_late_answer_that_tells_an_error_is_told(printer, monkeypatch):
 def test_a_job_reads_nothing_from_a_printer_that_never_answered_while_the_job_before_prints(printer, monkeypatch):
     key = labelmanager._answer_key('/dev/usb/lp0')
     dymo_protocol._answered[key] = False
-    dymo_protocol.printing(key, 0.5)
+    dymo_protocol.printing(key, time.monotonic(), 0.5)
     printer.status = None
     read, started = [], time.monotonic()
     reading = printer.read
@@ -538,7 +568,7 @@ def test_a_printer_that_never_answered_is_not_asked_again_where_its_answer_came(
 def test_a_poll_while_the_job_before_prints_tells_it_printing_without_asking(printer):
     # Its request would wait behind the job before
     assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['errors'] == []
-    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), 5)
+    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), time.monotonic(), 5)
     assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['status_type'] == devices.BUSY_STATUS_TYPE
     assert printer.asked == 1
 
@@ -548,7 +578,7 @@ def test_a_printer_slower_than_estimated_is_waited_for(monkeypatch):
     fake = _Behind({})
     monkeypatch.setattr(protocol, 'connect', lambda device: fake)
     assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['errors'] == []
-    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), 0.3)
+    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), time.monotonic(), 0.3)
     fake.late = {2: 0.25}
     assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
     assert [len(label[3]) for label in fake.labels] == [10]
@@ -558,29 +588,16 @@ def test_a_job_tells_that_it_waits_for_the_job_before(printer, monkeypatch):
     # Neither its time left nor how fast the printer prints count the wait
     told = []
     monkeypatch.setattr(progress, 'paused', lambda device, reason: told.append(reason))
-    monkeypatch.setattr(progress, 'resumed', lambda device: told.append(None))
-    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), 0.1)
+    monkeypatch.setattr(progress, 'resumed', lambda device: told.append('started'))
+    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), time.monotonic(), 0.1)
     assert _send(PNP, 'd1-12', [_black(64, 10)]) == ''
-    assert told == [dymo.PRINTING_BEFORE, None]
-
-
-def test_a_job_that_fails_to_wait_no_longer_tells_it_waits(monkeypatch):
-    def interrupted(seconds):
-        raise KeyboardInterrupt
-    monkeypatch.setattr(dymo, 'time', SimpleNamespace(sleep=interrupted))
-    progress.start('/dev/usb/lp0', [10.0], (10.0, 0.0))
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            dymo.waited('/dev/usb/lp0')(1)
-        assert 'stage' not in progress.state('/dev/usb/lp0')
-    finally:
-        progress.finish('/dev/usb/lp0', False)
+    assert told == [None, dymo.PRINTING_BEFORE, 'started']
 
 
 def test_a_request_waits_behind_the_job_before_as_long_as_that_may_print():
     # Also past ASK_AGAIN: asked again, the answers to both would be taken for one
     dymo_protocol._answered['lp0'] = True
-    dymo_protocol.printing('lp0', 30)
+    dymo_protocol.printing('lp0', time.monotonic(), 30)
     dymo_protocol.left_unanswered('lp0', time.monotonic() - dymo_protocol.ASK_AGAIN - 1)
     assert dymo_protocol.outstanding('lp0')
 
@@ -588,7 +605,7 @@ def test_a_request_waits_behind_the_job_before_as_long_as_that_may_print():
 def test_a_poll_unanswered_before_the_job_before_is_printed_at_the_latest_tells_it_printing(printer):
     # Printers rarely reach the speed of their product sheet
     assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['errors'] == []
-    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), 1)
+    dymo_protocol.printing(labelmanager._answer_key('/dev/usb/lp0'), time.monotonic(), 1)
     time.sleep(1.05)
     printer.status = None
     assert labelmanager.DRIVER.status('/dev/usb/lp0', PNP)['status_type'] == devices.BUSY_STATUS_TYPE

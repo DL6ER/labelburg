@@ -305,9 +305,10 @@ def test_pages_of_several_labels_are_told(clock):
 
 def test_a_job_that_ends_before_it_is_printed_tells_nothing_of_the_speed(clock):
     # E.g. a DYMO printer printing from its buffer
+    started = clock.now
     progress.start(DEVICE, [100.0], (10.0, 0.0))
     clock.sleep(2)
-    assert progress.left_printing(DEVICE) == pytest.approx(8)
+    assert progress.estimate(DEVICE) == pytest.approx((started, 10))
     progress.finish(DEVICE, True)
     assert progress._factors == {}
 
@@ -326,9 +327,18 @@ def test_a_job_paused_before_it_starts_keeps_its_estimate(clock):
 
 def test_a_job_that_counts_no_labels_is_estimated_by_its_time(clock):
     # Not each label but the one printed left: which one that is is not known
+    started = clock.now
     progress.start(DEVICE, [10.0] * 50, (10.0, 0.0))
     clock.sleep(45)
-    assert progress.left_printing(DEVICE) == pytest.approx(5)
+    assert progress.estimate(DEVICE) == pytest.approx((started, 50))
+
+
+def test_a_job_that_counts_no_labels_prints_at_least_as_long_as_it_took(clock):
+    # E.g. to take a long write
+    started = clock.now
+    progress.start(DEVICE, [100.0], (10.0, 0.0))
+    clock.sleep(15)
+    assert progress.estimate(DEVICE) == pytest.approx((started, 15))
 
 
 def test_a_job_held_waits_at_least_for_the_labels_after_the_first(clock):

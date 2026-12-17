@@ -11,6 +11,7 @@ the DYMO parts of CUPS filter/rastertolabel.c (OpenPrinting, commit
 import os
 import select
 import time
+from typing import NamedTuple
 
 from .. import backends
 
@@ -108,6 +109,9 @@ def errors(status: int, jam: bool = True) -> list[str]:
 class Connection:
     """The printer through the printer interface of the kernel (usblp)."""
 
+    # The bytes it took
+    sent = 0
+
     def __init__(self, device: str):
         self.dev = os.open(device.removeprefix('file://'), os.O_RDWR)
 
@@ -119,7 +123,8 @@ class Connection:
 
     def write(self, data: bytes):
         while data:
-            data = data[os.write(self.dev, data):]
+            taken = os.write(self.dev, data)
+            self.sent, data = self.sent + taken, data[taken:]
 
     def read(self, wait: float) -> bytes:
         """What the printer sent within wait s, empty if nothing."""
@@ -137,7 +142,14 @@ class UsbConnection(Connection):
 
     def write(self, data: bytes):
         for start in range(0, len(data), WRITE_CHUNK):
-            self.printer.write(data[start:start + WRITE_CHUNK])
+            chunk = data[start:start + WRITE_CHUNK]
+            try:
+                self.printer.write(chunk)
+            except TimeoutError:
+                # PyUSB tells not how much of it went out, it may have taken some
+                self.sent += 1
+                raise
+            self.sent += len(chunk)
 
     def read(self, wait: float) -> bytes:
         return self.printer.read(64)
@@ -147,12 +159,19 @@ def connect(device: str) -> Connection:
     return UsbConnection(device) if device.startswith('usb://') else Connection(device)
 
 
+class Sent(NamedTuple):
+    """A job a printer prints from its buffer: when it was sent, until when
+    it prints it as estimated and by when at the latest, see printing()."""
+    at: float
+    until: float
+    latest: float
+
+
 # When each printer was asked the request it left unanswered, by the key
 # status() is given
 _asked: dict[str, float] = {}
-# By the same key, when each was sent the job it prints from its buffer and
-# until when it prints it, see printing()
-_printing: dict[str, tuple[float, float]] = {}
+# By the same key, the job each prints from its buffer
+_printing: dict[str, Sent] = {}
 # By the same key: True for a printer that answered once, False for one that
 # was asked and never answered
 _answered: dict[str, bool] = {}
@@ -174,22 +193,21 @@ def left_unanswered(key: str, sent: float):
     _answered.setdefault(key, False)
 
 
-def printing(key: str, seconds: float):
-    """The printer of the key prints the job it was just sent for seconds more."""
-    now = time.monotonic()
-    _printing[key] = (now, now + seconds)
+def printing(key: str, started: float, seconds: float):
+    """The printer of the key prints the job it was just sent, which started
+    at started, for seconds in all as estimated, SLOWER times as long at most."""
+    _printing[key] = Sent(time.monotonic(), started + seconds, started + SLOWER * seconds)
 
 
 def still_printing(key: str) -> bool:
     """Whether the printer of the key may still print the job it was sent
     last, see printing()."""
-    return key in _printing and time.monotonic() < _printing[key][1]
+    return key in _printing and time.monotonic() < _printing[key].until
 
 
 def _printed_by(key: str) -> float:
     """When the printer of the key printed the job it was sent last at the latest."""
-    sent, until = _printing.get(key, (0.0, 0.0))
-    return sent + SLOWER * (until - sent)
+    return _printing[key].latest if key in _printing else 0.0
 
 
 def outstanding(key: str) -> bool:
@@ -255,9 +273,10 @@ def asked(c: Connection, key: str, request: bytes, at: int, job: bool = False, f
 
 
 def _pause(key: str, pause):
-    """pause() until the printer of the key printed the job it was sent last, as estimated."""
-    if still_printing(key):
-        pause(max(_printing[key][1] - time.monotonic(), 0.0))
+    """pause() while the printer of the key may still print the job it was
+    sent last, for as long as that is estimated to print."""
+    if time.monotonic() < _printed_by(key):
+        pause(max(_printing[key].until - time.monotonic(), 0.0))
 
 
 def _taken(c: Connection, key: str, reply: bytes, sent: float, drop: bool) -> bytes:
@@ -266,7 +285,7 @@ def _taken(c: Connection, key: str, reply: bytes, sent: float, drop: bool) -> by
     dropped."""
     _asked.pop(key, None)
     _answered[key] = True
-    if key in _printing and sent >= _printing[key][0]:
+    if key in _printing and sent >= _printing[key].at:
         del _printing[key]
     if drop:
         backends.discard(lambda: c.read(0))
