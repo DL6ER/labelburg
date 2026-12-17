@@ -1,3 +1,4 @@
+import contextlib
 import errno
 import functools
 import logging
@@ -203,6 +204,63 @@ def test_overlapping_status_queries(client, monkeypatch):
     thread.join()
     # Neither query is mistaken for a running print job
     assert result['first']['status_type'] == second['status_type'] == 'Reply to status request'
+
+
+def _followed_while_detected(client, monkeypatch, wait: float) -> tuple[dict, dict, list]:
+    """The status the label designer that follows lp0 and the detection tell
+    of it, asked at once: the detection while the followed query holds it,
+    waiting for the printer at most wait seconds; and the status requests
+    the printer got."""
+    _only_lp0(monkeypatch)
+    monkeypatch.setattr(printer, '_last_scan_ts', 0)
+    monkeypatch.setattr(printer, '_cached_printers', [{'path': DEVICE, 'model': 'QL-700'}])
+    monkeypatch.setattr(devices, 'found_usb_printers', lambda listed: ([], []))
+    client.application.config['PRINTER_PRINTER'] = '?'
+    monkeypatch.setattr(devices, 'STATUS_LOCK_TIMEOUT', wait)
+    asked, go, requests = threading.Event(), threading.Event(), []
+
+    class Held(ExclusiveUsbPrinter):
+        def write(self, data, timeout=None, request=False):
+            if data == b'\x1b\x69\x53':
+                requests.append(data)
+                asked.set()
+                assert go.wait(5)
+            super().write(data, timeout, request)
+    monkeypatch.setattr(backends, 'KernelPrinter', Held)
+    told = {}
+
+    def status(name, **query):
+        told[name] = client.application.test_client().get('/labeldesigner/api/printer_status', query_string=query).get_json()
+    followed = threading.Thread(target=status, args=('followed',), kwargs={'printer': DEVICE})
+    followed.start()
+    assert asked.wait(5)
+    listed = threading.Thread(target=status, args=('listed',))
+    listed.start()
+    deadline = time.monotonic() + 5
+    while not devices._waiting.get(devices.lock_key(DEVICE)) and 'listed' not in told:
+        assert time.monotonic() < deadline
+        time.sleep(0.001)
+    if wait < 1:
+        listed.join(5)
+    go.set()
+    for thread in (followed, listed):
+        thread.join(5)
+    lp0 = next(p for p in told['listed']['printers'] if p['path'] == DEVICE)
+    return told['followed']['printers'][0], lp0, requests
+
+
+def test_a_followed_printer_detected_meanwhile_is_asked_once_it_answered(client, monkeypatch):
+    # The detection waits for the status query holding it, then asks it
+    followed, detected, requests = _followed_while_detected(client, monkeypatch, 5)
+    assert [followed['status_type'], detected['status_type']] == ['Reply to status request'] * 2 and len(requests) == 2
+
+
+def test_a_followed_printer_detected_while_it_answers_slowly_is_told_as_being_asked(client, monkeypatch):
+    # E.g. a QL-1100 holding an error, which takes 4.5 s to answer: not as
+    # printing, and asked again at the next detection
+    followed, detected, requests = _followed_while_detected(client, monkeypatch, 0.01)
+    assert [followed['status_type'], detected['status_type']] == ['Reply to status request', 'Asking the printer']
+    assert len(requests) == 1 and printer._last_scan_ts == 0
 
 
 def test_busy_printer_is_scanned_again(client, monkeypatch):
@@ -546,6 +604,68 @@ def test_printer_of_unknown_model_that_does_not_answer_is_reported(client, monke
     assert (response.status_code, response.get_json()['message']) == (503, printer.BUSY)
 
 
+@contextlib.contextmanager
+def _asked_meanwhile(device=DEVICE):
+    """device held by a status query of another thread while it lasts."""
+    holding, go = threading.Event(), threading.Event()
+
+    def holding_status():
+        with devices.device_lock(device, query=True) as acquired:
+            assert acquired
+            holding.set()
+            assert go.wait(5)
+    thread = threading.Thread(target=holding_status, daemon=True)
+    thread.start()
+    try:
+        assert holding.wait(5)
+        yield
+    finally:
+        go.set()
+        thread.join(5)
+
+
+def test_printer_of_unknown_model_another_status_query_asks_is_reported_being_asked(client):
+    # Not refused for its model, which it did not tell yet
+    with _asked_meanwhile():
+        response = client.post('/labeldesigner/api/print', data=dict(EXAMPLE_FORMDATA, printer=DEVICE, model='Unknown'))
+    assert (response.status_code, response.get_json()['message']) == (503, printer.BRIEFLY_BUSY)
+
+
+def test_printer_of_unknown_model_another_status_query_asks_is_told_the_model_it_told_last(client):
+    # As one a job holds
+    devices.status_cache[devices.lock_key(DEVICE)] = {'model': 'QL-700', 'status_type': 'Reply to status request', 'errors': []}
+    with _asked_meanwhile(), client.application.test_request_context():
+        assert routes._told_model(DEVICE) == 'QL-700'
+
+
+@pytest.mark.parametrize('send', [
+    lambda client: outcome(client, client.application.test_client().post('/labeldesigner/api/print', data=EXAMPLE_FORMDATA)),
+    lambda client: printer.PrinterQueue('QL-800', DEVICE, '62').feed(),
+])
+def test_a_job_waiting_for_a_printer_a_status_query_asks_goes_first(client, send):
+    sent = {}
+    with _asked_meanwhile():
+        job = threading.Thread(target=lambda: sent.update(outcome=send(client)), daemon=True)
+        job.start()
+        slot = devices._lock_slot(devices.lock_key(DEVICE))
+        deadline = time.monotonic() + 5
+        while not (slot in devices._slots and devices._slots[slot].jobs):
+            assert time.monotonic() < deadline
+            time.sleep(0.001)
+    job.join(10)
+    assert sent['outcome'] in (('printed', ''), '')
+
+
+def test_a_printer_being_asked_is_not_chosen_before_one_that_answered(client, monkeypatch):
+    other = 'file:///dev/usb/lp1'
+    asked = devices.asking_state(DEVICE, 'QL-800')
+    answered = {'path': other, 'model': 'QL-700', 'errors': [], 'status_type': 'Reply to status request'}
+    monkeypatch.setattr(printer, '_cached_printers', [asked, answered])
+    monkeypatch.setattr(printer, '_last_scan_ts', time.time())
+    client.application.config['PRINTER_PRINTER'] = '?'
+    assert client.get('/labeldesigner/api/printer_status').get_json()['selected'] == other
+
+
 def test_detected_pt_e550w_prints(client, monkeypatch):
     # It reported the model code brother_ql gave the PT-P750W to no printer,
     # the label designer sent "Unknown" and printing failed without a message
@@ -621,7 +741,7 @@ def test_a_printer_that_does_not_answer_does_not_hold_up_the_others(client, monk
             assert time.monotonic() - start < 2
             assert status['printers'][0]['status_type'] == 'Simulator'
             # Not told as not answering while it is still being asked
-            assert (status['printers'][1]['status_type'], status['printers'][1]['errors']) == (printer.ASKING, [])
+            assert (status['printers'][1]['status_type'], status['printers'][1]['errors']) == (devices.ASKING_STATUS_TYPE, [])
         # The query still running is not started again
         assert calls == [NET]
     finally:
@@ -644,7 +764,7 @@ def test_an_answer_after_the_wait_is_told_next_time(client, monkeypatch):
     monkeypatch.setattr(printer, 'STATUS_QUERY_WAIT', 0.1)
     client.application.config['PRINTERS'] = [('PT-E550W', NET)]
     first = client.get('/labeldesigner/api/printer_status').get_json()['printers'][0]
-    assert first['status_type'] == printer.ASKING
+    assert first['status_type'] == devices.ASKING_STATUS_TYPE
     time.sleep(0.4)
     second = client.get('/labeldesigner/api/printer_status').get_json()['printers'][0]
     assert (second['status_type'], second['errors']) == ('Reply to status request', [])

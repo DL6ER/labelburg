@@ -32,6 +32,7 @@ from .label_names import check_label_size, label_dpi, label_of
 SIMULATED_LABELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'simulated_labels')
 
 BUSY = 'Printer is busy with another print job, please try again'
+BRIEFLY_BUSY = 'The printer is busy for a moment, please try again'
 WRONG_MODEL = 'The printer is another model than the label was made for, print it again'
 NO_FEED = 'This printer offers no feed and cut'
 
@@ -433,7 +434,7 @@ class PrinterQueue:
         # Hold the device for the whole job so that neither status queries nor
         # other jobs get in between
         simulation = is_simulation(self.device_specifier)
-        lock = contextlib.nullcontext(True) if simulation else devices.device_lock(self.device_specifier)
+        lock = contextlib.nullcontext(True) if simulation else devices.device_lock(self.device_specifier, job=True)
         with lock as acquired:
             if not acquired:
                 logger.warning('Printer %s is busy with another job', self.device_specifier)
@@ -497,7 +498,7 @@ class PrinterQueue:
     def _send_alone(self, job) -> str:
         """Send a job of its own, e.g. the calibration label, held and checked
         as process_queue() sends the labels of the queue."""
-        with devices.device_lock(self.device_specifier) as acquired:
+        with devices.device_lock(self.device_specifier, job=True) as acquired:
             if not acquired:
                 logger.warning('Printer %s is busy with another job', self.device_specifier)
                 return BUSY
@@ -712,7 +713,6 @@ STATUS_QUERY_WAIT = 4.0
 # long as a status query may take: one paged meanwhile, e.g. switched off and
 # asked again, is told as it was last until it answered
 FOLLOW_WAIT = devices.STATUS_LOCK_TIMEOUT
-ASKING = 'Asking the printer'
 _status_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix='printer-status')
 _status_queries = {}
 _status_queries_lock = threading.Lock()
@@ -742,7 +742,7 @@ def _answered(query, model: str, device: str) -> dict:
         return query()
     except devices.GaveWay:
         # Asked again at the next status query
-        return _asking(device, model)
+        return devices.asking_state(device, model)
     except Exception as e:
         devices.log_unanswered(device, e)
         return devices.failed_printer_state(device, e, model)
@@ -754,7 +754,7 @@ def _asked(device: str, model: str, query) -> concurrent.futures.Future:
     future = _status_queries.get(device)
     if future is not None and future.done():
         # It answered after the last status was told
-        _last_states[device] = future.result()
+        _keep(device, future.result())
         future = None
     if future is None:
         future = _status_pool.submit(_answered, query, model, device)
@@ -764,13 +764,25 @@ def _asked(device: str, model: str, query) -> concurrent.futures.Future:
 
 def _state_of(future, model: str, device: str) -> dict:
     """The answer of a status query that ended, else the last state of its
-    printer or that it is being asked."""
+    printer or that it is being asked; its last answer also where the query
+    told it as being asked, see devices.busy_state()."""
+    last = _last_states.get(device)
+    answered = last is not None and last.get('status_type') not in (devices.FAILED_STATUS_TYPE, *devices.HELD_STATUS_TYPES)
     if future.done():
-        _last_states[device] = future.result()
-        return _last_states[device]
-    if device in _last_states:
-        return dict(_last_states[device])
-    return _asking(device, model)
+        state = _keep(device, future.result())
+        if state.get('status_type') != devices.ASKING_STATUS_TYPE or not answered:
+            return state
+    if last is not None:
+        return dict(last)
+    return devices.asking_state(device, model)
+
+
+def _keep(device: str, state: dict) -> dict:
+    """state, kept as the last one of the printer where it answered, not
+    while another status query asked it."""
+    if state.get('status_type') != devices.ASKING_STATUS_TYPE:
+        _last_states[device] = state
+    return state
 
 
 def _configured_states(printers) -> list[dict]:
@@ -780,11 +792,6 @@ def _configured_states(printers) -> list[dict]:
                    for model, device in printers]
     concurrent.futures.wait([f for f in futures if f], timeout=STATUS_QUERY_WAIT)
     return [None if future is None else _state_of(future, model, device) for (model, device), future in zip(printers, futures)]
-
-
-def _asking(device: str, model: str) -> dict:
-    """A printer told as being asked, from its last answer."""
-    return dict(devices.failed_printer_state(device, TimeoutError(), model), errors=[], status_type=ASKING)
 
 
 def _added_states(added) -> list[dict]:
@@ -966,9 +973,9 @@ def get_ptr_status(config: Config, added=()):
                     _cached_hints = hints
                     _cached_unknown = other
                     _scan_began, _searches_listed = began, searches
-                    # A printer busy with a job is scanned again with the next
-                    # query instead of being shown as printing for 10 s
-                    busy = any(p.get('status_type') == devices.BUSY_STATUS_TYPE for p in found_list)
+                    # A printer busy with a job or being asked is scanned again
+                    # with the next query instead of being shown so for 10 s
+                    busy = any(p.get('status_type') in devices.HELD_STATUS_TYPES for p in found_list)
                     _last_scan_ts = 0 if busy else now
             # Prepare response: include list of printers and a top-level status for the first one (compatibility)
             # Ensure simulator printer is always present
@@ -983,7 +990,8 @@ def get_ptr_status(config: Config, added=()):
             if printers:
                 # The default is the first printer that answered, else the
                 # first listed: never the simulator while a printer is listed
-                first = next((p for p in printers if not p.get('errors') and p.get('path') != 'simulation'), printers[0])
+                first = next((p for p in printers if not p.get('errors') and p.get('status_type') != devices.ASKING_STATUS_TYPE
+                              and p.get('path') != 'simulation'), printers[0])
                 for key, value in first.items():
                     status[key] = value
                 return {

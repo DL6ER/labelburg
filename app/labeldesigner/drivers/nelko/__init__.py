@@ -92,7 +92,7 @@ class Nelko(Driver):
         return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh), fresh)
 
     def _status(self, device, model):
-        with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:
+        with devices.device_lock(device, timeout=progress.status_wait(device), query=True) as acquired:
             if not acquired:
                 return devices.busy_state(device, network_status(device, model))
             byte, size, charge = protocol.using(

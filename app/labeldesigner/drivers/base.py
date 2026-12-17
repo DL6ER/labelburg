@@ -333,7 +333,9 @@ class Driver:
         except self.errors as e:
             devices.note_answer(device, e, follows, started)
             raise
-        devices.note_answer(device)
+        # The query another one asks it notes its answer
+        if (state or {}).get('status_type') != devices.ASKING_STATUS_TYPE:
+            devices.note_answer(device)
         return state
 
     def bluetooth_status(self, device: str, query, fresh: bool = False, le: bool = False) -> dict:
@@ -358,8 +360,8 @@ class Driver:
         if le:
             transports.ready_le(device)
         state = query()
-        # One a job holds was not asked
-        if state.get('status_type') != devices.BUSY_STATUS_TYPE:
+        # One a job or another query holds was not asked
+        if state.get('status_type') not in devices.HELD_STATUS_TYPES:
             self.answered(device, state)
         return state
 

@@ -91,7 +91,7 @@ class Puqu(Driver):
     def _status(self, device, model):
         state = network_status(device, model)
         state.update({'media_type': 'Die-cut labels', 'phase_type': 'Waiting to receive'})
-        with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:
+        with devices.device_lock(device, timeout=progress.status_wait(device), query=True) as acquired:
             if not acquired:
                 return devices.busy_state(device, state)
             reply = protocol.get_state(device)

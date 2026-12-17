@@ -180,7 +180,7 @@ class LabelManager(Driver):
 
     def status(self, device, model, unconfirmed=False):
         state = dict(network_status(device, model), media_type=MEDIA_TYPE, phase_type='Waiting to receive')
-        with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:
+        with devices.device_lock(device, timeout=progress.status_wait(device), query=True) as acquired:
             if not acquired:
                 return devices.busy_state(device, state)
             key = _answer_key(device)

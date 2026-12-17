@@ -471,7 +471,7 @@ def query_status(device_specifier: str, default_model: str = 'Unknown') -> dict:
     """Query the printer status without waiting for a running print job. While
     a job holds the device, the last known status is returned instead."""
     key = devices.lock_key(device_specifier)
-    with devices.device_lock(device_specifier, timeout=progress.status_wait(device_specifier)) as acquired:
+    with devices.device_lock(device_specifier, timeout=progress.status_wait(device_specifier), query=True) as acquired:
         if acquired:
             try:
                 # Not opened while it rests, over USB/IP that would import it again

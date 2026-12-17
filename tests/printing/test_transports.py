@@ -1917,7 +1917,7 @@ def test_brother_printer_on_bluetooth_asked_first_gives_way(tmp_path, switched):
     followed = STATUS + '?printer=' + DEVICE
     switched.on = True
     with connecting_meanwhile():
-        assert asked(client.get(followed)) == (printer.ASKING, []) and switched.paged == 0
+        assert asked(client.get(followed)) == (devices.ASKING_STATUS_TYPE, []) and switched.paged == 0
     assert errors(client.get(followed)) == [] and switched.paged == 1
 
 
@@ -1928,7 +1928,7 @@ def test_brother_printer_on_bluetooth_asked_first_after_a_look_for_printers_give
     switched.on = True
     devices.look_again()
     with connecting_meanwhile():
-        assert asked(client.get(followed)) == (printer.ASKING, []) and switched.paged == 1
+        assert asked(client.get(followed)) == (devices.ASKING_STATUS_TYPE, []) and switched.paged == 1
     assert errors(client.get(followed)) == [] and switched.paged == 2
 
 
