@@ -3,6 +3,7 @@ reference lays them out, the status byte, how the printers are recognized,
 and printing and status through usblp and PyUSB."""
 import json
 import os
+import socket
 import threading
 import time
 import tty
@@ -15,6 +16,7 @@ from app.labeldesigner import drivers
 from app.labeldesigner.drivers import devices, dymo, labelmanager, progress, zpl
 from app.labeldesigner.drivers.dymo import protocol
 from tests.helpers import make_client, outcome
+from tests.printing.test_usb_jobs import Clock
 
 ESC = b'\x1b'
 TEXT = json.dumps([{'font': 'DejaVu Sans,Book', 'text': 'OK', 'size': '40'}])
@@ -111,6 +113,10 @@ class _Printer(Parser):
     def write(self, data):
         self.written.append(data)
         self.feed(data)
+
+    @property
+    def sent(self):
+        return sum(map(len, self.written))
 
     def read(self, wait):
         return self.replies.pop(0) if self.replies else b''
@@ -522,15 +528,15 @@ def test_a_print_right_after_an_unanswered_poll_is_refused_without_a_second_requ
 
 def test_a_job_tells_how_long_the_printer_prints_it(printer, monkeypatch):
     # From its buffer, as progress estimates it
-    monkeypatch.setattr(progress, 'left_printing', lambda device: 7)
+    monkeypatch.setattr(progress, 'estimate', lambda device: (time.monotonic(), 7))
     queue = SimpleNamespace(device_specifier='/dev/usb/lp0', model='DYMO/LabelWriter-450', label_size='dymo28x89')
     assert dymo.DRIVER.send(queue, dymo.DRIVER.render(queue, [{'label': _Label(1051, 331), 'cut': True}])) == ''
-    assert protocol._printing[dymo._answer_key('/dev/usb/lp0')][1] - time.monotonic() == pytest.approx(7, abs=1)
+    assert protocol._printing[dymo._answer_key('/dev/usb/lp0')].until - time.monotonic() == pytest.approx(7, abs=1)
 
 
 def test_a_job_asks_once_the_job_before_is_printed(printer, monkeypatch):
     # Its status request would wait behind the labels of the job before
-    monkeypatch.setattr(progress, 'left_printing', lambda device: 0.5)
+    monkeypatch.setattr(progress, 'estimate', lambda device: (time.monotonic(), 0.5))
     queue = SimpleNamespace(device_specifier='/dev/usb/lp0', model='DYMO/LabelWriter-450', label_size='dymo28x89')
     job = dymo.DRIVER.render(queue, [{'label': _Label(1051, 331), 'cut': True}])
     assert dymo.DRIVER.send(queue, job) == ''
@@ -543,48 +549,196 @@ def test_a_poll_while_the_job_before_prints_tells_it_printing_without_asking(pri
     # Its request would wait behind the labels of the job before
     device = '/dev/usb/lp0'
     assert dymo.DRIVER.status(device, 'DYMO/LabelWriter-450')['errors'] == []
-    protocol.printing(dymo._answer_key(device), 5)
+    protocol.printing(dymo._answer_key(device), time.monotonic(), 5)
     assert dymo.DRIVER.status(device, 'DYMO/LabelWriter-450')['status_type'] == devices.BUSY_STATUS_TYPE
     assert printer.asked == 1
 
 
 class _Buffered(_Printer):
-    """Prints the rows it got one after the other, each in seconds, and
-    answers ESC A once it printed what came before."""
+    """Prints the rows it got one after the other, each in seconds by the
+    clock, and answers ESC A once it printed what came before."""
 
-    def __init__(self, seconds):
+    def __init__(self, seconds, clock):
         super().__init__()
-        self.seconds, self.until, self.due = seconds, 0.0, []
+        self.seconds, self.clock, self.until, self.due = seconds, clock, 0.0, []
 
     def feed(self, data):
         rows, replies = self.rows, len(self.replies)
         super().feed(data)
-        self.until = max(self.until, time.monotonic()) + (self.rows - rows) * self.seconds
+        self.until = max(self.until, self.clock.now) + (self.rows - rows) * self.seconds
         self.due += [self.until] * (len(self.replies) - replies)
 
     def read(self, wait):
-        if self.replies and time.monotonic() >= self.due[0]:
-            self.due.pop(0)
-            return self.replies.pop(0)
-        return b''
+        if not self.replies:
+            return b''
+        # Waits for its answer as long as it may
+        self.clock.now = max(self.clock.now, min(self.clock.now + wait, self.due[0]))
+        if self.clock.now < self.due[0]:
+            return b''
+        self.due.pop(0)
+        return self.replies.pop(0)
 
 
-def test_queued_jobs_each_wait_for_the_job_before(monkeypatch):
-    # As the server counts their progress: each estimate counts from when its job starts
-    fake = _Buffered(0.4 / 1051)
+class _Throttled(_Buffered):
+    """Takes what it is sent only as fast as it prints it, but for buffer s
+    of rows."""
+
+    def __init__(self, seconds, clock, buffer):
+        super().__init__(seconds, clock)
+        self.buffer = buffer
+
+    def write(self, data):
+        super().write(data)
+        self.clock.now = max(self.clock.now, self.until - self.buffer)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """One clock for the printer, the driver and the progress of its jobs."""
+    clock = Clock()
+    for module in (protocol, dymo, progress):
+        monkeypatch.setattr(module, 'time', clock)
+    monkeypatch.setattr(progress, '_jobs', {})
+    monkeypatch.setattr(progress, '_factors', {})
+    return clock
+
+
+def _queued(monkeypatch, fake, jobs: int) -> list[str]:
+    """What jobs of one label each, estimated to print in 0.4 s, tell, sent
+    as the print queue sends them."""
     monkeypatch.setattr(protocol, 'connect', lambda device: fake)
-    monkeypatch.setattr(protocol, 'ANSWER_WAIT', 0.2)
     monkeypatch.setattr(dymo.DRIVER, 'print_speed', lambda model, fast, red: (89 / 0.4, 0))
+    device = '/dev/usb/lp0'
+    queue = SimpleNamespace(device_specifier=device, model='DYMO/LabelWriter-450', label_size='dymo28x89')
+    job = dymo.DRIVER.render(queue, [{'label': _Label(1051, 331), 'cut': True}])
+    told = []
+    for _ in range(jobs):
+        progress.start(device, dymo.DRIVER.label_lengths(job), dymo.DRIVER.print_speed(queue.model, False, False))
+        told.append(dymo.DRIVER.send(queue, job))
+        progress.finish(device, not told[-1])
+    return told
+
+
+def test_queued_jobs_each_wait_for_the_job_before(monkeypatch, clock):
+    # As the server counts their progress: each estimate counts from when its job starts
+    monkeypatch.setattr(protocol, 'ANSWER_WAIT', 0.2)
+    fake = _Buffered(0.4 / 1051, clock)
+    assert _queued(monkeypatch, fake, 3) == [''] * 3
+    assert fake.rows == 3 * 1051 and fake.asked == 3
+
+
+def test_queued_jobs_of_a_printer_slower_than_estimated_are_each_printed(monkeypatch, clock):
+    # Each job counts from when the printer answered that it printed the job before
+    monkeypatch.setattr(protocol, 'ANSWER_WAIT', 0.2)
+    fake = _Buffered(0.6 / 1051, clock)
+    assert _queued(monkeypatch, fake, 3) == [''] * 3
+    assert fake.rows == 3 * 1051 and fake.asked == 3
+
+
+@pytest.mark.parametrize('seconds, buffer', [(0.65, 0.35), (1.0, 0.3)])
+def test_a_printer_slower_than_estimated_whose_write_took_long_is_waited_for(monkeypatch, clock, seconds, buffer):
+    # It prints the job from when it was sent the first row, not after the
+    # write, and at least as long as that took
+    monkeypatch.setattr(protocol, 'ANSWER_WAIT', 0.1)
+    fake = _Throttled(seconds / 1051, clock, buffer)
+    assert _queued(monkeypatch, fake, 2) == [''] * 2
+    assert fake.rows == 2 * 1051
+
+
+def test_a_job_waits_for_the_job_before_until_the_printer_answers(monkeypatch, clock):
+    # The printer prints that slower than estimated: the job's time counts from its answer
+    fake = _Buffered(0, clock)
+    monkeypatch.setattr(protocol, 'connect', lambda device: fake)
+    device = '/dev/usb/lp0'
+    key = dymo._answer_key(device)
+    queue = SimpleNamespace(device_specifier=device, model='DYMO/LabelWriter-450', label_size='dymo28x89')
+    job = dymo.DRIVER.render(queue, [{'label': _Label(1051, 331), 'cut': True}])
+    protocol.printing(key, clock.now, 0.2)
+    fake.until = due = clock.now + 0.35
+    stages, reading = [], fake.read
+    monkeypatch.setattr(fake, 'read', lambda wait: stages.append(progress.state(device).get('stage')) or reading(wait))
+    progress.start(device, [100.0], (250.0, 0))
+    assert dymo.DRIVER.send(queue, job) == ''
+    assert set(stages) == {dymo.PRINTING_BEFORE} and 'stage' not in progress.state(device)
+    assert protocol._printing[key].until == pytest.approx(due + 0.4)
+
+
+@pytest.mark.parametrize('taken', [0.5, 0])
+def test_a_job_broken_off_in_its_write_leaves_the_printer_printing_what_it_got(printer, monkeypatch, taken):
+    # A poll right after reads nothing while it prints that, if anything
     monkeypatch.setattr(progress, '_jobs', {})
     monkeypatch.setattr(progress, '_factors', {})
     device = '/dev/usb/lp0'
     queue = SimpleNamespace(device_specifier=device, model='DYMO/LabelWriter-450', label_size='dymo28x89')
     job = dymo.DRIVER.render(queue, [{'label': _Label(1051, 331), 'cut': True}])
-    for _ in range(3):
-        progress.start(device, dymo.DRIVER.label_lengths(job), dymo.DRIVER.print_speed(queue.model, False, False))
-        assert dymo.DRIVER.send(queue, job) == ''
-        progress.finish(device, True)
-    assert fake.rows == 3 * 1051 and fake.asked == 3
+    writing = printer.write
+
+    def broken(data):
+        if printer.asked:
+            writing(data[:int(len(data) * taken)])
+            monkeypatch.setattr(printer, 'write', writing)
+            raise OSError(5, 'Input/output error')
+        writing(data)
+    monkeypatch.setattr(printer, 'write', broken)
+    progress.start(device, dymo.DRIVER.label_lengths(job), dymo.DRIVER.print_speed(queue.model, False, False))
+    assert dymo.DRIVER.send(queue, job) != ''
+    progress.finish(device, False)
+    state = dymo.DRIVER.status(device, queue.model)
+    assert (state['status_type'] == devices.BUSY_STATUS_TYPE, printer.asked) == ((True, 1) if taken else (False, 2))
+
+
+def test_a_job_written_whole_leaves_the_printer_printing_though_closing_fails(monkeypatch):
+    class Closing(_Printer):
+        def __exit__(self, *args):
+            raise OSError(19, 'No such device')
+    fake = Closing()
+    monkeypatch.setattr(protocol, 'connect', lambda device: fake)
+    monkeypatch.setattr(progress, '_jobs', {})
+    monkeypatch.setattr(progress, '_factors', {})
+    device = '/dev/usb/lp0'
+    queue = SimpleNamespace(device_specifier=device, model='DYMO/LabelWriter-450', label_size='dymo28x89')
+    job = dymo.DRIVER.render(queue, [{'label': _Label(1051, 331), 'cut': True}])
+    progress.start(device, dymo.DRIVER.label_lengths(job), dymo.DRIVER.print_speed(queue.model, False, False))
+    assert dymo.DRIVER.send(queue, job) != ''
+    progress.finish(device, False)
+    assert dymo.DRIVER.status(device, queue.model)['status_type'] == devices.BUSY_STATUS_TYPE
+    assert fake.asked == 1
+
+
+@pytest.mark.parametrize('error, taken', [(socket.timeout('not sent'), True), (OSError(19, 'No such device'), False)])
+def test_a_write_through_pyusb_that_timed_out_may_have_been_taken(monkeypatch, error, taken):
+    # PyUSB tells not how much of it went out
+    class Printer:
+        def __init__(self, device):
+            pass
+
+        def write(self, data):
+            raise error
+
+        def dispose(self):
+            pass
+    monkeypatch.setattr(protocol.backends, 'UsbPrinter', Printer)
+    with protocol.connect('usb://0x0922:0x0020/01010112345') as c:
+        with pytest.raises(OSError):
+            c.write(b'\x00' * 10)
+        assert (c.sent > 0) == taken
+
+
+def test_a_job_tells_no_time_left_until_it_starts(printer, monkeypatch):
+    # Its time counts from then: told before, it would go up
+    monkeypatch.setattr(progress, '_jobs', {})
+    monkeypatch.setattr(progress, '_factors', {})
+    printer.status = None
+    device = '/dev/usb/lp0'
+    queue = SimpleNamespace(device_specifier=device, model='DYMO/LabelWriter-450', label_size='dymo28x89')
+    job = dymo.DRIVER.render(queue, [{'label': _Label(1051, 331), 'cut': True}])
+    states, reading = [], printer.read
+    monkeypatch.setattr(protocol, 'connect', lambda device: states.append(progress.state(device)) or printer)
+    monkeypatch.setattr(printer, 'read', lambda wait: states.append(progress.state(device)) or reading(wait))
+    progress.start(device, dymo.DRIVER.label_lengths(job), dymo.DRIVER.print_speed(queue.model, False, False))
+    assert dymo.DRIVER.send(queue, job) == ''
+    assert states and all(state == {'labels': 1} for state in states)
+    assert 'seconds_left' in progress.state(device)
 
 
 def test_a_printer_that_never_answered_is_printed_on(tmp_path, labelwriter):
@@ -600,7 +754,6 @@ def test_a_printer_that_never_answered_is_printed_on(tmp_path, labelwriter):
 
 
 def test_one_status_request_is_outstanding_at_most(monkeypatch, labelwriter):
-    from tests.printing.test_usb_jobs import Clock
     clock = Clock()
     monkeypatch.setattr(protocol, 'time', SimpleNamespace(monotonic=lambda: clock.now))
     monkeypatch.setattr(protocol, 'answer', lambda c, deadline: c.read(0.2))

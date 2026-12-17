@@ -220,11 +220,15 @@ class LabelManager(Driver):
     def send(self, queue, job) -> str:
         device = queue.device_specifier
         key = _answer_key(device)
+        # Its time left is told once it starts
+        progress.paused(device, None)
         try:
             with protocol.connect(device) as c:
                 problems = _problems(c, key, queue.model, job=True, pause=waited(device))
                 if problems:
                     return problems[0]
+                # Its time counts from here, past the wait for the job before
+                progress.resumed(device)
                 # Before each job (LPrint, rstartjob), also where no status
                 # request ended a row a job broken off left unfinished
                 c.write(protocol.SYNC)
@@ -232,20 +236,25 @@ class LabelManager(Driver):
                 # stops answering within the job: it printed what came before.
                 # Its request left outstanding is the only one, no ESC A ends the job.
                 paced = problems is not None
-                for piece in protocol.pieces([protocol.label(rows, dot_tab, FEED) for rows, dot_tab in job]):
-                    c.write(piece)
-                    if not paced:
-                        continue
-                    try:
-                        status = protocol.printed(c, key)
-                    except protocol.NoAnswer:
-                        paced = False
-                        continue
-                    if found := protocol.errors(status, queue.model in TELLS_CASSETTE):
-                        return found[0]
-            # Paced, it printed the job once it answered for its last piece
-            if not paced:
-                printing(device, key)
+                sent = c.sent
+                try:
+                    for piece in protocol.pieces([protocol.label(rows, dot_tab, FEED) for rows, dot_tab in job]):
+                        c.write(piece)
+                        if not paced:
+                            continue
+                        try:
+                            status = protocol.printed(c, key)
+                        except protocol.NoAnswer:
+                            paced = False
+                            continue
+                        # It printed what it got so far
+                        sent = c.sent
+                        if found := protocol.errors(status, queue.model in TELLS_CASSETTE):
+                            return found[0]
+                finally:
+                    # Not paced to its end or broken off, it prints what it got after its last answer
+                    if c.sent > sent:
+                        printing(device, key)
         except protocol.UsbDrive:
             return protocol.USB_DRIVE_TEXT
         # Also a printer or HID interface without endpoints

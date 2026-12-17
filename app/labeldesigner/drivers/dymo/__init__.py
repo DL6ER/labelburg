@@ -94,8 +94,8 @@ def _answer_key(device: str) -> str:
 
 def printing(device: str, key: str):
     """The printer prints from its buffer the job it was just sent, for as
-    long as estimated, see protocol.printing()."""
-    protocol.printing(key, progress.left_printing(device))
+    long as estimated from its start, see protocol.printing()."""
+    protocol.printing(key, *progress.estimate(device))
 
 
 # What a job waits for while the printer prints the job before, see waited()
@@ -104,13 +104,11 @@ PRINTING_BEFORE = 'The label before is still printing'
 
 def waited(device: str):
     """The pause of a job until the printer printed the job before, see
-    protocol.asked(), told as the job waiting for it."""
+    protocol.asked(), told as the job waiting for it until it starts, see
+    progress.resumed()."""
     def pause(seconds: float):
         progress.paused(device, PRINTING_BEFORE)
-        try:
-            time.sleep(seconds)
-        finally:
-            progress.resumed(device)
+        time.sleep(seconds)
     return pause
 
 
@@ -239,15 +237,25 @@ class Dymo(Driver):
         # as CUPS and LPrint send it, and is asked for the status of that one
         roll = (queue.side or 'left') if model == TWIN_TURBO else None
         key = _answer_key(device)
+        # Its time left is told once it starts
+        progress.paused(device, None)
         try:
             with protocol.connect(device) as c:
                 problems = _problems(c, key, model, roll, job=True, pause=waited(device))
                 if problems:
                     return problems[0]
+                # Its time counts from here, past the wait for the job before
+                progress.resumed(device)
                 # The SE450 takes no short form feed (SE450 reference, raster mode)
-                c.write(protocol.job([(rows, width) for rows, width, _ in job], HEAD_DOTS[model] // 8,
-                                     short_feed=model != SE450, roll=roll))
-            printing(device, key)
+                data = protocol.job([(rows, width) for rows, width, _ in job], HEAD_DOTS[model] // 8,
+                                    short_feed=model != SE450, roll=roll)
+                sent = c.sent
+                try:
+                    c.write(data)
+                finally:
+                    # Also broken off, it prints what it got
+                    if c.sent > sent:
+                        printing(device, key)
         except OSError as e:
             logger.warning('Printing on %s failed: %s', device, e)
             return devices.not_sent(e)

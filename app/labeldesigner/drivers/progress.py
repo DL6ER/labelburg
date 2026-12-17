@@ -91,9 +91,10 @@ def waiting(device: str, reason: str | None):
             job.stage, job.percent, job.waiting, job.estimated = reason, None, reason is not None, False
 
 
-def paused(device: str, reason: str):
-    """The job waits for reason before it starts, e.g. for the job before to
-    be printed, see resumed(). Unlike waiting(), its estimate stays."""
+def paused(device: str, reason: str | None):
+    """The job waits before it starts, for reason where given, e.g. for the
+    job before to be printed, see resumed(). Unlike waiting(), its estimate
+    stays, though its time left is not told."""
     with _guard:
         job = _jobs.get(devices.lock_key(device))
         if job:
@@ -101,7 +102,8 @@ def paused(device: str, reason: str):
 
 
 def resumed(device: str):
-    """The job paused starts now, see paused(): its time counts from now."""
+    """The job starts now, e.g. once the printer printed the job before it
+    paused for, see paused(): its time counts from now."""
     with _guard:
         job = _jobs.get(devices.lock_key(device))
         if job:
@@ -135,19 +137,20 @@ def held(device: str):
     time.sleep(max(left, 0.0))
 
 
-def left_printing(device: str) -> float:
-    """How long the printer still prints the job, as estimated, for a job
-    that ends before: it tells nothing of how fast the printer prints."""
+def estimate(device: str) -> tuple[float, float]:
+    """When the job started and how long the printer prints it in all, as
+    estimated, for a job that counts no labels and ends before: it tells
+    nothing of how fast the printer prints."""
+    now = time.monotonic()
     with _guard:
         job = _jobs.get(devices.lock_key(device))
         if not job:
-            return 0.0
+            return now, 0.0
         job.measured = False
         if not job.estimated:
-            return 0.0
-        # Without labels counted, the label it prints is not known
-        left = _seconds_left(job) if job.counted else sum(job.seconds) - (time.monotonic() - job.started)
-        return max(left, 0.0)
+            return now, 0.0
+        # At least as long as it took so far, e.g. to take a long write
+        return job.started, max(sum(job.seconds), now - job.started)
 
 
 def running(device: str) -> bool:
