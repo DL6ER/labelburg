@@ -13,12 +13,16 @@ Micheloni for labelprinter
 an implementation of our own. Standard library only."""
 
 import collections
+import logging
+import math
 import os
 import select
 import time
 import xml.etree.ElementTree as ET
 
 from .. import reach, usbip
+
+logger = logging.getLogger(__name__)
 
 PORT = 9100
 # Resolution across the tape (crossweb_dpi in /config.xml)
@@ -57,6 +61,10 @@ DATA_DELAY = 2.0
 # per second it took at least over a weak Wi-Fi
 DATA_TIMEOUT = 15
 DATA_RATE = 20000
+# send() sends in pieces of one USB/IP transfer, each within its timeout: a
+# slow Wi-Fi may take longer for a whole label, a printer that takes no more
+# fails once the buffers on the way are full
+PIECE = usbip.WRITE_SIZE
 # A job fails when the printer reports no progress for this long. It
 # prepares a label for about 12 s without a change.
 STALL_TIMEOUT = 60
@@ -270,11 +278,19 @@ class Connection:
             data, self._buffer = self._buffer[:size], self._buffer[size:]
         return status, data
 
-    def send(self, data: bytes):
+    def send(self, data: bytes, timeout: float | None = None, until: float = math.inf):
+        """Send data in pieces, each within timeout, all of it by until on
+        the monotonic clock."""
         if self._socket is None:
             raise VC500WError('The connection to the printer is closed')
-        self._socket.settimeout(self._timeout)
-        self._socket.sendall(data)
+        timeout = self._timeout if timeout is None else timeout
+        view = memoryview(data)
+        for start in range(0, len(data), PIECE):
+            left = until - time.monotonic()
+            if left <= 0:
+                raise TimeoutError('The printer took too long for the data')
+            self._socket.settimeout(min(timeout, left))
+            self._socket.sendall(view[start:start + PIECE])
 
     def command(self, body: str, timeout: float | None = None) -> tuple[ET.Element, bytes]:
         self.send((XML_DECLARATION + body).encode())
@@ -416,7 +432,11 @@ def _fill(connection: Connection) -> bool:
     """Send zeros until the printer has the data it waits for. Whether it
     answered."""
     for _ in range(FILL_LIMIT // 512):
-        connection.send(bytes(512))
+        try:
+            connection.send(bytes(512))
+        except TimeoutError:
+            # It takes nothing more
+            return False
         try:
             connection.answer(timeout=FILL_WAIT)
             return True
@@ -470,10 +490,19 @@ def print_image(target: str, image, mode: str = DEFAULT_MODE, cut: str = 'full',
             if error:
                 return error
             time.sleep(DATA_DELAY)
-            connection.send(data)
+            until = time.monotonic() + DATA_TIMEOUT + len(data) / DATA_RATE
             try:
-                connection.answer(timeout=DATA_TIMEOUT + len(data) / DATA_RATE)
+                connection.send(data, DATA_TIMEOUT, until)
+            except TimeoutError as e:
+                logger.warning('Sending the %d bytes of the label to the VC-500W at %s failed: %s', len(data), target,
+                               e)
+                # It waits for the rest until it is switched off
+                return NO_ANSWER
+            try:
+                # Each read within what is left of the time for the data
+                connection.answer(timeout=max(until - time.monotonic(), DATA_TIMEOUT))
             except TimeoutError:
+                logger.warning('The VC-500W at %s did not confirm the %d bytes of the label', target, len(data))
                 # Otherwise it waits until it is switched off
                 return DAMAGED if _fill(connection) else NO_ANSWER
             error = _follow(connection, progress)

@@ -94,7 +94,10 @@ class FakeVC500W:
     'lose', the first bytes of each image are lost like on USB. A string in
     'refuse_print' refuses every print command, a list the next ones. The
     status questions counted in 'unanswered' (from 1) get no answer, as on a
-    weak Wi-Fi. The data is confirmed after 'receive_delay' seconds."""
+    weak Wi-Fi. The data is confirmed after 'receive_delay' seconds. It
+    pauses 'pause' seconds once it has as many bytes of the image as each of
+    'pauses' tells, and reads no more of it after 'stop_after' bytes, as a
+    hung printer."""
 
     def __init__(self, usb=False, usbip=False):
         self.configs = [CONFIG]
@@ -104,6 +107,10 @@ class FakeVC500W:
         self.unanswered = set()
         self.status_reads = 0
         self.receive_delay = 0
+        self.pauses = []
+        self.pause = 0
+        self.stop_after = None
+        self._closed = threading.Event()
         self.commands = []
         self.images = []
         # When each "ready to receive" was sent and the first byte of the
@@ -174,24 +181,50 @@ class FakeVC500W:
                 self.ready_at.append(time.monotonic())
                 connection.sendall(answer(comment='ready to receive'))
                 size = int(re.search(r'<datasize>(\d+)</datasize>', command).group(1))
-                while not buffer:
-                    data = connection.recv(65536)
-                    if not data:
-                        return
-                    buffer += data
-                self.data_at.append(time.monotonic())
                 lost = self.lose
+                if buffer:
+                    self.data_at.append(time.monotonic())
                 while len(buffer) < size + lost:
-                    data = connection.recv(65536)
+                    if self.stop_after is not None and len(buffer) >= self.stop_after:
+                        self._closed.wait()
+                        return
+                    if self.pauses and len(buffer) >= self.pauses[0]:
+                        self.pauses.pop(0)
+                        time.sleep(self.pause)
+                    data = connection.recv(self._next_read(len(buffer)))
                     if not data:
                         return
+                    if not buffer:
+                        self.data_at.append(time.monotonic())
                     buffer += data
                 self.images.append(buffer[lost:size + lost])
                 buffer = buffer[size + lost:]
                 time.sleep(self.receive_delay)
                 connection.sendall(answer(comment='print data received'))
 
+    def _next_read(self, have):
+        """How much of the image to read: up to where it pauses or stops next."""
+        marks = [mark for mark in (*self.pauses[:1], self.stop_after) if mark is not None and mark > have]
+        return min([65536] + [mark - have for mark in marks])
+
+    def small_buffers(self, monkeypatch):
+        """Buffers on the way to it hold a few KB, but those of a pseudo
+        terminal, so data waits for it to read, as on the way to the real
+        printer."""
+        if hasattr(self, 'host'):
+            self.host.devices[0]._host_end.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        elif hasattr(self, 'server'):
+            self.server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            connect = vc500w.reach.create_connection
+
+            def small(*args, **kwargs):
+                connection = connect(*args, **kwargs)
+                connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                return connection
+            monkeypatch.setattr(vc500w.reach, 'create_connection', small)
+
     def close(self):
+        self._closed.set()
         if hasattr(self, 'host'):
             self.host.close()
             # Its thread stops reading and closes the printer's end itself
@@ -315,6 +348,71 @@ def test_printer_that_takes_no_data(fake, monkeypatch):
     monkeypatch.setattr(vc500w, 'FILL_LIMIT', 1024)
     fake.lose = 4096
     assert vc500w.print_image(fake.target, IMAGE, port=fake.port) == vc500w.NO_ANSWER
+
+
+def test_label_whose_sending_pauses_is_printed(fake, monkeypatch):
+    # Longer than a command may take, as on a weak Wi-Fi
+    monkeypatch.setattr(vc500w, 'TIMEOUT', 0.3)
+    monkeypatch.setattr(vc500w, 'DATA_TIMEOUT', 1.5)
+    fake.small_buffers(monkeypatch)
+    fake.pauses, fake.pause = [vc500w.PIECE], 0.8
+    image = Image.new('RGB', (128, 128), (255, 216, 0))
+    assert vc500w.print_image(fake.target, image, port=fake.port) == ''
+    assert fake.images == [image.tobytes()]
+
+
+def test_label_that_takes_too_long_to_send(fake, monkeypatch, caplog):
+    # Each piece in time, all of it not: the job does not hold the printer
+    for name, value in (('TIMEOUT', 0.3), ('DATA_TIMEOUT', 0.6), ('DATA_RATE', 1e9)):
+        monkeypatch.setattr(vc500w, name, value)
+    fake.small_buffers(monkeypatch)
+    # Farther apart than buffers hold: no piece waits through two
+    fake.pauses, fake.pause = [6 * vc500w.PIECE, 12 * vc500w.PIECE, 18 * vc500w.PIECE], 0.3
+    image = Image.new('RGB', (128, 1024), (255, 216, 0))
+    assert vc500w.print_image(fake.target, image, port=fake.port) == vc500w.NO_ANSWER
+    assert f'Sending the {len(image.tobytes())} bytes of the label' in caplog.text
+
+
+def test_answer_to_a_label_slow_to_send_gets_the_time_left(fake, monkeypatch):
+    image = Image.new('RGB', (128, 1024), (255, 216, 0))
+    for name, value in (('DATA_TIMEOUT', 0.6), ('DATA_RATE', len(image.tobytes()) / 1.2)):
+        monkeypatch.setattr(vc500w, name, value)
+    fake.small_buffers(monkeypatch)
+    fake.pauses, fake.pause = [6 * vc500w.PIECE, 12 * vc500w.PIECE, 18 * vc500w.PIECE], 0.3
+    timeouts = []
+    answer = vc500w.Connection.answer
+
+    def counted(connection, timeout=None):
+        timeouts.append(timeout)
+        return answer(connection, timeout)
+    monkeypatch.setattr(vc500w.Connection, 'answer', counted)
+    assert vc500w.print_image(fake.target, image, port=fake.port) == ''
+    # Within the 1.8 s for the data, less what sending it took
+    assert vc500w.DATA_TIMEOUT <= next(t for t in timeouts if t is not None) < 1.5
+
+
+@pytest.mark.parametrize('stop_after', [0, 3 * vc500w.PIECE])
+def test_printer_that_stops_taking_the_label(fake, monkeypatch, caplog, stop_after):
+    # It waits for the rest until it is switched off
+    monkeypatch.setattr(vc500w, 'DATA_TIMEOUT', 0.2)
+    fake.small_buffers(monkeypatch)
+    fake.stop_after = stop_after
+    image = Image.new('RGB', (256, 256), (255, 216, 0))
+    assert vc500w.print_image(fake.target, image, port=fake.port) == vc500w.NO_ANSWER
+    assert f'Sending the {len(image.tobytes())} bytes of the label' in caplog.text
+    assert fake.images == []
+
+
+def test_printer_that_takes_the_label_but_no_zeros(fake, monkeypatch, caplog):
+    # It waits for bytes it lost, but takes no more
+    for name, value in (('TIMEOUT', 0.2), ('DATA_TIMEOUT', 0.2), ('DATA_RATE', 1e9), ('FILL_WAIT', 0.01),
+                        ('FILL_LIMIT', 1 << 20)):
+        monkeypatch.setattr(vc500w, name, value)
+    fake.small_buffers(monkeypatch)
+    image = Image.new('RGB', (256, 256), (255, 216, 0))
+    fake.lose, fake.stop_after = 4096, len(image.tobytes())
+    assert vc500w.print_image(fake.target, image, port=fake.port) == vc500w.NO_ANSWER
+    assert f'did not confirm the {len(image.tobytes())} bytes of the label' in caplog.text
 
 
 def test_label_still_in_the_printer_is_waited_for(fake):
