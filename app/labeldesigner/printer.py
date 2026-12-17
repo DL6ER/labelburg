@@ -2,10 +2,12 @@
 detection of printers. What depends on the protocol of a printer is in its
 driver (drivers/)."""
 
+import collections
 import concurrent.futures
 import contextlib
 import datetime
 import functools
+import io
 import ipaddress
 import logging
 import os
@@ -36,6 +38,20 @@ NO_FEED = 'This printer offers no feed and cut'
 MAX_SIMULATED_LABELS = 100
 # The simulator as the label designer lists it
 DEMO_NAME = 'Demo printer'
+# What the newest jobs printed on the demo printer, by job: their labels or
+# pages one below the other, as many as fit into the limits, at least one
+PICTURE_GONE = 'This picture is no longer kept, print the label again'
+PICTURE_NOT_MADE = 'This picture could not be made'
+MAX_DEMO_PICTURES = 20
+MAX_DEMO_PICTURE_BYTES = 60_000_000
+MAX_PICTURE_LABELS = 100
+MAX_PICTURE_PIXELS = 20_000_000
+PICTURE_GAP = 12
+PICTURE_GAP_COLOR = (217, 217, 217)
+_demo_pictures: collections.OrderedDict[str, tuple[str, bytes | None]] = collections.OrderedDict()
+_demo_lock = threading.Lock()
+# Counted up as the pictures are cleared: a job queued before keeps none
+_demo_epoch = 0
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +126,112 @@ class _Simulator:
         logger.info('Saved simulated label to %s', path)
 
 
+class _Picturing(_Simulator):
+    """The simulator, which also takes each label or page of a job upright as
+    the label designer shows it as it prints (made), and lets it go at once."""
+
+    def __init__(self, entries: list):
+        super().__init__()
+        self.made, self._width, self._height = [], 0, 0
+        # A page (sheets.Sheet) keeps what it made in its first label. The
+        # drivers keep each entry as it prints, in their order.
+        self._firsts = [entry['label'].labels[0] if isinstance(entry['label'], sheets.Sheet) else entry['label'] for entry in entries]
+        self._labels = list({id(label): label for label in self._firsts}.values())
+        self._kept = [getattr(label, 'keep_generated', False) for label in self._labels]
+        for label in self._labels:
+            label.keep_generated = True
+
+    def __call__(self, image, name: str):
+        super().__call__(image, name)
+        self._take()
+
+    def _take(self):
+        if not self._labels:
+            return
+        shown = getattr(self._firsts[len(self.made)], 'shown', None)
+        # Also those another label of a page made
+        for label in self._labels:
+            label.generated = label.shown = None
+        if shown is None:
+            self.close()
+            return
+        width, height = max(self._width, shown.width), self._height + bool(self.made) * PICTURE_GAP + shown.height
+        if len(self.made) >= MAX_PICTURE_LABELS or self.made and width * height > MAX_PICTURE_PIXELS:
+            self.close()
+            return
+        self.made.append(shown)
+        self._width, self._height = width, height
+
+    def close(self):
+        """Back as the labels were, none kept."""
+        for label, keep in zip(self._labels, self._kept):
+            label.keep_generated = keep
+            label.generated = label.shown = None
+        self._labels = []
+
+
+def stacked(images: list) -> Image.Image:
+    """The images one below the other, centered on the widest, a gap between them."""
+    width = max(image.width for image in images)
+    out = Image.new('RGB', (width, sum(image.height for image in images) + PICTURE_GAP * (len(images) - 1)), PICTURE_GAP_COLOR)
+    top = 0
+    for image in images:
+        image = _on_white(image)
+        out.paste(image, ((width - image.width) // 2, top))
+        top += image.height + PICTURE_GAP
+    return out
+
+
+def _on_white(image: Image.Image) -> Image.Image:
+    if 'A' not in image.getbands():
+        return image.convert('RGB')
+    white = Image.new('RGB', image.size, 'white')
+    white.paste(image, mask=image.getchannel('A'))
+    return white
+
+
+def clear_demo_pictures():
+    global _demo_epoch
+    with _demo_lock:
+        _demo_pictures.clear()
+        _demo_epoch += 1
+
+
+def demo_epoch() -> int:
+    with _demo_lock:
+        return _demo_epoch
+
+
+def keep_demo_picture(job_id: str, title: str, epoch: int, images: list | None):
+    """What a job printed on the demo printer, images of its labels or pages
+    (taken), as one PNG picture for demo_picture(), else that it could not be
+    made. None is kept where the pictures were cleared since epoch."""
+    png = None
+    # The labels printed, also where their picture cannot be made
+    try:
+        if images:
+            out = io.BytesIO()
+            stacked(images).save(out, 'PNG', compress_level=1)
+            png = out.getvalue()
+    except Exception:
+        logger.exception('The picture of job %s could not be made', job_id)
+    with _demo_lock:
+        if epoch != _demo_epoch:
+            return
+        _demo_pictures[job_id] = (title, png)
+        # The newest one stays, also a large one
+        while len(_demo_pictures) > 1 and (len(_demo_pictures) > MAX_DEMO_PICTURES or
+                                           sum(len(kept or b'') for _, kept in _demo_pictures.values()) > MAX_DEMO_PICTURE_BYTES):
+            _demo_pictures.popitem(last=False)
+
+
+def demo_picture(job_id: str) -> tuple[str, bytes | None] | None:
+    """The title and the PNG picture keep_demo_picture() kept for a job, None
+    for an older or unknown one."""
+    with _demo_lock:
+        return _demo_pictures.get(job_id)
+
+
 class Drawn(NamedTuple):
     """The first label of a queue as PrinterQueue.check() drew it: its image
     as made for the printer, which may change its colors, e.g., the VC-500W
@@ -158,6 +280,9 @@ class PrinterQueue:
         # Called with how many pages of the job the printer took so far, where
         # it takes them one at a time, e.g. sheets of labels as PDF
         self.sent_pages = None
+        # On the demo printer, the job id, title and demo_epoch() to keep the
+        # picture of what it prints with, see keep_demo_picture()
+        self.picture = None
         self._print_queue = []
 
     def add_label_to_queue(self, label, high_res: bool = False, fast: bool = False):
@@ -275,10 +400,18 @@ class PrinterQueue:
             if problem:
                 return problem
             logger.info('Printing %d labels', labels)
-            job = self.driver.render(self, entries, _Simulator() if simulation else None)
             if simulation:
+                keep = _Picturing(entries) if self.picture else _Simulator()
+                try:
+                    self.driver.render(self, entries, keep)
+                finally:
+                    if self.picture:
+                        keep.close()
                 _prune_simulated_labels()
+                if self.picture:
+                    keep_demo_picture(*self.picture, keep.made or None)
                 return ''
+            job = self.driver.render(self, entries, None)
             # Estimated for the mode the printer prints in: fast or for
             # quality, at 600 dpi, in red
             fast = all(entry['fast'] for entry in entries)

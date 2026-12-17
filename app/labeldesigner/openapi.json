@@ -946,6 +946,11 @@
                       "fields": {
                         "$ref": "#/components/schemas/BlankSettings"
                       },
+                      "picture": {
+                        "type": "integer",
+                        "enum": [0, 1],
+                        "description": "1: keep the picture of what the job prints on the demo printer, see `/labeldesigner/api/demo/{job_id}/picture.png`; the answer tells `picture`."
+                      },
                       "list": {
                         "$ref": "#/components/schemas/PrintList"
                       }
@@ -1015,6 +1020,11 @@
                       },
                       "fields": {
                         "$ref": "#/components/schemas/BlankSettings"
+                      },
+                      "picture": {
+                        "type": "integer",
+                        "enum": [0, 1],
+                        "description": "1: keep the picture of what the job prints on the demo printer, see `/labeldesigner/api/demo/{job_id}/picture.png`; the answer tells `picture`."
                       },
                       "list": {
                         "$ref": "#/components/schemas/PrintList"
@@ -1414,6 +1424,53 @@
           },
           "404": {
             "description": "No such label printed, or printed labels are not kept (`history` is 0), `message` says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/demo/{job_id}/picture.png": {
+      "get": {
+        "summary": "What a job printed on the demo printer, as one picture",
+        "description": "Its labels or pages one below the other as the label designer shows them, with a gray gap between them, as a file named after its title: at most 100 and as many as fit into 20 megapixels, at least one. Kept for the newest jobs on the demo printer that ask for it (`picture=1`), at most 20 and 60 MB, while the server runs, the answer to their print request says so (`picture`), none where printed labels are not kept (`history` is 0).",
+        "operationId": "getDemoPicture",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "description": "The `job` of the answer to the print request.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "404": {
+            "description": "No such job printed on the demo printer, no longer kept, printed labels are not kept, or it could not be made, `message` says which.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4563,6 +4620,10 @@
               "type": "integer"
             },
             "description": "Of a job on a sheet of several labels, e.g. `{\"sheet-l7160\": 7}`: the label of its sheet the next print on it goes on at, after this job and those before it, as `continue_at` of the printer settings in the printer status tells it; 1 where it takes a new sheet."
+          },
+          "picture": {
+            "type": "boolean",
+            "description": "`true` where the picture of what the job prints is kept, see `/labeldesigner/api/demo/{job_id}/picture.png`: for a job on the demo printer that asks for it (`picture=1`) while printed labels are kept."
           }
         }
       },
@@ -4802,6 +4863,11 @@
               "title": {
                 "type": "string",
                 "description": "The title of the job in the queue. Default: as before while it prints as before, else as it prints now, e.g., its first line."
+              },
+              "picture": {
+                "type": "integer",
+                "enum": [0, 1],
+                "description": "1: keep the picture of what the job prints on the demo printer, see `/labeldesigner/api/demo/{job_id}/picture.png`; the answer tells `picture`."
               },
               "source": {
                 "type": "string",
