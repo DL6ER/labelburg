@@ -84,6 +84,8 @@ def test_fill_in_and_print_without_leaving_the_gallery(editor):  # noqa: F811
         editor.press('#tplFields [data-blank="What"]', 'Enter')
     fields = sent(request.value)
     assert json.loads(fields['blanks'])['What'] == 'Peas'
+    # Its message offers no picture, none is kept
+    assert 'picture' not in fields
     # Still in the gallery, the blank empty for the next one
     editor.wait_for_function("() => document.querySelector('#tplFields [data-blank=\"What\"]').value === ''")
     assert editor.locator('.tpl').is_visible()
@@ -113,7 +115,9 @@ def test_ctrl_enter_in_the_text_prints_the_first_look(editor):  # noqa: F811
         editor.press('#tplText', 'Control+Enter')
     text = json.loads(sent(request.value)['text'])
     assert [(line['text'], line['size']) for line in text] == [('Tomato soup', '84')]
+    assert 'picture' not in sent(request.value)
     editor.wait_for_selector('#toast:has-text("Printed 1 label")')
+    assert editor.locator('#toast button').count() == 0
     # The text stays for another look, the gallery open
     assert editor.input_value('#tplText') == 'Tomato soup'
     # A blank is asked for first

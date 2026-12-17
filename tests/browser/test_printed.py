@@ -64,7 +64,7 @@ def test_labels_printed_anywhere_are_listed_and_printed_again_at_once(page, serv
     # Neither a date nor a number changes, it is printed without a question
     with page.expect_request('**/api/history/*/print') as request:
         page.click('#setHist .set-hrow >> nth=1 >> [data-again]')
-    assert sent(request.value) == {'as_before': '1', 'source': 'designer', 'printer': 'simulation', 'model': 'QL-800'}
+    assert sent(request.value) == {'as_before': '1', 'source': 'designer', 'picture': '1', 'printer': 'simulation', 'model': 'QL-800'}
     page.wait_for_selector('#toast:has-text("Printed 1 label: Flour")')
     page.wait_for_function("() => document.querySelectorAll('#setHist .set-hrow').length === 3")
     assert page.locator('#layer:visible').count() == 0

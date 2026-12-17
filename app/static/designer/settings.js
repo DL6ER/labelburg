@@ -570,7 +570,7 @@ function endsTest(p) {
     return Object.assign(d, { text: [L('TOP', 40, true, top), ask, L('BOTTOM', 40, true, bottom)] });
 }
 function testLabel(p) {
-    printJob({ title: 'Which end first', design: endsTest(p), values: {}, copies: 1, source: { kind: 'test' } }, entry => announce(entry, () => testLabel(p)), p);
+    printJob({ title: 'Which end first', design: endsTest(p), values: {}, copies: 1, source: { kind: 'test' }, picture: true }, entry => announce(entry, () => testLabel(p)), p);
 }
 
 // The list of printed labels shows the new one too

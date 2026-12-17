@@ -7,7 +7,7 @@ import {
     hasRoom, NO_ROOM, sizeName, isColorTape, isEndless, setImageColors, showPreview, redTape, isDieCut, runsAlong, setRunsAlong, flagOn, hasLength, hasFixedLength,
     placeEdit, madeDesign, flagLost, placed, tapeKnown, asksLength, thePrinter, isDemo, onTape, preview, dpiOf, dotsToMm, mmToDots, blanksOf, defaults,
     fieldType, blankChoices, startOf,
-    valuesNow, choicesMissing, printJob, entryName, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
+    valuesNow, choicesMissing, printJob, entryName, printedActions, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
     loadSaved, roomFrom, isSheet, withTotal, cutsOneStrip, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount
 } from './core.js';
@@ -1351,7 +1351,7 @@ export async function printNow() {
         updateActions();
     }
     try {
-        return await printJob({ title: E.title, design: madeDesign(E), values, copies: copies(), source: E.origin, ...list }, announce, S.printer,
+        return await printJob({ title: E.title, design: madeDesign(E), values, copies: copies(), source: E.origin, picture: true, ...list }, announce, S.printer,
             list.list ? answered : null);
     } finally {
         answered();
@@ -1363,7 +1363,7 @@ function announce(entry) {
     hideToast();
     const n = labelCount(entry), what = `${n} ${n === 1 ? 'label' : 'labels'}`;
     if (entry.state === 'printed') {
-        toast(`Printed ${what}: ${entryName(entry)}`, { label: 'Print again', run: () => printJob(Object.assign({}, entry), announce) });
+        toast(`Printed ${what}: ${entryName(entry)}`, printedActions(entry, () => printJob(Object.assign({}, entry, { picture: true }), announce)));
         return;
     }
     const maybe = entry.state === 'unknown', head = maybe ? 'Maybe not printed' : 'Not printed';

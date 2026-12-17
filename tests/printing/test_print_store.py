@@ -358,6 +358,16 @@ def test_waiting_jobs_print_after_a_restart_with_their_ids_in_their_order(server
     assert files(os.path.join(repo(server), print_store.QUEUE)) == []
 
 
+def test_a_job_on_the_demo_printer_keeps_its_picture_after_a_restart(server, tmp_path):
+    print_queue.stop()
+    answer = server.post(f'{API}/print', data=dict(LABEL, title='Jar', picture='1')).get_json()
+    assert answer['picture'] is True
+    server = restart(tmp_path)
+    assert ended(answer['job']).state == 'printed'
+    response = server.get(f'{API}/demo/{answer["job"]}/picture.png')
+    assert response.status_code == 200 and response.mimetype == 'image/png'
+
+
 def test_the_job_that_printed_at_a_restart_may_not_have_printed_and_holds_nothing(server, tmp_path, monkeypatch):
     started, release = holding(monkeypatch)
     first = server.post(f'{API}/print', data=dict(LABEL, title='First')).get_json()['job']

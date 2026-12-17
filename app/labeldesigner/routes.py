@@ -27,8 +27,8 @@ from werkzeug.exceptions import HTTPException
 from . import drivers
 from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, transports, usbip
 from .drivers.devices import flock_within, look_again
-from .printer import (BUSY, DEMO_NAME, NO_FEED, Drawn, PrinterQueue, configured_printers, cut_shortest, device_state, found_devices, found_model,
-                      get_ptr_status, is_simulation, status_of_printer, unknown_printers)
+from .printer import (BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICTURE_NOT_MADE, Drawn, PrinterQueue, clear_demo_pictures, configured_printers, cut_shortest, demo_picture, device_state,
+                      demo_epoch, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer, unknown_printers)
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
 from .dates import LANGUAGES as DATE_LANGUAGES
@@ -1076,6 +1076,8 @@ def _kept_list(lines: list, rows: list) -> dict:
 # The preview of a job in the queue, at most this many pixels on its long side
 PREVIEW_SIZE = 240
 MAX_TITLE_LENGTH = 200
+# The title in the file name of a picture saved, at most this many characters
+MAX_PICTURE_NAME = 80
 # Codes that hold more than a name, e.g., a password or a contact: they name
 # no job, a Wi-Fi code by its network alone
 HELD_CODES = re.compile(r'[\s\ufeff]*(?:BEGIN:V|MECARD:|OTPAUTH:|WIFI:)', re.IGNORECASE)
@@ -1084,10 +1086,13 @@ HELD_WITHIN = re.compile(r'(?<![^\s\ufeff])\ufeff*(?:BEGIN:V|MECARD:|OTPAUTH:|WI
 WIFI_FIELD = re.compile(r'([A-Za-z]+):((?:\\.|[^\\;])*);')
 # Where a job comes from as a request may tell it, the routes name the others
 TOLD_SOURCES = ('designer', 'mcp')
+# The kinds of jobs that print labels, not a calibration or a feed
+LABEL_JOBS = ('request', 'image')
 
 
 def _queued(printer: PrinterQueue, *, run, title: str, source: str, labels: int, recipe: dict, images: list = (),
-            drawn: Drawn | None = None, return_format=None, extra: dict | None = None, job_id: str | None = None, staged=None):
+            drawn: Drawn | None = None, return_format=None, extra: dict | None = None, job_id: str | None = None, staged=None,
+            picture: bool = False):
     """Add the job run() prints to the line of the printer and answer that it
     waits there. drawn is its first label as printer.check() drew it: the
     queue shows it, return_format png returns it as base64 (image) as made,
@@ -1103,9 +1108,12 @@ def _queued(printer: PrinterQueue, *, run, title: str, source: str, labels: int,
         preview = image_to_png_bytes(small, gray=gray)
         if return_format == 'png':
             image = base64.b64encode(image_to_png_bytes(drawn.image, gray=gray)).decode()
-    record = {'v': print_store.VERSION, 'id': job_id or uuid.uuid4().hex, 'queued_at': time.time(), 'source': source, 'title': title,
+    job_id = job_id or uuid.uuid4().hex
+    _picture_for(printer, job_id, title, recipe['kind'], picture)
+    record = {'v': print_store.VERSION, 'id': job_id, 'queued_at': time.time(), 'source': source, 'title': title,
               'labels': labels, 'state': 'waiting', 'printer': _printer_record(printer),
               'printer_name': _printer_name(printer.device_specifier, printer.model), 'images': len(images), **recipe,
+              **({'picture': True} if printer.picture else {}),
               **({'sheet': dict(run.sheet)} if getattr(run, 'sheet', None) else {})}
     on_disk = print_store.queued(record, images, preview, staged)
     try:
@@ -1121,7 +1129,7 @@ def _queued(printer: PrinterQueue, *, run, title: str, source: str, labels: int,
             return _line_full(printer, str(e))
         raise
     result = {'success': True, 'queued': True, 'job': job.id, 'state': job.told()['state'], 'start': print_queue.START, 'labels': labels, 'title': title,
-              'label_size': printer.label_size, **(extra or {})}
+              'label_size': printer.label_size, **({'picture': True} if printer.picture else {}), **(extra or {})}
     # Where its sheet goes on after it, as the status tells it: the label
     # designer asks where its next print starts without waiting for one
     if getattr(run, 'sheet', None):
@@ -1129,6 +1137,20 @@ def _queued(printer: PrinterQueue, *, run, title: str, source: str, labels: int,
     if image is not None:
         result['image'] = image
     return jsonify(result)
+
+
+def _picture_for(printer: PrinterQueue, job_id: str, title: str, kind: str, asked: bool):
+    """Keep the picture of what a job of labels prints on the demo printer
+    where asked and printed labels are kept."""
+    # Read first: pictures cleared after it are not kept
+    epoch = demo_epoch()
+    if asked and kind in LABEL_JOBS and is_simulation(printer.device_specifier) and _keeping():
+        printer.picture = (job_id, title, epoch)
+
+
+def _asked_picture() -> bool:
+    """Whether the request asks to keep the picture of what it prints, picture=1."""
+    return _requested('picture') in ('1', 1)
 
 
 def _printer_record(printer: PrinterQueue) -> dict:
@@ -1222,6 +1244,7 @@ def _print_restored(record: dict) -> str:
         # Not searched for since the start, the search may find it again
         get_ptr_status(current_app.config, _added_printers())
     printer = _rebuilt(record, *_printer(kept['device'], kept['model']))
+    _picture_for(printer, record['id'], record.get('title') or 'Label', record['kind'], bool(record.get('picture')))
     run = _noting_sheet(printer, record.get('labels') or 1, _SHEET_JOBS.get(record['id']))
     return {'calibration': printer.print_calibration, 'feed': printer.feed}.get(record['kind'], run)()
 
@@ -1626,7 +1649,7 @@ def _stored_job(data: dict) -> tuple[PrinterQueue, dict, bool, bool]:
 
 
 def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, collate: bool, high_res: bool, fast: bool,
-               return_format, named: str | None = None, listed: list | None = None, **stored):
+               return_format, named: str | None = None, listed: list | None = None, picture: bool = False, **stored):
     """Queue print_count copies of the label, of each of its images, see
     _copies(), to be printed. stored tells where the image of a stored label
     is, see load_label_images(). named is the saved label printed, kept with
@@ -1673,7 +1696,7 @@ def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, colla
                    recipe={'kind': 'request', 'data': data, 'order': order, 'asn': asn, 'high_res': high_res, 'fast': fast, 'named': named,
                            'copies': print_count, 'collate': collate, 'sizes': [size for _, size in kept], 'dates': _dates_set(),
                            'image_colors': colors, **({'list': kept_list} if kept_list else {})},
-                   images=[copy for copy, _ in kept], drawn=drawn, return_format=return_format, job_id=job_id, staged=staged)
+                   images=[copy for copy, _ in kept], drawn=drawn, return_format=return_format, job_id=job_id, staged=staged, picture=picture)
 
 
 DATE_SETTINGS = ('date_format', 'date_language')
@@ -2649,6 +2672,7 @@ def label_settings_route():
         return _refused('Saving the label settings', e, refusals.INVALID_INPUT)
     # Not kept from now on, those kept go too
     if changes.get('history') == '0':
+        clear_demo_pictures(queued_too=True)
         try:
             print_store.clear()
         except OSError as e:
@@ -3198,7 +3222,7 @@ def _entry_told(entry: dict) -> dict:
             'printer_name': entry.get('printer_name') or '', 'state': entry.get('state'), 'message': entry.get('message') or '',
             'preview': url_for('.history_preview', job_id=entry['id']) if print_store.preview_path(entry['id']) else None,
             'label_size': _entry_label_size(entry),
-            'again': entry.get('kind') in ('request', 'image') and print_store.images_kept(entry), 'again_asks': asks, 'open': request_kind}
+            'again': entry.get('kind') in LABEL_JOBS and print_store.images_kept(entry), 'again_asks': asks, 'open': request_kind}
 
 
 @bp.route('/api/history', methods=['GET'])
@@ -3225,6 +3249,27 @@ def history_preview(job_id):
     if path is None:
         return _fail(print_store.NO_SUCH_ENTRY, 404)
     return send_file(path, mimetype='image/png')
+
+
+@bp.route('/api/demo/<job_id>/picture.png', methods=['GET'])
+def demo_print_picture(job_id):
+    """What a job printed on the demo printer as one picture, to save: its
+    labels or pages one below the other."""
+    if not _keeping():
+        return _fail(print_store.NOT_KEPT, 404)
+    kept = demo_picture(job_id)
+    if kept is None:
+        return _fail(PICTURE_GONE, 404)
+    title, png = kept
+    if png is None:
+        return _fail(PICTURE_NOT_MADE, 404)
+    return send_file(io.BytesIO(png), mimetype='image/png', as_attachment=True, download_name=_picture_name(title))
+
+
+def _picture_name(title: str) -> str:
+    """The file name of a picture saved: its title, without what a file name cannot hold."""
+    name = re.sub(r'\s+', ' ', re.sub(r'[\\/:*?"<>|\x00-\x1f]', ' ', title)).strip(' .')[:MAX_PICTURE_NAME].rstrip(' .')
+    return (name or 'Label') + '.png'
 
 
 @bp.route('/api/history/<job_id>/label', methods=['GET'])
@@ -3286,7 +3331,7 @@ def history_print(job_id):
     entry, refused = _history_entry(job_id)
     if refused:
         return refused
-    if entry.get('kind') not in ('request', 'image') or not print_store.images_kept(entry):
+    if entry.get('kind') not in LABEL_JOBS or not print_store.images_kept(entry):
         return _fail(print_store.NO_IMAGE, 409)
     try:
         as_before = _whole_or(_requested('as_before'), 1) != 0
@@ -3350,7 +3395,8 @@ def history_print(job_id):
     # Named as before, unless the request names it, else as it printed now
     title = _job_title(data, drawn, fallback=entry.get('title') or 'Label') if _requested('title') is not None or not title else title
     return _queued(printer, run=_noting_sheet(printer, len(printer.images())), title=title, source=_job_source('api'),
-                   labels=len(printer.images()), recipe=recipe, images=kept, drawn=drawn, return_format=_requested('return_format'))
+                   labels=len(printer.images()), recipe=recipe, images=kept, drawn=drawn, return_format=_requested('return_format'),
+                   picture=_asked_picture())
 
 
 def _image_job_again(entry: dict, images: list, copies: int) -> tuple[PrinterQueue, dict, list]:
@@ -3385,6 +3431,7 @@ def _image_job_again(entry: dict, images: list, copies: int) -> tuple[PrinterQue
 @bp.route('/api/history/clear', methods=['POST'])
 def history_clear():
     """Remove every label printed from the list, with its images."""
+    clear_demo_pictures()
     try:
         print_store.clear()
     except OSError as e:
@@ -3436,6 +3483,9 @@ def print_label():
         printer.leaves_first = _leaves_first(values.get('leaves_first'))
         # A label for each line of a list, else today's print
         listed = print_list.parse(values.pop('list', ''), _max_count(values['label_size']))
+        # Not kept with the label printed
+        picture = _asked_picture()
+        values.pop('picture', None)
     except HTTPException:
         raise
     except PrinterUnreachable as e:
@@ -3444,7 +3494,7 @@ def print_label():
         return _refused('Print job', e, refusals.PRINT_FAILED)
     # Every uploaded image, not only the first
     return _print_job(printer, values, request.files, print_count, collate, high_res, fast, request.values.get('return_format'),
-                      listed=listed)
+                      listed=listed, picture=picture)
 
 
 def _log_refused_request(what: str, error: Exception):

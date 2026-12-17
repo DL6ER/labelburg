@@ -73,14 +73,15 @@ export function queueBack() {
     const q = $('#queue');
     if (q) q.hidden = !q.childElementCount || !$('#toast').hidden;
 }
+// action: { label, run } or a list of them
 export function toast(text, action, ms = 0) {
-    const el = $('#toast');
-    el.innerHTML = `<span>${esc(text)}</span>` + (action ? `<button class="tbtn" type="button">${esc(action.label)}</button>` : '');
+    const el = $('#toast'), actions = !action ? [] : Array.isArray(action) ? action : [action];
+    el.innerHTML = `<span>${esc(text)}</span>` + actions.map(a => `<button class="tbtn" type="button">${esc(a.label)}</button>`).join('');
     el.hidden = false;
     queueBack();
-    if (action) el.querySelector('button').onclick = () => { el.hidden = true; queueBack(); action.run(); };
+    $$('button', el).forEach((b, i) => b.onclick = () => { el.hidden = true; queueBack(); actions[i].run(); });
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; queueBack(); }, ms || (action ? 6000 : 3500));
+    toastTimer = setTimeout(() => { el.hidden = true; queueBack(); }, ms || (actions.length ? 6000 : 3500));
     return ++toastId;
 }
 // Given an id, a message shown after that one stays
@@ -1279,6 +1280,8 @@ export async function printJob(job, onDone, printer = S.printer, onAccepted = nu
             const name = job.name || (!worded && job.title !== 'New label' ? job.title : '');
             if (name) form.set('title', name);
             form.set('source', 'designer');
+            // Its message offers to save the picture of what it printed, kept where the server can
+            if (job.picture && isDemo(printer)) form.set('picture', '1');
             if (start) form.set('sheet_start', String(start));
             if (job.list) form.set('list', job.list);
             return ['/print', form];
@@ -1330,7 +1333,7 @@ async function sendJob(entry, printer, request, onDone, onAccepted = null, turn 
         } else if (data.job && data.state !== 'printed') {
             // Queued: followed until its outcome is known. The server answers
             // waiting also for one about to print, so behind says which waits.
-            Object.assign(entry, { job: data.job, start: data.start, seen: data.state, seenAt: Date.now() });
+            Object.assign(entry, { job: data.job, start: data.start, picture: !!data.picture, seen: data.state, seenAt: Date.now() });
             saveHistory();
             if (onAccepted) onAccepted(entry);
             if (behind && data.state === 'waiting') toast(`Added ${entryName(entry)} to the queue`);
@@ -1338,7 +1341,7 @@ async function sendJob(entry, printer, request, onDone, onAccepted = null, turn 
             await followJob(entry);
         } else {
             // Printed already, e.g. on the demo printer: its job names it in the printed labels
-            Object.assign(entry, { state: 'printed' }, data.job ? { job: data.job, start: data.start } : {});
+            Object.assign(entry, { state: 'printed' }, data.job ? { job: data.job, start: data.start, picture: !!data.picture } : {});
             if (onAccepted) onAccepted(entry);
         }
     } catch (e) {
@@ -1464,13 +1467,37 @@ export function printAgain(h, onDone = announcePrint) {
     // Tried again, a print on a sheet goes on after the labels used meanwhile
     const again = h.sheet && h.state !== 'printed' ? { sheetStart: 'next' } : {};
     const list = h.list ? { list: h.list } : {};
-    return printJob({ title: h.title, design: h.design, values: h.values, copies: h.copies, source: h.source, ...list, ...again }, onDone);
+    return printJob({ title: h.title, design: h.design, values: h.values, copies: h.copies, source: h.source, picture: true, ...list, ...again }, onDone);
+}
+// What a job printed on the demo printer, as one picture the server makes,
+// saved as a file on a press under the name the server gives it, which
+// holds no quotes
+export async function savePicture(entry) {
+    try {
+        const r = await fetch(`${API}/demo/${encodeURIComponent(entry.job)}/picture.png`);
+        if (!r.ok) { toast((await r.json().catch(() => ({}))).message || UNREACHABLE); return; }
+        const told = r.headers.get('Content-Disposition') || '', utf8 = /filename\*=UTF-8''([^;]+)/i.exec(told), plain = /filename=(?:"([^"]*)"|([^;\s]+))/i.exec(told);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(await r.blob());
+        a.download = utf8 ? decodeURIComponent(utf8[1]) : plain ? plain[1] ?? plain[2] : 'Label.png';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    } catch (e) {
+        toast(UNREACHABLE);
+    }
+}
+// The actions of the message that a label printed: where the server keeps
+// the picture of what it printed (the demo printer), saving it as well
+export function printedActions(entry, again) {
+    const actions = [{ label: 'Print again', run: again }];
+    if (entry.job && entry.picture && S.settings.history !== '0') actions.push({ label: 'Save picture', run: () => savePicture(entry) });
+    return actions;
 }
 export function announcePrint(entry, again = () => printAgain(entry)) {
     if (untold(entry)) return;
     hideToast();
     const n = labelCount(entry);
-    if (entry.state === 'printed') toast(`Printed ${n === 1 ? '1 label' : `${n} labels`}: ${entryName(entry)}`, { label: 'Print again', run: again });
+    if (entry.state === 'printed') toast(`Printed ${n === 1 ? '1 label' : `${n} labels`}: ${entryName(entry)}`, printedActions(entry, again));
     else if (entry.state === 'unknown') toast(`Maybe not printed: ${entry.message}`, { label: 'Print again', run: again }, 10000);
     else toast(`Not printed: ${entry.message}`, { label: 'Try again', run: again }, 10000);
 }
@@ -1524,6 +1551,7 @@ async function sendAgain(h, asBefore, onDone, opts = {}) {
         const entry = Object.assign(newEntry(printer, opts.copies || h.labels), { title: h.title }, start ? { sheet: true } : {});
         return await sendJob(entry, printer, () => {
             const form = new URLSearchParams({ as_before: asBefore ? '1' : '0', source: 'designer' });
+            if (isDemo(printer)) form.set('picture', '1');
             if (printer && printer.path) form.set('printer', printer.path);
             if (printer && printer.model) form.set('model', printer.model);
             if (opts.copies) form.set('print_count', String(opts.copies));
