@@ -27,7 +27,7 @@ from werkzeug.exceptions import HTTPException
 from . import drivers
 from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, transports, usbip
 from .drivers.devices import flock_within, look_again
-from .printer import (BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICTURE_NOT_MADE, Drawn, PrinterQueue, clear_demo_pictures, configured_printers, cut_shortest, demo_picture, device_state,
+from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICTURE_NOT_MADE, Drawn, PrinterQueue, clear_demo_pictures, configured_printers, cut_shortest, demo_picture, device_state,
                       demo_epoch, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer, unknown_printers)
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
@@ -3536,6 +3536,8 @@ def _told_model(device: str) -> str:
     told = state.get('model', 'Unknown')
     if told == 'Unknown' and state.get('status_type') == devices.BUSY_STATUS_TYPE:
         raise PrinterUnreachable(BUSY)
+    if told == 'Unknown' and state.get('status_type') == devices.ASKING_STATUS_TYPE:
+        raise PrinterUnreachable(BRIEFLY_BUSY)
     # The answer tells the tape as well, see _loaded_tape()
     g.told_states = {device: state}
     return told

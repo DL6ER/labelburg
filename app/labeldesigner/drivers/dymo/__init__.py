@@ -192,11 +192,9 @@ class Dymo(Driver):
         if name := self.device_name(device):
             state['device_name'] = name
         key = devices.lock_key(device)
-        with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:
+        with devices.device_lock(device, timeout=progress.status_wait(device), query=True) as acquired:
             if not acquired:
-                state.update(devices.status_cache.get(key, {}))
-                state.update({'errors': [], 'status_type': devices.BUSY_STATUS_TYPE, 'phase_type': 'Printing state'})
-                return state
+                return devices.busy_state(device, state)
             answer_key = _answer_key(device)
 
             def ask():

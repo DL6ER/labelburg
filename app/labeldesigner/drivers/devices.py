@@ -34,19 +34,23 @@ LOCK_DIR = tempfile.gettempdir()
 # printer before it gives up
 DEVICE_LOCK_TIMEOUT = 10
 
-# Seconds a status query waits for the printer. A bit longer than a status
-# query itself may take, so that two queries do not get in each other's way.
-# If the printer is still locked after that, a print job is running.
+# Seconds a status query waits for the printer, a bit longer than one may
+# take. Still locked after that, a job prints, unless another status query of
+# this server asks it, see busy_state().
 STATUS_LOCK_TIMEOUT = 2.5
+# Seconds between tries to lock a printer
+LOCK_POLL = 0.05
 BUSY_STATUS_TYPE = 'Printing'
+# A printer another status query asks, see busy_state()
+ASKING_STATUS_TYPE = 'Asking the printer'
+# Those of a printer told without asking it
+HELD_STATUS_TYPES = (BUSY_STATUS_TYPE, ASKING_STATUS_TYPE)
 # A network printer that is stopped without telling why, e.g. a QL-810W
 # briefly at the end of every job
 STOPPED_STATUS_TYPE = 'Stopped'
 # A printer that did not answer the status query, see failed_printer_state()
 FAILED_STATUS_TYPE = 'Error'
 
-_fallback_locks = {}
-_fallback_locks_guard = threading.Lock()
 # The last status of each printer, by lock key
 status_cache = {}
 
@@ -177,9 +181,23 @@ def set_state(status: dict, printing: bool, stopped: bool):
 
 def busy_state(device_specifier: str, base: dict) -> dict:
     """Status of a printer a job holds: its last status, else base, in the
-    state of the job. Errors from before the job no longer apply."""
-    state = dict(status_cache.get(lock_key(device_specifier), base))
+    state of the job, without errors from before; as being asked where this
+    thread gave up waiting for it as a status query held it, see _locked()."""
+    key = lock_key(device_specifier)
+    if _refused_by_query(key):
+        return asking_state(device_specifier, base.get('model', 'Unknown'), base)
+    state = dict(status_cache.get(key, base))
     state.update({'errors': [], 'status_type': BUSY_STATUS_TYPE, 'phase_type': 'Printing state'})
+    return state
+
+
+def asking_state(device_specifier: str, model: str, base: dict | None = None) -> dict:
+    """Status of a printer being asked: as it was last over what base tells
+    without asking it, see last_known(), but without errors or a job."""
+    state = {**(base or {}), **status_cache.get(lock_key(device_specifier), {})}
+    state.pop('job', None)
+    state.update((name, value) for name, value in last_known(device_specifier, model).items() if value is not None or name not in state)
+    state.update(errors=[], status_type=ASKING_STATUS_TYPE, phase_type='Unknown')
     return state
 
 
@@ -642,50 +660,123 @@ def flock_within(fd: int, timeout: float, shared: bool = False) -> bool:
         except BlockingIOError:
             if time.monotonic() >= deadline:
                 return False
-            time.sleep(0.05)
+            time.sleep(LOCK_POLL)
+
+
+class _Slot:
+    """A lock slot of this process: its waking, the thread and printer of the
+    status query holding it, the jobs waiting and its lock without a file."""
+
+    def __init__(self):
+        self.guard = threading.Condition()
+        self.holder: tuple[int, str] | None = None
+        # The printer each thread last gave up on while a status query held it
+        self.refused: dict[int, str] = {}
+        self.jobs = 0
+        self.lock = threading.Lock()
+
+
+_slots: dict[str, _Slot] = {}
+_slots_guard = threading.Lock()
+
+
+class _SlotLock:
+    """The lock of a slot: its lock file, else one within this process."""
+
+    def __init__(self, slot: str):
+        with _slots_guard:
+            self.slot = _slots.setdefault(slot, _Slot())
+        self.fd = _open_lock_file(slot)
+        self.taken = False
+
+    def take(self) -> bool:
+        """Whether it took the lock, without waiting."""
+        if self.fd is not None:
+            try:
+                self.taken = flock_within(self.fd, 0)
+                return self.taken
+            except OSError as e:
+                # e.g. ENOLCK on file systems without flock() support
+                logger.warning('Cannot lock lock file, locking within this process only: %s', e)
+                os.close(self.fd)
+                self.fd = None
+        self.taken = self.slot.lock.acquire(blocking=False)
+        return self.taken
+
+    def let_go(self, key: str):
+        """Release it and wake those waiting, its status query no longer
+        holding it."""
+        with self.slot.guard:
+            # Another holds it as well where one lock file could not be opened
+            if self.taken and self.slot.holder == (threading.get_ident(), key):
+                self.slot.holder = None
+            if self.fd is not None:
+                # Closing the file releases the lock
+                os.close(self.fd)
+            elif self.taken:
+                self.slot.lock.release()
+            self.slot.guard.notify_all()
+
+
+def _locked(lock: _SlotLock, key: str, timeout: float, query: bool, job: bool) -> bool:
+    """Whether lock was taken within timeout seconds, as a status query where
+    query. Woken once it is let go within this server, it tries again where
+    another process may hold it."""
+    slot, me = lock.slot, threading.get_ident()
+    deadline = time.monotonic() + timeout
+    # Counted as waiting: a connection set up gives way to it, see wanted()
+    with _waiting_for(key), slot.guard:
+        slot.refused.pop(me, None)
+        slot.jobs += job
+        try:
+            while True:
+                # Told as printing at once: the job waiting goes first
+                if query and slot.jobs:
+                    return False
+                if lock.take():
+                    if query:
+                        slot.holder = (me, key)
+                    return True
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    thread, asked = slot.holder or (None, None)
+                    if query and thread not in (None, me) and asked == key:
+                        slot.refused[me] = key
+                    return False
+                slot.guard.wait(left if lock.fd is None else min(left, LOCK_POLL))
+        finally:
+            slot.jobs -= job
+
+
+def _refused_by_query(key: str) -> bool:
+    """Whether this thread last gave up waiting for the printer of key as
+    another status query of this server held it, see _locked()."""
+    with _slots_guard:
+        slot = _slots.get(_lock_slot(key))
+    if slot is None:
+        return False
+    with slot.guard:
+        return slot.refused.get(threading.get_ident()) == key
 
 
 @contextlib.contextmanager
-def device_lock(device_specifier: str, timeout: float | None = None):
+def device_lock(device_specifier: str, timeout: float | None = None, job: bool = False, query: bool = False):
     """Serialize access to a printer device.
 
     The kernel allows only one open handle per USB printer, so a status query
     during a print job (or the other way round) fails with "Device or resource
     busy". A lock file is used so that this also works across several worker
     processes. Waits at most timeout seconds (default DEVICE_LOCK_TIMEOUT,
-    0 = do not wait) and yields whether the lock was acquired."""
+    0 = do not wait) and yields whether the lock was acquired. A job goes
+    first, a status query waits for another one, see _locked()."""
     if timeout is None:
         timeout = DEVICE_LOCK_TIMEOUT
     key = lock_key(device_specifier)
-    slot = _lock_slot(key)
-    fd = _open_lock_file(slot)
-    if fd is not None:
-        try:
-            with _waiting_for(key):
-                acquired = flock_within(fd, timeout)
-        except OSError as e:
-            # e.g. ENOLCK on file systems without flock() support
-            logger.warning('Cannot lock lock file, locking within this process only: %s', e)
-            os.close(fd)
-            fd = None
-
-    if fd is None:
-        with _fallback_locks_guard:
-            lock = _fallback_locks.setdefault(slot, threading.Lock())
-        with _waiting_for(key):
-            acquired = lock.acquire(timeout=timeout) if timeout > 0 else lock.acquire(blocking=False)
-        try:
-            yield acquired
-        finally:
-            if acquired:
-                lock.release()
-        return
-
+    lock = _SlotLock(_lock_slot(key))
     try:
-        yield acquired
+        yield _locked(lock, key, timeout, query, job)
     finally:
-        # Closing the file releases the lock
-        os.close(fd)
+        lock.let_go(key)
 
 
 # Errors of a device file or USB device without a printer behind it
@@ -798,10 +889,16 @@ def log_unanswered(device_specifier: str, error: Exception):
 
 
 def failed_printer_state(device_specifier: str, error: Exception, model: str = 'Unknown') -> dict:
-    """Status of a printer that did not answer the status query: model,
-    media and name from its last answer, if there was one, else the name of
-    its device ID, and the error; of one that refused it, see Refused, as of
-    one that answered with that error."""
+    """Status of a printer that did not answer the status query: as
+    last_known() tells it, with the error; of one that refused it, see
+    Refused, as of one that answered with that error."""
+    return dict(last_known(device_specifier, model), errors=[unanswered(error)],
+                status_type=status_type([error.reason]) if isinstance(error, Refused) else FAILED_STATUS_TYPE, phase_type='Unknown')
+
+
+def last_known(device_specifier: str, model: str = 'Unknown') -> dict:
+    """Model, media and name of a printer from its last answer, if there was
+    one, else the name of its device ID."""
     known = status_cache.get(lock_key(device_specifier), {})
     state = {
         'path': device_specifier,
@@ -812,9 +909,6 @@ def failed_printer_state(device_specifier: str, error: Exception, model: str = '
         'media_type': known.get('media_type'),
         'red_roll': known.get('red_roll'),
         'colors': known.get('colors') or {},
-        'errors': [unanswered(error)],
-        'status_type': status_type([error.reason]) if isinstance(error, Refused) else FAILED_STATUS_TYPE,
-        'phase_type': 'Unknown',
     }
     name = known.get('device_name')
     if not name:

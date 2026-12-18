@@ -215,11 +215,9 @@ class Tspl(Driver):
         cached = devices.status_cache.get(key)
         if _asked_lately(key):
             return dict(cached) if cached else state
-        with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:
+        with devices.device_lock(device, timeout=progress.status_wait(device), query=True) as acquired:
             if not acquired:
-                state.update(devices.status_cache.get(key, {}))
-                state.update({'errors': [], 'status_type': devices.BUSY_STATUS_TYPE, 'phase_type': 'Printing state'})
-                return state
+                return devices.busy_state(device, state)
             # A query that waited for the printer takes the answer of the one before
             cached = devices.status_cache.get(key)
             if _asked_lately(key):

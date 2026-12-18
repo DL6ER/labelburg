@@ -402,7 +402,7 @@ class Niimbot(Driver):
         known = _told_models.get(devices.lock_key(device))
         if devices.lock_key(device) in _to_ask and known and known[0] and known[0] not in models.PRINTED:
             return self._refused(device, model, known[0])
-        with devices.device_lock(device, timeout=progress.status_wait(device)) as acquired:
+        with devices.device_lock(device, timeout=progress.status_wait(device), query=True) as acquired:
             if not acquired:
                 return devices.busy_state(device, network_status(device, model))
             with protocol.connect(device, _over_le(model)) as c:

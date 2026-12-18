@@ -115,7 +115,7 @@ def test_device_id_is_read_once_for_all_drivers(monkeypatch, device):
     (drivers.PUQU, 'bt://CD:AC:BB:E0:46:4C', 'PUQU/Q00'), (drivers.NIIMBOT, 'bt://CD:AC:BB:E0:46:4C', 'Niimbot/B1'),
     (drivers.TSPL, 'tcp://192.0.2.1', 'TSC/TSPL')])
 def test_printer_a_job_holds_is_told_as_printing(monkeypatch, driver, device, model):
-    monkeypatch.setattr(devices, 'device_lock', lambda device, timeout=None: contextlib.nullcontext(False))
+    monkeypatch.setattr(devices, 'device_lock', lambda device, timeout=None, **kind: contextlib.nullcontext(False))
     busy = {'errors': [], 'status_type': devices.BUSY_STATUS_TYPE, 'phase_type': 'Printing state'}
     # Never asked before: the model as configured
     state = driver.status(device, model)

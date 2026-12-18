@@ -38,7 +38,7 @@ def query_status(device_specifier: str) -> dict:
     key = devices.lock_key(device_specifier)
     where = target(device_specifier)
     # A job of this server holds the printer, it tells the stage right away
-    with devices.device_lock(device_specifier, timeout=progress.status_wait(device_specifier)) as acquired:
+    with devices.device_lock(device_specifier, timeout=progress.status_wait(device_specifier), query=True) as acquired:
         if acquired:
             config, status = protocol.get_state(*where)
             state = network_status(device_specifier, config['model'] or MODEL)

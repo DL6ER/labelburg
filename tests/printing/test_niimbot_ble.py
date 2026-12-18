@@ -894,7 +894,7 @@ def test_b1_on_bluetooth_le_asked_first_after_a_look_for_printers_gives_way(b1, 
     devices.look_again()
     with connecting_meanwhile():
         told = b1.get(followed).get_json()['printers'][0]
-    assert (told['status_type'], told['errors'], le.tries) == (printer.ASKING, [], 1)
+    assert (told['status_type'], told['errors'], le.tries) == (devices.ASKING_STATUS_TYPE, [], 1)
     assert b1.get(followed).get_json()['printers'][0]['errors'] == [] and le.tries == 2
 
 
