@@ -1,9 +1,9 @@
-"""Niimbot thermal printers for die-cut labels on Bluetooth and USB
-(protocol.py): the D110_M, the B1 and the models niimbluelib prints, with
-the commands it sends them, see models.py. They have no cutter, the labels
-are torn off. A model whose print task niimbluelib picks by the protocol
-version of the printer is refused where it picks none, e.g. a B18 before
-version 4."""
+"""Niimbot thermal printers for die-cut labels on Bluetooth and USB, the K3W
+also on the network (protocol.py): the D110_M, the B1 and the models
+niimbluelib prints, with the commands it sends them, see models.py. They
+have no cutter, the labels are torn off. A model whose print task
+niimbluelib picks by the protocol version of the printer is refused where it
+picks none, e.g. a B18 before version 4."""
 
 import logging
 import re
@@ -39,6 +39,8 @@ SIZES = ((12, 22), (12, 40), (14, 22), (14, 40), (14, 60), (15, 30), (15, 50))
 # Those sold for the B1, which it prints on 48 mm of. The other models
 # take those of the D11 or the B1 by the width of their printhead.
 B1_SIZES = ((40, 20), (40, 30), (40, 80), (50, 30), (50, 50), (50, 70), (50, 80))
+# Wider ones, for the models whose printhead is as wide, e.g. 80 mm of a K3
+WIDE_SIZES = ((60, 40), (70, 50), (80, 50), (100, 50), (100, 70), (100, 100), (100, 150))
 # Round labels, by their diameter in mm
 B1_ROUND = (50,)
 # Rolls of several labels to a page, printed as the whole page: the width and
@@ -146,15 +148,16 @@ def _page(width: int, length: int, across: int, along: int, gap: float, model: s
 
 
 def _rolls(model: str) -> list[Label]:
-    """The labels of the rolls a model takes: those of the D11 on a
-    printhead up to 25 mm wide, else those of the B1, its pages of several
-    labels on the B1 only, the only model they were printed on."""
-    dpi = models.BY_NAME[model].dpi
-    if HEADS[model] / dpi * 25.4 <= 25:
+    """The labels of the rolls a model takes: the D11's up to 25 mm of
+    printhead, else the B1's (its pages on the B1 only), and wider ones as
+    wide as the printhead."""
+    head = HEADS[model] / models.BY_NAME[model].dpi * 25.4
+    if head <= 25:
         return [_label(width, length, model) for width, length in SIZES]
     return ([_label(width, length, model) for width, length in B1_SIZES]
             + [_label(d, d, model, FormFactor.ROUND_DIE_CUT) for d in B1_ROUND]
-            + [_page(*page, model) for page in B1_PAGES if model == 'Niimbot/B1'])
+            + [_page(*page, model) for page in B1_PAGES if model == 'Niimbot/B1']
+            + [_label(width, length, model) for width, length in WIDE_SIZES if width <= head])
 
 
 def _labels() -> tuple[Label, ...]:
@@ -206,7 +209,8 @@ def _bluetooth_name(model: models.Model) -> re.Pattern:
 # Those whose sequence is picked by their protocol version may get none
 REFUSALS = (tuple(models.other_model(model) for model in models.PRINTED)
             + tuple(models.cannot_print(model) for model in models.MODELS
-                    if model not in models.PRINTED or not model.sequence))
+                    if model not in models.PRINTED or not model.sequence)
+            + tuple(models.not_on_network(model) for model in models.PRINTED if 'tcp' not in model.connections))
 # The names of the models where they differ from their ids, e.g. B1 Pro
 SHOWN_AS = {model.name: f'Niimbot/{model.shown}' for model in models.PRINTED if model.shown != model.short}
 BLUETOOTH_NAMES = {_bluetooth_name(model): model.name for model in models.PRINTED if model.name in _LE}
@@ -268,12 +272,14 @@ class Niimbot(Driver):
     # As texts name them, e.g. Niimbot B1 Pro for Niimbot/B1_PRO
     names = {model: shown.replace('/', ' ') for model, shown in SHOWN_AS.items()}
     # bt://<MAC>[/<RFCOMM channel>], a B1 also on USB: usblp on Linux, else
-    # through PyUSB, e.g. usb://0x3513:0x0002
+    # through PyUSB, e.g. usb://0x3513:0x0002, a K3W also on the network
     device_patterns = (re.compile(r'bt://([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(/\d+)?'),
                        re.compile(r'(file://)?/dev/usb/lp\w+'),
-                       re.compile(r'usb://0x3513:0x[0-9a-fA-F]{4}(/[A-Za-z0-9_-]+)?'))
+                       re.compile(r'usb://0x3513:0x[0-9a-fA-F]{4}(/[A-Za-z0-9_-]+)?'),
+                       *devices.TCP_PATTERNS)
     errors = (OSError, protocol.NiimbotError)
-    # A job asks the model ID first, see send()
+    # A job asks the printer before it prints, its model ID or on the network
+    # its heartbeat, see send()
     answers_first = True
     refusals = (calibration.KIND_MESSAGE, *REFUSALS)
     # The models on Bluetooth LE by their names, a printer that leaves its
@@ -373,11 +379,21 @@ class Niimbot(Driver):
     def calibration_example(self, kind, label_size=''):
         return calibration.example(kind)
 
+    def device_refused(self, device, model):
+        # The network reaches only the K3W
+        known = models.BY_NAME.get(model)
+        if device.startswith('tcp://') and known is not None and 'tcp' not in known.connections:
+            return models.not_on_network(known)
+        return ''
+
     def found_on_bluetooth(self, device):
         # Other models advertise the service too: it counts only without a name
         name = device.get('name')
         named = {model for pattern, model in self.bluetooth_names.items() if re.fullmatch(pattern, name or '')}
         if name and not named:
+            return None
+        if any(not models.BY_NAME[model].named_alone for model in named) \
+                and protocol.NIIMBOT_SERVICE not in device.get('services', ()):
             return None
         found = super().found_on_bluetooth(device)
         # One whose name is a guess is asked for its model, see _status()
@@ -399,9 +415,11 @@ class Niimbot(Driver):
         return self.noted_status(device, lambda: self.bluetooth_status(device, lambda: self._status(device, model), fresh, le), fresh)
 
     def _status(self, device, model):
+        if refused := self.device_refused(device, model):
+            return self._refused(device, model, refused)
         known = _told_models.get(devices.lock_key(device))
         if devices.lock_key(device) in _to_ask and known and known[0] and known[0] not in models.PRINTED:
-            return self._refused(device, model, known[0])
+            return self._refused(device, model, models.cannot_print(known[0]))
         with devices.device_lock(device, timeout=progress.status_wait(device), query=True) as acquired:
             if not acquired:
                 return devices.busy_state(device, network_status(device, model))
@@ -411,7 +429,7 @@ class Niimbot(Driver):
                     named = _told(c, device, STATUS_LOST)
                     if named is not None:
                         if named not in models.PRINTED:
-                            return self._refused(device, model, named)
+                            return self._refused(device, model, models.cannot_print(named))
                         model = named.name
                 # Its model IDs read the lid either way round, e.g. a D110's
                 elif model in models.BY_NAME and models.lid_differs(models.BY_NAME[model]):
@@ -422,10 +440,10 @@ class Niimbot(Driver):
                 serial = self._serial(c, device, model)
         return self._keep(device, model, told['heartbeat'], told['roll'], serial)
 
-    def _refused(self, device, model, told: models.Model) -> dict:
-        """The state of a printer of a model Labelburg cannot print on."""
+    def _refused(self, device, model, reason: str) -> dict:
+        """The state of a printer Labelburg does not print on, for reason."""
         state = network_status(device, model)
-        state.update({'media_type': 'Die-cut labels', 'errors': [models.cannot_print(told)]})
+        state.update({'media_type': 'Die-cut labels', 'errors': [reason]})
         state['status_type'] = devices.status_type(state['errors'])
         devices.status_cache[devices.lock_key(device)] = state
         return state
@@ -450,7 +468,8 @@ class Niimbot(Driver):
             try:
                 told[step] = getattr(protocol, step)(c, send=not waiting, wait=OWED_WAIT if waiting else None, **asked)
             except protocol.NoAnswer:
-                if _beeps(device):
+                # On the network each status query connects anew, an answer owed does not come
+                if _beeps(device) or device.startswith('tcp://'):
                     raise
                 _owed[device] = (step, owed[1], silent) if waiting else (step, now, silent)
                 if silent or devices.lock_key(device) not in devices.status_cache:
@@ -522,9 +541,13 @@ class Niimbot(Driver):
         # A page of several labels is printed as one
         size = next((size for size in LABELS if size.identifier == queue.label_size), None)
         what = 'page' if size and size.pieces[0] * size.pieces[1] > 1 else 'label'
+        if refused := self.device_refused(device, model):
+            return refused
         # It asks the printer itself, and may read the answer owed
         _owed.pop(device, None)
         try:
+            if device.startswith('tcp://'):
+                return self._on_network(device, model, job)
             with protocol.connect(device, _over_le(model)) as c:
                 told_id = protocol.model_id(c)
                 told = models.BY_ID.get(told_id)
@@ -538,18 +561,13 @@ class Niimbot(Driver):
                     sequence = models.sequence(known, protocol.protocol_version(c))
                     if not sequence:
                         return models.cannot_print(known)
-                # What the status keeps is updated, e.g. another roll
-                beat = protocol.heartbeat(c, inverted=_lid_inverted(device, model))
-                loaded = protocol.roll(c)
-                state = self._keep(device, model, beat, loaded, self._serial(c, device, model))
-                self.answered(device, state)
-                if state['errors']:
-                    devices.note_answer(device)
-                    return state['errors'][0]
-                label_type = loaded['type'] if loaded else protocol.WITH_GAPS
+                refused, label_type = self._before_job(c, device, model)
+                if refused:
+                    return refused
                 progress.counting(device)
                 for i, rows in enumerate(job):
-                    protocol.print_label(c, rows, label_type, sequence, known.density[2], known.dots, known.exact)
+                    protocol.print_label(c, rows, label_type, sequence, known.density[2], known.dots, known.exact,
+                                         known.indexed, known.merged)
                     progress.printed(device, i + 1)
             devices.note_answer(device)
         except protocol.NiimbotError as e:
@@ -560,6 +578,8 @@ class Niimbot(Driver):
                 return 'The printer does not answer'
             if isinstance(e, protocol.NoTag):
                 return 'The printer prints only on Niimbot rolls with their RFID tag'
+            if isinstance(e, protocol.Busy):
+                return devices.JOB_BUSY
             if isinstance(e, protocol.NotPrinted):
                 return f'The printer did not tell that it printed the {what}'
             return protocol.reason(e) or f'The printer refused the {what}, the log of the server names the reason'
@@ -569,6 +589,44 @@ class Niimbot(Driver):
             devices.note_answer(device, e)
             self.ask_again(device)
             return devices.not_sent(e)
+        return ''
+
+    def _before_job(self, c, device, model) -> tuple[str, int]:
+        """What keeps the printer from printing a job, empty for nothing, and
+        the label type of its roll. What the status keeps is updated, e.g.
+        another roll."""
+        beat = protocol.heartbeat(c, inverted=_lid_inverted(device, model))
+        loaded = protocol.roll(c)
+        state = self._keep(device, model, beat, loaded, self._serial(c, device, model))
+        self.answered(device, state)
+        if state['errors']:
+            devices.note_answer(device)
+            return state['errors'][0], protocol.WITH_GAPS
+        return '', loaded['type'] if loaded else protocol.WITH_GAPS
+
+    def _on_network(self, device, model, job) -> str:
+        """Each label on a connection of its own as niimbot-k3w-tcp prints
+        copies, the first once another app's label printed."""
+        known = models.BY_NAME[model]
+        # Its time left is told once it prints
+        progress.paused(device, None)
+        for i, rows in enumerate(job):
+            with protocol.connect(device) as c:
+                if i:
+                    try:
+                        protocol.until_idle(c, protocol.BUSY_WAIT)
+                    except protocol.Busy as e:
+                        raise protocol.NotPrinted('the label before still feeds out') from e
+                else:
+                    refused, label_type = self._before_job(c, device, model)
+                    if refused:
+                        return refused
+                    protocol.until_idle(c, protocol.BUSY_WAIT)
+                    progress.resumed(device)
+                    progress.counting(device)
+                protocol.print_on_network(c, rows, label_type, known.density[2], known.dots)
+                progress.printed(device, i + 1)
+        devices.note_answer(device)
         return ''
 
 

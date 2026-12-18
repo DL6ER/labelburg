@@ -83,8 +83,8 @@ def test_the_demo_printer_offers_every_model(designer):
         'TD-4425DN', 'TD-4455DNWB', 'TD-4520DN', 'TD-4525DN', 'TD-4550DNWB', 'TD-4555DNWB', 'VC-500W']
     # Shown without the maker, the group names it
     assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Niimbot"] option', 'os => os.map(o => o.textContent)') == [
-        'B1', 'B1 Pro', 'B3S', 'B18', 'B21', 'B21 C2B', 'B21 L2B', 'B21 Pro', 'B21S', 'B21S C2B', 'D11', 'D11-H', 'D11S',
-        'D101', 'D110', 'D110_M', 'H1S', 'M2-H', 'N1']
+        'B1', 'B1 Pro', 'B3S', 'B3S_P', 'B4', 'B18', 'B21', 'B21 C2B', 'B21 L2B', 'B21 Pro', 'B21S', 'B21S C2B', 'D11',
+        'D11-H', 'D11S', 'D101', 'D110', 'D110_M', 'H1S', 'K3', 'K3W', 'M2-H', 'M3', 'N1']
     # An office printer, to try sheets of labels
     assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Other"] option', 'os => os.map(o => o.textContent)') == ['Office printer']
     assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="Cat printer"] option', 'os => os.map(o => o.textContent)') == [

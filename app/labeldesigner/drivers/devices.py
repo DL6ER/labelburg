@@ -41,6 +41,8 @@ STATUS_LOCK_TIMEOUT = 2.5
 # Seconds between tries to lock a printer
 LOCK_POLL = 0.05
 BUSY_STATUS_TYPE = 'Printing'
+# Why a job does not go to a printer another job holds
+JOB_BUSY = 'Printer is busy with another print job, please try again'
 # A printer another status query asks, see busy_state()
 ASKING_STATUS_TYPE = 'Asking the printer'
 # Those of a printer told without asking it
@@ -50,6 +52,10 @@ HELD_STATUS_TYPES = (BUSY_STATUS_TYPE, ASKING_STATUS_TYPE)
 STOPPED_STATUS_TYPE = 'Stopped'
 # A printer that did not answer the status query, see failed_printer_state()
 FAILED_STATUS_TYPE = 'Error'
+
+# A printer on the network at the port of raw printing, by its name or IPv4
+# address, or its IPv6 address in brackets, as the drivers take it
+TCP_PATTERNS = (re.compile(r'tcp://[A-Za-z0-9.-]+(:9100)?'), re.compile(r'tcp://\[[0-9A-Fa-f:.]+\](:9100)?'))
 
 # The last status of each printer, by lock key
 status_cache = {}

@@ -41,6 +41,17 @@ NIIMBLUELIB = {
     'B18': ((3584,), 203, 96, 1, 3, 2, ''),  # printer_models.ts:229, no task
     'B3S': ((256, 260, 262), 203, 576, 1, 5, 3, ''),  # printer_models.ts:394, no task
 }
+# Newer ones, of main at 6660f829d7d5328b37357b5599ceb5da97fc0170, with the
+# printheadPixels of 7738f0a777be340b00e2ceb6ed52aff656370f31, the last commit
+# that listed them. No task of their own: the B3S_P and the B4 print with B1's
+# (niimbluelib issue 1), the M3 too, each row on its own (issue 39)
+NEWER = {
+    'B3S_P': ((272,), 203, 576, 1, 5, 3, 'b1'),
+    'B4': ((6656,), 203, 832, 1, 5, 3, 'b1'),
+    'M3': ((6400,), 300, 851, 1, 5, 3, 'b1'),
+    'K3': ((4864,), 203, 640, 1, 5, 3, ''),
+    'K3_W': ((4865,), 203, 640, 1, 5, 3, ''),
+}
 # The printheads https://printers.niim.blue/hardware/ marks verified where
 # they differ from printheadPixels: NIIMBOT-B1_Pro/, niimbot-b21_pro/,
 # niimbot-m2h/ and niimbot-d11_h/. niimbluelib counts the dots of a row by
@@ -97,7 +108,7 @@ def niimbluelib_packet(command, data):
 
 def test_models_are_those_of_niimbluelib():
     table = {model.short: (model.ids, model.dpi, model.dots, *model.density, model.sequence) for model in models.MODELS}
-    listed = {short: (ids, dpi, HEADS.get(short, pixels), *rest) for short, (ids, dpi, pixels, *rest) in NIIMBLUELIB.items()}
+    listed = {short: (ids, dpi, HEADS.get(short, pixels), *rest) for short, (ids, dpi, pixels, *rest) in (NIIMBLUELIB | NEWER).items()}
     # The D110_M keeps the sequence it printed with
     assert table == dict(listed, D110_M=((2320,), 203, 120, 1, 5, 3, 'v4'))
 
@@ -106,12 +117,20 @@ def test_models_printed_are_those_of_the_sequences_labelburg_has():
     assert niimbot.MODELS == ('Niimbot/D110_M', 'Niimbot/B1', 'Niimbot/B21_C2B', 'Niimbot/D101', 'Niimbot/N1',
                               'Niimbot/B1_PRO', 'Niimbot/B21_PRO', 'Niimbot/D11_H', 'Niimbot/M2_H', 'Niimbot/B21',
                               'Niimbot/B21_L2B', 'Niimbot/B21S', 'Niimbot/B21S_C2B', 'Niimbot/D110', 'Niimbot/D11',
-                              'Niimbot/D11S', 'Niimbot/H1S', 'Niimbot/B18', 'Niimbot/B3S')
+                              'Niimbot/D11S', 'Niimbot/H1S', 'Niimbot/B18', 'Niimbot/B3S', 'Niimbot/B3S_P', 'Niimbot/B4',
+                              'Niimbot/M3', 'Niimbot/K3', 'Niimbot/K3_W')
     # Only the D110_M is paired, only these two need the RFID tag of their
     # roll and keep the packets they printed with
     assert [model.name for model in models.PRINTED if 'classic' in model.connections] == ['Niimbot/D110_M']
     assert [model.name for model in models.PRINTED if model.needs_tag] == ['Niimbot/D110_M', 'Niimbot/B1']
     assert [model.name for model in models.PRINTED if not model.exact] == ['Niimbot/D110_M', 'Niimbot/B1']
+    # Only the M3 sends each row on its own, only the K3W is on the network
+    assert [model.name for model in models.PRINTED if not (model.indexed and model.merged)] == ['Niimbot/M3']
+    assert [model.name for model in models.PRINTED if 'tcp' in model.connections] == ['Niimbot/K3_W']
+    # Only these are found on Bluetooth LE with Niimbot's service alone, every
+    # name of two characters but the B1's and the N1's, as unknown.py takes them
+    assert [model.name for model in models.PRINTED if not model.named_alone] == ['Niimbot/B4', 'Niimbot/M3', 'Niimbot/K3']
+    assert [model.name for model in models.PRINTED if len(model.short) <= 2 and model.named_alone] == ['Niimbot/B1', 'Niimbot/N1']
 
 
 def test_models_are_shown_by_their_plain_names():
@@ -122,7 +141,8 @@ def test_models_are_shown_by_their_plain_names():
         'Niimbot/B21': 'Niimbot B21', 'Niimbot/B21_L2B': 'Niimbot B21 L2B', 'Niimbot/B21S': 'Niimbot B21S',
         'Niimbot/B21S_C2B': 'Niimbot B21S C2B', 'Niimbot/D110': 'Niimbot D110', 'Niimbot/D11': 'Niimbot D11',
         'Niimbot/D11S': 'Niimbot D11S', 'Niimbot/H1S': 'Niimbot H1S', 'Niimbot/B18': 'Niimbot B18',
-        'Niimbot/B3S': 'Niimbot B3S'}
+        'Niimbot/B3S': 'Niimbot B3S', 'Niimbot/B3S_P': 'Niimbot B3S_P', 'Niimbot/B4': 'Niimbot B4',
+        'Niimbot/M3': 'Niimbot M3', 'Niimbot/K3': 'Niimbot K3', 'Niimbot/K3_W': 'Niimbot K3W'}
     assert niimbot.DRIVER.capabilities('Niimbot/B1_PRO')['model_shown'] == 'B1 Pro'
 
 
@@ -158,7 +178,7 @@ def test_models_that_take_the_same_label_share_its_size():
     # The same paper of the same dots at the same dpi is one label size
     labels = [(label.tape_size, label.form_factor, label.pieces, label.dots_total, label.dots_printable,
                label_dpi(label.identifier, False)) for label in niimbot.LABELS]
-    assert len(labels) == len(set(labels)) == 43
+    assert len(labels) == len(set(labels)) == 57
     sizes = {label.identifier: label for label in niimbot.LABELS}
     assert sizes['niimbot50x30-b1pro'].models == ('Niimbot/B1_PRO', 'Niimbot/B21_PRO', 'Niimbot/M2_H')
     assert sizes['niimbot50x30'].models == ('Niimbot/B1', 'Niimbot/B21_C2B', 'Niimbot/B21', 'Niimbot/B21_L2B',
@@ -408,7 +428,7 @@ def test_models_on_bluetooth_le(model, le):
 @pytest.mark.parametrize('name, model', [('B21_PRO-L123456789', 'Niimbot/B21_PRO'), ('D11_H-H123456789', 'Niimbot/D11_H'),
                                          ('M2-H-A123', 'Niimbot/M2_H'), ('D101-G123', 'Niimbot/D101'),
                                          ('B1-G123', 'Niimbot/B1'), ('D110-G123', 'Niimbot/D110'),
-                                         ('B21S-C123', 'Niimbot/B21S'), ('K3-G123', None)])
+                                         ('B21S-C123', 'Niimbot/B21S'), ('K3-G123', 'Niimbot/K3'), ('A8-G123', None)])
 def test_name_on_bluetooth_le_is_a_first_guess(name, model):
     found = niimbot.DRIVER.found_on_bluetooth({'address': '00:00:5E:00:53:21', 'name': name, 'le': True,
                                                'services': [protocol.NIIMBOT_SERVICE]})
@@ -498,8 +518,9 @@ def test_device_id_names_a_model_as_niimbluelib_writes_it():
     assert niimbot.DRIVER.model_in('MFG:NIIMBOT;CMD:ESC;MDL:B1 Pro;') == 'Niimbot/B1_PRO'
     assert niimbot.DRIVER.model_in('MFG:NIIMBOT;CMD:ESC;MDL:D11-H;') == 'Niimbot/D11_H'
     assert niimbot.DRIVER.model_in('MFG:NIIMBOT;CMD:ESC;MDL:B21S;') == 'Niimbot/B21S'
+    assert niimbot.DRIVER.model_in('MFG:NIIMBOT;CMD:ESC;MDL:K3_W;') == 'Niimbot/K3_W'
     # Not one it prints on
-    assert niimbot.DRIVER.model_in('MFG:NIIMBOT;CMD:ESC;MDL:K3;') is None
+    assert niimbot.DRIVER.model_in('MFG:NIIMBOT;CMD:ESC;MDL:A8;') is None
 
 
 @pytest.fixture

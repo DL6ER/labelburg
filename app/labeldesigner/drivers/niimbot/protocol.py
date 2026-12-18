@@ -1,16 +1,18 @@
 """The protocol of the Niimbot printers: the D110_M (firmware 4.x) over classic Bluetooth (RFCOMM),
-the others over Bluetooth LE and on USB, the print sequence of the D110_M of https://github.com/eigger/hass-niimbot
+the others over Bluetooth LE and on USB, the K3W also on the network, the print sequence of the D110_M of https://github.com/eigger/hass-niimbot
 (custom_components/niimbot/niimprint/printer.py), the others those of
 niimbluelib's print tasks (https://github.com/MultiMote/niimbluelib, MIT,
-src/print_tasks at commit 0c9d33d4), see models.py for the models of each.
-Packets are 55 55 <command> <length> <data> <checksum> aa aa, the checksum
-the XOR of command, length and data."""
+src/print_tasks at commit 0c9d33d4), see models.py for the models of each,
+the K3W's on the network that of https://github.com/DingdangDa/niimbot-k3w-tcp
+(MIT, niimbot_k3w.py and docs/protocol.md at commit b4e2a9db). Packets are 55 55 <command> <length> <data>
+<checksum> aa aa, the checksum the XOR of command, length and data."""
 
+import contextlib
 import socket
 import struct
 import time
 
-from .. import bitmap, transports
+from .. import bitmap, devices, reach, transports
 
 # 8 dots per mm, the printhead of the D110_M is 15 mm wide, that of the B1 48 mm
 DPI = 203
@@ -20,6 +22,12 @@ B1_HEAD = 384
 V4, B1, D110M_V4 = 'v4', 'b1', 'd110m_v4'
 B21_V1, B21_L2B, D110, D11_V1, H1S = 'b21_v1', 'b21_l2b', 'd110', 'd11_v1', 'h1s'
 CHANNEL = 1
+# The K3W on the network takes the same packets on this port
+PORT = 9100
+# It refuses a job while one before still feeds out: seconds it is waited for
+# before a job and after one, see until_idle()
+BUSY_WAIT = 20
+FEED_WAIT = 5
 # Seconds the printer may take to answer
 ANSWER_WAIT = 5
 # How long a label may take to print, and how often the printer is asked
@@ -70,6 +78,10 @@ class NotPrinted(NiimbotError):
     pass
 
 
+class Busy(NiimbotError):
+    """A K3W still busy with a label before."""
+
+
 class NotSupported(NiimbotError):
     pass
 
@@ -98,11 +110,12 @@ def parse(received: bytes) -> tuple[list[tuple[int, bytes]], bytes]:
 
 def counts(packed: bytes, head: int, total: bool = False) -> bytes:
     """The dots of a packed row as niimbluelib counts them for a printhead of
-    head dots: in each third of it where the row fits into them, else or
-    with total all of them, little-endian after a zero."""
+    head dots: in each third of it where the row fits into them, the low byte
+    of more than 255 as its Uint8Array keeps it (packet.ts), else or with
+    total all of them, little-endian after a zero."""
     third = head // 8 // 3
     if len(packed) <= 3 * third and not total:
-        return bytes(int.from_bytes(packed[k * third:(k + 1) * third]).bit_count() for k in range(3))
+        return bytes(int.from_bytes(packed[k * third:(k + 1) * third]).bit_count() & 0xff for k in range(3))
     return b'\x00' + struct.pack('<H', int.from_bytes(packed).bit_count())
 
 
@@ -124,23 +137,25 @@ def row_packets(rows: list[bytes], head: int = HEAD) -> list[bytes]:
     return out
 
 
-def image_packets(rows: list[bytes], head: int, total: bool = False, checks: bool = False) -> list[bytes]:
+def image_packets(rows: list[bytes], head: int, total: bool = False, checks: bool = False,
+                  indexed: bool = True, merged: bool = True) -> list[bytes]:
     """Rows of dots, 1 printed, as niimbluelib's ImageEncoder and
     writeImageDataSingleColor send them: equal rows once with their count,
     a count ending at every 200th row, empty rows (84), rows of up to 6 dots
-    by the place of each (83), others as bitmap (85), counted for a
-    printhead of head dots, see counts(). With checks the number of every
+    by the place of each (83) where indexed, others as bitmap (85), counted
+    for a printhead of head dots, see counts(). Without merged each row on
+    its own, the empty ones as bitmap too. With checks the number of every
     200th row follows it (86)."""
     out, y = [], 0
     while y < len(rows):
         n = 1
-        while y + n < len(rows) and rows[y + n] == rows[y] and (y + n) % 200:
+        while merged and y + n < len(rows) and rows[y + n] == rows[y] and (y + n) % 200:
             n += 1
         packed = bitmap.pack(rows[y])
         dots = int.from_bytes(packed).bit_count()
-        if not dots:
+        if not dots and merged:
             out.append(packet(0x84, struct.pack('>HB', y, n)))
-        elif dots <= 6:
+        elif 0 < dots <= 6 and indexed:
             places = b''.join(struct.pack('>H', x) for x, dot in enumerate(rows[y]) if dot)
             out.append(packet(0x83, struct.pack('>H', y) + counts(packed, head, total) + bytes([n]) + places))
         else:
@@ -161,6 +176,9 @@ NIIMBOT_SERVICE = bytes.fromhex('e7810a7173ae499d8c15faa9aef0c3f2')[::-1]
 class Connection:
     def __init__(self, device: str, le: bool = False):
         self.received = b''
+        if device.startswith('tcp://'):
+            self.s = reach.create_connection(devices.tcp_address(device, PORT), timeout=ANSWER_WAIT)
+            return
         if not device.startswith('bt://'):
             self.s = transports.usb_link(device)
             return
@@ -346,16 +364,17 @@ def roll(c: Connection, send: bool = True, wait: float | None = None) -> dict | 
 
 
 def print_label(c: Connection, rows: list[bytes], label_type: int, sequence: str = V4, density: int = DENSITY,
-                head: int | None = None, exact: bool = False):
+                head: int | None = None, exact: bool = False, indexed: bool = True, merged: bool = True):
     """Print one label, rows of dots across the printhead of head dots: a
     job of one page, then the printer is asked every PAGE_POLL seconds how
     many pages it printed. V4 as hass-niimbot prints one, B1 as
     niimbluelib's B1PrintTask with the packets the B1 printed with. exact:
-    as niimbluelib's print task of the sequence, see _task()."""
+    as niimbluelib's print task of the sequence, see _task(), the rows as
+    indexed and merged tell, see image_packets()."""
     if head is None:
         head = B1_HEAD if sequence == B1 else HEAD
     if exact:
-        return _task(c, rows, label_type, sequence, density, head)
+        return _task(c, rows, label_type, sequence, density, head, indexed, merged)
     height, width = len(rows), len(rows[0])
     _set_density(c, density)
     c.ok(0x23, bytes([label_type]), 0x33)
@@ -380,13 +399,7 @@ def print_label(c: Connection, rows: list[bytes], label_type: int, sequence: str
         for data in row_packets(rows, head):
             c.send(data)
     c.ok(0xe3, b'\x01', 0xe4)
-    deadline = time.monotonic() + PRINT_WAIT
-    while True:
-        time.sleep(PAGE_POLL)
-        if struct.unpack('>H', c.ask(0xa3, b'\x01', 0xb3)[:2])[0] >= 1:
-            break
-        if time.monotonic() > deadline:
-            raise NotPrinted('the label was not printed')
+    _until_status(c, lambda data: _pages(data) >= 1, poll=PAGE_POLL)
     c.ok(0xf3, b'\x01', 0xf4)
 
 
@@ -399,7 +412,8 @@ def _set_density(c: Connection, density: int):
         time.sleep(START_POLL)
 
 
-def _task(c: Connection, rows: list[bytes], label_type: int, sequence: str, density: int, head: int):
+def _task(c: Connection, rows: list[bytes], label_type: int, sequence: str, density: int, head: int,
+          indexed: bool = True, merged: bool = True):
     """Print one label as niimbluelib's print task of the sequence does,
     e.g. B21V1PrintTask.ts for B21_V1: printInit(), printPage(),
     waitForPageFinished() and waitForFinished(), then printEnd() as its
@@ -436,7 +450,7 @@ def _task(c: Connection, rows: list[bytes], label_type: int, sequence: str, dens
         if sequence in (D110, D11_V1):
             _request(c, 0x15, struct.pack('>H', 1), PAGE_WAIT)
         b21 = sequence in (B21_V1, B21_L2B)
-        for data in image_packets(rows, head, total=b21, checks=b21):
+        for data in image_packets(rows, head, total=b21, checks=b21, indexed=indexed, merged=merged):
             if data[2] == 0x86:
                 _request(c, 0x86, data[4:-3], PAGE_WAIT)
             else:
@@ -488,6 +502,63 @@ def _until_true(c: Connection, command: int, attempts: int, error: NiimbotError)
     raise error
 
 
+def print_on_network(c: Connection, rows: list[bytes], label_type: int, density: int, head: int):
+    """Print one label on an idle K3W as niimbot-k3w-tcp's print_label()
+    does; once it tells the page printed, a label still feeding out or a
+    connection dropped meanwhile is printed all the same."""
+    height, width = len(rows), len(rows[0])
+    c.ok(0x23, bytes([label_type]), 0x33)
+    _set_density(c, density)
+    try:
+        # At speed 0
+        c.ok(0x01, struct.pack('>H7B', 1, 0, 0, 0, 0, 0, 0, 0), 0x02)
+        # Not waited for, its answer comes with the next ones
+        c.send(packet(0xa3, b'\x01'))
+        c.ok(0x13, struct.pack('>HHHHBBBH', height, width, 1, 0, 0, 0, 0, 0), 0x14)
+        c.send(b''.join(image_packets(rows, head, indexed=False)))
+        c.ask(0xe3, b'\x01', 0xe4, wait=PAGE_WAIT)
+        _until_status(c, lambda data: _pages(data) >= 1)
+    except NiimbotError:
+        _end_quietly(c)
+        raise
+    # The next job is refused while it feeds the label out
+    with contextlib.suppress(NiimbotError, OSError):
+        until_idle(c, FEED_WAIT)
+    with contextlib.suppress(NiimbotError, OSError):
+        _request(c, 0xf3)
+
+
+def until_idle(c: Connection, wait: float):
+    """Until a K3W no longer prints or feeds out a label, wait seconds at
+    most, else Busy; its 8th byte of the print status (docs/protocol.md)."""
+    _until_status(c, lambda data: not (len(data) >= 8 and data[7]), wait, Busy('the printer stays busy'))
+
+
+def _pages(data: bytes) -> int:
+    """The pages printed by an answer to the print status."""
+    return struct.unpack('>H', data[:2])[0]
+
+
+def _until_status(c: Connection, done, wait: float | None = None, error: NiimbotError | None = None,
+                  poll: float | None = None, twice: bool = False):
+    """Every poll seconds (STATUS_POLL) the print status until done(answer),
+    asked twice at most where twice, else error or NotPrinted after wait
+    seconds (PRINT_WAIT)."""
+    deadline = time.monotonic() + (PRINT_WAIT if wait is None else wait)
+    while True:
+        time.sleep(STATUS_POLL if poll is None else poll)
+        try:
+            data = _request(c, 0xa3)
+        except NiimbotError:
+            if not twice:
+                raise
+            data = _request(c, 0xa3)
+        if done(data):
+            return
+        if time.monotonic() > deadline:
+            raise error or NotPrinted('the label was not printed')
+
+
 def _until_ended(c: Connection):
     """waitUntilPrintFinishedByPrintEndPoll(): printEnd every STATUS_POLL
     seconds (B21V1PrintTask.ts:43) until the printer takes it. niimbluelib's
@@ -507,21 +578,13 @@ def _until_printed(c: Connection):
     many pages were printed, each asked twice at most (getPrintStatus(2)),
     until one was. The error an answer of 10 bytes tells is raised
     (packet_parser.ts:119-134, protocol.ts:298-307)."""
-    deadline = time.monotonic() + PRINT_WAIT
-    while True:
-        time.sleep(STATUS_POLL)
-        try:
-            data = _request(c, 0xa3)
-        except NiimbotError:
-            data = _request(c, 0xa3)
+    def printed(data):
         if len(data) < 4:
             raise NiimbotError(f'print status {data.hex()}')
         if len(data) == 10 and data[6]:
             raise NiimbotError(f'print error 0x{data[6]:02x}', data[6])
-        if struct.unpack('>H', data[:2])[0] >= 1:
-            return
-        if time.monotonic() > deadline:
-            raise NotPrinted('the label was not printed')
+        return _pages(data) >= 1
+    _until_status(c, printed, twice=True)
 
 
 def _until_page_index(c: Connection):

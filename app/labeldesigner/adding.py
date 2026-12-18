@@ -300,8 +300,7 @@ def _on_network(address: str, host: str) -> dict:
     else:
         model = state['model']
     found = f"{'vc500w' if model == tapes.MODEL else 'tcp'}://{where}"
-    if not any(pattern.fullmatch(found) for pattern in for_model(model).device_patterns):
-        raise ValueError(NO_PRINTER)
+    _check_reached(found, model)
     return _found(found, 'network', model, device_id, state or _state(found, model))
 
 
@@ -338,6 +337,17 @@ def _on_ipp(address: str) -> dict:
 def _on_usb(address: str) -> dict:
     device_id = devices.usb_device_id(address)
     model = told_model(device_id)
-    if model is None or not any(pattern.fullmatch(address) for pattern in for_model(model).device_patterns):
+    if model is None:
         raise ValueError(NO_PRINTER)
+    _check_reached(address, model)
     return _found(address, 'usb', model, device_id, _state(address, model))
+
+
+def _check_reached(address: str, model: str):
+    """ValueError where the driver of the model does not print on a printer
+    of it at address."""
+    driver = for_model(model)
+    if not any(pattern.fullmatch(address) for pattern in driver.device_patterns):
+        raise ValueError(NO_PRINTER)
+    if refused := driver.device_refused(address, model):
+        raise ValueError(refused)

@@ -53,6 +53,8 @@ NIIMBOT_MODELS = frozenset((
     'ET10', 'H1', 'H1S', 'JC_M90', 'K2', 'K3', 'K3_ITD', 'K3_W', 'K4', 'M2_H', 'M3', 'MP3K', 'MP3K_W', 'N1', 'P1', 'P18',
     'P1S', 'S1', 'S3', 'S6', 'S6_P', 'T2S', 'T6', 'T7', 'T8', 'T8S', 'TP2M_H', 'Z401'))
 NIIMBOT_NAMES = frozenset(model for model in NIIMBOT_MODELS if len(model) > 2)
+# By the name without underscores, as a printer may leave them out, e.g. K3W-<serial>
+NIIMBOT_PLAIN = {model.replace('_', ''): model for model in NIIMBOT_MODELS}
 NIIMBOT_NAME = re.compile(r'(?P<model>[A-Z0-9_]+)-(?=[A-Z]*[0-9])[A-Z0-9]{4,}', re.IGNORECASE)
 # Brother's printers tell their model and serial number, e.g.
 # PT-P300BT<serial>: P-touch printers of other models by this
@@ -62,7 +64,8 @@ _BROTHER = {model.upper(): model for model in brother_models.MODELS}
 _BROTHER_NAME = re.compile('(?P<model>' + '|'.join(re.escape(model) for model in sorted(_BROTHER, key=len, reverse=True))
                            + ')[A-Z0-9]*', re.IGNORECASE)
 # The models Labelburg prints on in capitals, e.g. NIIMBOT/B21
-_PRINTED = frozenset(model.upper() for model in MODELS)
+# Without underscores, see NIIMBOT_PLAIN
+_PRINTED = frozenset(model.upper().replace('_', '') for model in MODELS)
 # What a field must not tell: everything after a word that names a serial
 # number, an address or an owner, MAC addresses as 12 hex digits with or
 # without separators, IPv4 and IPv6 addresses, host names, paths
@@ -190,11 +193,12 @@ def on_bluetooth(device: dict) -> dict | None:
     name = str(device.get('name') or '').strip()
     niimbot, brother = NIIMBOT_NAME.fullmatch(name), _brother(name)
     service = NIIMBOT_SERVICE in device.get('services', [])
-    model = niimbot['model'].upper() if niimbot else ''
+    plain = niimbot['model'].upper().replace('_', '') if niimbot else ''
+    model = NIIMBOT_PLAIN.get(plain, plain)
     shown = ''
     # A model Labelburg prints on, also where its driver did not claim it,
     # e.g. a B21 heard on classic Bluetooth only
-    if niimbot and f'NIIMBOT/{model}' in _PRINTED:
+    if niimbot and f'NIIMBOT/{plain}' in _PRINTED:
         return None
     if niimbot and (model in NIIMBOT_NAMES or service and model in NIIMBOT_MODELS):
         maker = 'Niimbot'

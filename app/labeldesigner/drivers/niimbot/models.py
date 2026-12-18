@@ -2,7 +2,8 @@
 the printhead, density and the print sequence, as niimbluelib lists them in
 src/printer_models.ts and src/print_tasks/index.ts at commit 0c9d33d4
 (https://github.com/MultiMote/niimbluelib, MIT, Copyright (c) 2024
-MultiMote). Labelburg prints on those whose sequence it has, see
+MultiMote), the newer ones at 6660f829 with their dots of 7738f0a7.
+Labelburg prints on those whose sequence it has, see
 protocol.print_label()."""
 
 from dataclasses import dataclass
@@ -46,6 +47,13 @@ class Model:
     connections: tuple[str, ...] = ('le',)
     # The print tasks niimbluelib maps it to by protocol version instead
     by_version: tuple[tuple[int, str], ...] = ()
+    # Rows of up to 6 dots by their places, equal rows once with their
+    # count, see protocol.image_packets()
+    indexed: bool = True
+    merged: bool = True
+    # Found on Bluetooth LE by its name alone, else only with Niimbot's
+    # service: other devices are named so too, e.g. M3-<serial>
+    named_alone: bool = True
 
     @property
     def short(self) -> str:
@@ -86,6 +94,15 @@ MODELS = (
     # No task of their own, D110M_V4 from protocol version 4 on
     Model('Niimbot/B18', 'B18', (3584,), 203, 96, (1, 3, 2), ''),  # :229
     Model('Niimbot/B3S', 'B3S', (256, 260, 262), 203, 576, (1, 5, 3), ''),  # :394
+    # Newer, without a task of their own there: B1's as niimbluelib's users
+    # printed them (issue 1), the M3 each row on its own, as its firmware
+    # burns a row on through a run of them (issue 39)
+    Model('Niimbot/B3S_P', 'B3S_P', (272,), 203, 576, (1, 5, 3), B1),
+    Model('Niimbot/B4', 'B4', (6656,), 203, 832, (1, 5, 3), B1, named_alone=False),
+    Model('Niimbot/M3', 'M3', (6400,), 300, 851, (1, 5, 3), B1, indexed=False, merged=False, named_alone=False),
+    # The K3W also on the network, see protocol.print_on_network()
+    Model('Niimbot/K3', 'K3', (4864,), 203, 640, (1, 5, 3), '', named_alone=False),
+    Model('Niimbot/K3_W', 'K3W', (4865,), 203, 640, (1, 5, 3), '', connections=('le', 'tcp')),
 )
 PRINTED = tuple(model for model in MODELS
                 if model.sequence in (V4, B1, D110M_V4, B21_V1, B21_L2B, D110, D11_V1, H1S) or model.asks_version)
@@ -120,3 +137,8 @@ def cannot_print(model: Model) -> str:
 
 def other_model(model: Model) -> str:
     return f'This printer is a Niimbot {model.shown}, choose that model for it'
+
+
+def not_on_network(model: Model) -> str:
+    over = ' or '.join(dict.fromkeys('USB' if connection == 'usb' else 'Bluetooth' for connection in model.connections))
+    return f'The Niimbot {model.shown} cannot be reached on the network, connect it on {over}'

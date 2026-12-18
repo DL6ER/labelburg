@@ -346,7 +346,7 @@ def test_no_bluetooth_finds_nothing(monkeypatch):
     ({'address': B1, 'name': '', 'le': True, 'services': [NIIMBOT]}, (f'bt://{B1}', 'Niimbot/B1')),
     ({'address': B1, 'name': 'D110-TEST0001', 'le': True, 'services': [NIIMBOT]}, (f'bt://{B1}', 'Niimbot/D110')),
     # Not a model Labelburg prints on
-    ({'address': B1, 'name': 'K3-TEST0001', 'le': True, 'services': [NIIMBOT]}, None),
+    ({'address': B1, 'name': 'A8-TEST0001', 'le': True, 'services': [NIIMBOT]}, None),
     ({'address': OTHER, 'name': 'Phone', 'le': True, 'services': []}, None),
     ({'address': OTHER, 'name': 'B1 Speaker', 'le': True, 'services': []}, None),
 ])

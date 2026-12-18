@@ -225,6 +225,12 @@ class Driver:
                 'sensing': False, 'two_rolls': False, 'shown_as': self.shown_as.get(model, ''), 'cut_on_printer': False,
                 'sheets': False, 'cutter_option': False}
 
+    def device_refused(self, device: str, model: str) -> str:
+        """Why the driver does not print on a printer of the model at device,
+        one of its device_patterns, e.g. one the network does not reach;
+        empty for none."""
+        return ''
+
     def keeps_connection(self, device: str, model: str) -> bool:
         """Whether the driver keeps its connection to the printer between
         uses, as transports.kept_le() and kept_rfcomm() on Bluetooth. Its
