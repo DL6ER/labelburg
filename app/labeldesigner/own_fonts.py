@@ -64,9 +64,18 @@ def checked(path: str) -> tuple[str, str]:
 
 
 def file_name(content: bytes, filename: str) -> str:
-    """The name a font is kept under, ValueError(NOT_A_FONT) for a file that
-    is named as none."""
-    extension = os.path.splitext(filename or '')[1].lower()
-    if extension not in EXTENSIONS:
+    """The name a font is kept under, of its content and its kind, never of
+    the name it was sent with; ValueError(NOT_A_FONT) where that names none."""
+    if os.path.splitext(filename or '')[1].lower() not in EXTENSIONS:
         raise ValueError(NOT_A_FONT)
-    return hashlib.sha256(content).hexdigest()[:16] + extension
+    # OpenType with PostScript outlines starts with OTTO, others are TrueType
+    return hashlib.sha256(content).hexdigest()[:16] + ('.otf' if content[:4] == b'OTTO' else '.ttf')
+
+
+def listed_name(folder: str, requested) -> str | None:
+    """The file of the font named requested as the folder lists it, None where
+    it lists none of that name: paths are made of what it lists only."""
+    try:
+        return next((name for name in os.listdir(folder) if name == requested and FILE_NAME.fullmatch(name)), None)
+    except OSError:
+        return None

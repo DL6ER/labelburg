@@ -2317,7 +2317,7 @@ def fonts_own():
         fonts = get_fonts(fresh=True)
         listed = [{'id': os.path.basename(path), 'family': family, 'style': style, 'hidden': path in fonts.hidden}
                   for path, (family, style) in fonts.own.items() if own_fonts.FILE_NAME.fullmatch(os.path.basename(path))]
-        return {'success': True, 'fonts': sorted(listed, key=lambda font: (font['family'].casefold(), font['style'].casefold()))}
+        return jsonify(success=True, fonts=sorted(listed, key=lambda font: (font['family'].casefold(), font['style'].casefold())))
     # A font file and the form around it, whatever MAX_CONTENT_LENGTH is
     request.max_content_length = own_fonts.MAX_BYTES + 64 * 1024
     try:
@@ -2353,7 +2353,7 @@ def fonts_own():
         if staged is not None:
             with contextlib.suppress(OSError):
                 os.remove(staged)
-    return {'success': True, 'font': {'id': name, 'family': family, 'style': style}, 'font_families': get_fonts(fresh=True).families()}
+    return jsonify(success=True, font={'id': name, 'family': family, 'style': style}, font_families=get_fonts(fresh=True).families())
 
 
 @bp.route('/api/fonts/own/remove', methods=['POST'])
@@ -2361,16 +2361,16 @@ def fonts_own():
 def fonts_own_remove():
     """Remove a font added in the Settings, named by its id, put aside with
     the last ones removed, or restore one of those (Undo)."""
-    font = _requested('id')
-    if not isinstance(font, str) or not own_fonts.FILE_NAME.fullmatch(font):
-        return _fail(own_fonts.NO_SUCH_FONT, 404)
+    requested = _requested('id')
     repo = _get_repo_dir()
     folder, removed = own_fonts_folder(current_app), own_fonts.removed_of(repo)
     restoring = request.path.endswith('/restore')
     source, target = (removed, folder) if restoring else (folder, removed)
     try:
         with _saving(repo):
-            if not os.path.isfile(os.path.join(source, font)):
+            # The name as the folder lists it, never the one of the request
+            font = own_fonts.listed_name(source, requested)
+            if font is None or not os.path.isfile(os.path.join(source, font)):
                 return _fail(own_fonts.NO_SUCH_FONT, 404)
             if restoring:
                 try:
@@ -2390,7 +2390,7 @@ def fonts_own_remove():
     except OSError as e:
         current_app.logger.warning('The font could not be %s: %s', 'put back' if restoring else 'removed', e)
         return _fail(own_fonts.NOT_RESTORED if restoring else own_fonts.NOT_REMOVED, 500)
-    return {'success': True, 'font_families': get_fonts(fresh=True).families()}
+    return jsonify(success=True, font_families=get_fonts(fresh=True).families())
 
 
 def _keep_removed(removed: str, font: str):

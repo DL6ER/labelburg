@@ -462,3 +462,19 @@ def test_a_check_that_takes_too_long_says_so_in_the_log(client, monkeypatch, tmp
     monkeypatch.setattr(own_fonts, 'CHECK_TIMEOUT', 0.5)
     assert add(client).status_code == 400
     assert any('took too long' in record.getMessage() for record in caplog.records)
+
+
+@pytest.mark.parametrize('path', ['remove', 'restore'])
+@pytest.mark.parametrize('font', ['0123456789abcdef.ttf', '../../etc/passwd', '0123456789ABCDEF.ttf'])
+def test_a_font_the_folder_does_not_list_is_refused_before_a_path_is_made_of_it(client, monkeypatch, path, font):
+    add(client)
+    made, join = [], os.path.join
+    monkeypatch.setattr(routes.os.path, 'join', lambda *parts: made.append(parts) or join(*parts))
+    response = client.post(f'{API}/fonts/own/{path}', json={'id': font})
+    assert (response.status_code, response.get_json()['message']) == (404, own_fonts.NO_SUCH_FONT)
+    assert not any(font in parts for parts in made)
+
+
+def test_a_font_is_kept_by_its_content_not_by_the_name_it_was_sent_with(client):
+    font = add(client, SYMBOLS, 'Odd Name.OTF').get_json()['font']
+    assert font['id'].endswith('.ttf') and os.listdir(folder(client)) == [font['id']]
