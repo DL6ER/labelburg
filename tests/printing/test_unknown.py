@@ -17,7 +17,7 @@ from tests.printing.test_printer import _status_packet
 from tests.printing.test_usb_backends import FOUND_USB_PRINTERS, USB_LISTING, Device, USBError, USBTimeoutError, pyusb  # noqa: F401
 
 BUILD = {'release': 'v8.0.0', 'commit': '42ef2db6aa', 'date': '2026-11-20 21:17 UTC'}
-DYMO = 'MFG:DYMO;CMD: ;MDL:LabelWriter 550;CLS:PRINTER;DES:DYMO LabelWriter 550;SN:12345678901;SERN:AB1234567;'
+DYMO = 'MFG:DYMO;CMD: ;MDL:LabelWriter 400 Turbo;CLS:PRINTER;DES:DYMO LabelWriter 400 Turbo;SN:12345678901;SERN:AB1234567;'
 EPL = 'MFG:Printer;MDL:Thermal Printer;CMD:EPL;'
 LASER = 'MFG:Brother;CMD:PJL,PCL,PCLXL,URF;MDL:HL-L2350DW series;CLS:PRINTER;'
 INKJET = 'MFG:EPSON;CMD:ESCPL2,BDC,D4,D4PX,ESCPR7,END4,GENEP;MDL:XP-2100 Series;CLS:PRINTER;'
@@ -42,22 +42,22 @@ def told(found):
 
 
 def test_a_usb_printer_is_reported_by_its_ids_and_the_fields_naming_its_model():
-    found = unknown.on_usb(DYMO, (0x0922, 0x0028))
-    assert found == {'where': 'usb', 'name': 'DYMO LabelWriter 550', 'reported': 'DYMO LabelWriter 550', 'usb_id': '0922:0028',
-                     'device_id': {'MFG': 'DYMO', 'MDL': 'LabelWriter 550', 'CLS': 'PRINTER', 'DES': 'DYMO LabelWriter 550'}}
+    found = unknown.on_usb(DYMO, (0x0922, 0x001a))
+    assert found == {'where': 'usb', 'name': 'DYMO LabelWriter 400 Turbo', 'reported': 'DYMO LabelWriter 400 Turbo', 'usb_id': '0922:001a',
+                     'device_id': {'MFG': 'DYMO', 'MDL': 'LabelWriter 400 Turbo', 'CLS': 'PRINTER', 'DES': 'DYMO LabelWriter 400 Turbo'}}
     assert unknown.report(found, BUILD) == '\n'.join([
-        'Version: v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC', 'Printer: DYMO LabelWriter 550', 'Connection: USB',
-        'USB ID: 0922:0028', 'Device ID: MFG:DYMO;MDL:LabelWriter 550;CLS:PRINTER;DES:DYMO LabelWriter 550;'])
+        'Version: v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC', 'Printer: DYMO LabelWriter 400 Turbo', 'Connection: USB',
+        'USB ID: 0922:001a', 'Device ID: MFG:DYMO;MDL:LabelWriter 400 Turbo;CLS:PRINTER;DES:DYMO LabelWriter 400 Turbo;'])
 
 
 def test_the_form_for_new_printers_is_filled_in():
-    found = unknown.on_usb(DYMO, (0x0922, 0x0028))
+    found = unknown.on_usb(DYMO, (0x0922, 0x001a))
     url = urlsplit(unknown.report_url(found, BUILD))
     assert (url.scheme, url.netloc, url.path) == ('https', 'github.com', '/DL6ER/labelburg/issues/new')
     assert parse_qs(url.query) == {
-        'template': ['new_printer.yml'], 'title': ['New printer: DYMO LabelWriter 550'],
-        'version': ['v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC'], 'printer': ['DYMO LabelWriter 550'],
-        'found': ['Connection: USB\nUSB ID: 0922:0028\nDevice ID: MFG:DYMO;MDL:LabelWriter 550;CLS:PRINTER;DES:DYMO LabelWriter 550;']}
+        'template': ['new_printer.yml'], 'title': ['New printer: DYMO LabelWriter 400 Turbo'],
+        'version': ['v8.0.0, commit 42ef2db, built 2026-11-20 21:17 UTC'], 'printer': ['DYMO LabelWriter 400 Turbo'],
+        'found': ['Connection: USB\nUSB ID: 0922:001a\nDevice ID: MFG:DYMO;MDL:LabelWriter 400 Turbo;CLS:PRINTER;DES:DYMO LabelWriter 400 Turbo;']}
     # Its fields are those of the form
     with open(os.path.join(os.path.dirname(__file__), '..', '..', '.github', 'ISSUE_TEMPLATE', 'new_printer.yml')) as form:
         text = form.read()
@@ -65,7 +65,7 @@ def test_the_form_for_new_printers_is_filled_in():
 
 
 def test_a_long_device_id_keeps_the_address_short():
-    found = unknown.on_usb('MFG:' + 'A' * 5000 + ';MDL:' + 'B' * 5000 + ';DES:' + '\u00e4' * 5000 + ';', (0x0922, 0x0028))
+    found = unknown.on_usb('MFG:' + 'A' * 5000 + ';MDL:' + 'B' * 5000 + ';DES:' + '\u00e4' * 5000 + ';', (0x0922, 0x001a))
     assert all(len(value) <= unknown.LONGEST for value in found['device_id'].values())
     assert len(unknown.report_url(found, BUILD)) < 8000
 
@@ -149,7 +149,7 @@ def test_office_printers_are_known_by_their_commands(device_id, office):
 @pytest.mark.parametrize('device_id, ids, label', [
     *[(device_id, ids, False) for device_id, ids in HOST_BASED],
     # By the maker's vendor ID or name, or by the commands of label printers
-    ('', (0x0922, 0x1001), True), ('MFG:DYMO;CMD: ;MDL:LabelWriter 550;', None, True),
+    ('', (0x0922, 0x1001), True), ('MFG:DYMO;CMD: ;MDL:LabelWriter 400 Turbo;', None, True),
     ('MFG:Zebra Technologies;MDL:ZTC GK420t;', None, True), ('MFG:NIIMBOT;CMD:ESC;MDL: K9;', (0x3513, 0x0002), True),
     (EPL, None, True), ('MFG:Acme;CMD:EPL2;MDL:LP 2844;', None, True), ('MFG:Acme;CMD:ESCPOS;MDL:P58;', None, True),
     ('MFG:DatamaxONeil ;CMD:DPL;MDL:E4204B Mark III;', None, True),
@@ -292,15 +292,15 @@ def status(client, query=''):
 
 def test_usblp_printer_of_another_maker_is_not_sent_brothers_status_request(usblp):
     plug, client = usblp
-    plug('lp0', DYMO, (0x0922, 0x0028))
+    plug('lp0', DYMO, (0x0922, 0x001a))
     plug('lp1', QL700, (0x04f9, 0x2042))
     told = status(client)
     assert [p['path'] for p in told['printers']] == ['file:///dev/usb/lp1', 'simulation']
     assert UsbPrinter.written == [('file:///dev/usb/lp1', STATUS_REQUEST)]
     [dymo] = told['unknown']
-    assert dymo == unknown.entry(unknown.on_usb(DYMO, (0x0922, 0x0028)), client.application.extensions['build'])
-    assert set(dymo) == {'where', 'name', 'report', 'report_url'} and (dymo['where'], dymo['name']) == ('usb', 'DYMO LabelWriter 550')
-    assert 'USB ID: 0922:0028' in dymo['report'] and 'lp0' not in str(told['unknown'])
+    assert dymo == unknown.entry(unknown.on_usb(DYMO, (0x0922, 0x001a)), client.application.extensions['build'])
+    assert set(dymo) == {'where', 'name', 'report', 'report_url'} and (dymo['where'], dymo['name']) == ('usb', 'DYMO LabelWriter 400 Turbo')
+    assert 'USB ID: 0922:001a' in dymo['report'] and 'lp0' not in str(told['unknown'])
 
 
 def test_a_label_printer_naming_office_commands_is_reported(usblp):
@@ -345,7 +345,7 @@ def test_usblp_printer_without_a_device_id_is_asked_only_with_brothers_vendor_id
     plug('lp0', ids=(0x0416, 0x5011))
     plug('lp1', ids=(0x04f9, 0x2042))
     plug('lp2')
-    plug('lp3', ids=(0x0922, 0x0028))
+    plug('lp3', ids=(0x0922, 0x001a))
     plug('lp4', 'POS58 receipt printer')
     told = status(client)
     assert [p['path'] for p in told['printers']] == ['file:///dev/usb/lp1', 'simulation']
@@ -435,7 +435,7 @@ def test_usblp_printer_without_its_usb_ids_is_reported(usblp):
 
 def test_unknown_printers_only_where_printers_are_searched_for(usblp):
     plug, client = usblp
-    plug('lp0', DYMO, (0x0922, 0x0028))
+    plug('lp0', DYMO, (0x0922, 0x001a))
     plug('lp1', QL700, (0x04f9, 0x2042))
     assert len(status(client)['unknown']) == 1
     # One printer asked alone tells nothing more

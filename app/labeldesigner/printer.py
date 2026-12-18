@@ -32,7 +32,7 @@ from .label_names import check_label_size, label_dpi, label_of
 SIMULATED_LABELS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'simulated_labels')
 
 BUSY = 'Printer is busy with another print job, please try again'
-BRIEFLY_BUSY = 'The printer is busy for a moment, please try again'
+BRIEFLY_BUSY = devices.BRIEFLY_BUSY
 WRONG_MODEL = 'The printer is another model than the label was made for, print it again'
 NO_FEED = 'This printer offers no feed and cut'
 

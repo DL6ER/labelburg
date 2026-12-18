@@ -8,7 +8,7 @@ import {
     savedItem, demoItem, itemDesign, thumbUrl, drawThumb, preview, defaults, blanksOf, fieldType, blankChoices, valuesNow,
     printJob, entryName, saveLabel, loadSaved, postJSON, post, openLayer, closeLayer, templateOf, dateFormat, baseDesign, setWide, originOf, savedNow,
     sheetNote, untold, loadPrinted, keptSub, printKeptAgain, announceKept, keptLabel, IMAGE_GONE, blankRequest, isPaper, takesSheets, maxCopies, onTape,
-    previewImg, showPreview
+    previewImg, showPreview, savedOf
 } from './core.js';
 import { perCopyOf } from './media.js';
 import { paperLine, openSheet, sheetShown, chosenSheet } from './sheet.js';
@@ -312,7 +312,7 @@ async function showDetail(item, values = null, hand = {}) {
     const shown = () => before ? Object.assign({}, work.design, { timestamp: String(item.opened.printedFor) }, item.opened.dates) : work.design;
     const shot = () => {
         const mine = ++asked;
-        return perCopyOf(work.design).then(n => preview(shown(), work.values, copiesNow(), n)).then(p => shotDone(p, mine), () => { });
+        return perCopyOf(work.design).then(n => preview(shown(), work.values, copiesNow(), n, 0, false, '', before ? '' : savedOf(item), before ? item.opened.printedCounters : null)).then(p => shotDone(p, mine), () => { });
     };
     const shotDone = (p, mine) => {
         const img = $('#tplShot'), note = $('#tplSheet');
@@ -358,6 +358,8 @@ async function showDetail(item, values = null, hand = {}) {
             if (saved && first && first.isConnected && first.value === typed) { first.value = opened[first.dataset.blank] = work.values[first.dataset.blank] = ''; delete G.hand[first.dataset.blank]; first.focus(); later(); }
         });
         if (!untold(entry)) toast(entry.state === 'printed' ? `${RESULT.printed} ${copies === 1 ? '1 label' : copies + ' labels'}: ${entryName(entry)}` : `${RESULT[entry.state]}: ${entry.message}`, null, 6000);
+        // Its continuing counters went on
+        if (savedOf(item)) shot();
     };
     // The fields of its blanks, drawn again only where the blanks change
     const drawFields = () => {
@@ -521,7 +523,7 @@ async function removeLabel(item) {
     hideDetail();
     drawTemplates();
     const undo = async () => {
-        try { await saveLabel(item.title, kept, item.id, tags); } catch (e) { toast(e.message); }
+        try { await saveLabel(item.title, kept, item.id, tags, false, true); } catch (e) { toast(e.message); }
         drawTemplates();
     };
     toast(`Removed "${item.title}"`, { label: 'Undo', run: undo }, 8000);

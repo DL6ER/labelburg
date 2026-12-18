@@ -56,6 +56,14 @@
                       "fields": {
                         "$ref": "#/components/schemas/BlankSettings"
                       },
+                      "counters": {
+                        "type": "string",
+                        "description": "JSON object of where continuing counters start, by `<start>:<step>`, e.g., `printed_counters` of a label printed before, as `/labeldesigner/api/history/{job_id}/label` tells it: shown as it printed. Over `saved`."
+                      },
+                      "saved": {
+                        "type": "string",
+                        "description": "The saved label the label is: its continuing counters show their next numbers, without taking them."
+                      },
                       "list": {
                         "type": "string",
                         "description": "A list as `/labeldesigner/api/print` takes it: the preview shows its first line, `X-Label-Sheet`, `{{total}}` and the whole sheet count all its labels, `X-List-Filled` tells the blanks every line fills. More than `PRINT_MAX_COUNT` labels are refused."
@@ -135,6 +143,14 @@
                       },
                       "fields": {
                         "$ref": "#/components/schemas/BlankSettings"
+                      },
+                      "counters": {
+                        "type": "string",
+                        "description": "JSON object of where continuing counters start, by `<start>:<step>`, e.g., `printed_counters` of a label printed before, as `/labeldesigner/api/history/{job_id}/label` tells it: shown as it printed. Over `saved`."
+                      },
+                      "saved": {
+                        "type": "string",
+                        "description": "The saved label the label is: its continuing counters show their next numbers, without taking them."
                       },
                       "list": {
                         "type": "string",
@@ -946,6 +962,10 @@
                       "fields": {
                         "$ref": "#/components/schemas/BlankSettings"
                       },
+                      "saved": {
+                        "type": "string",
+                        "description": "The saved label the label is, e.g., opened from it: its continuing counters (`{{counter:<start>:<step>:continue}}`) take their next numbers kept with it, see `/labeldesigner/api/repository/counter`. Not kept with the label printed."
+                      },
                       "picture": {
                         "type": "integer",
                         "enum": [0, 1],
@@ -1020,6 +1040,10 @@
                       },
                       "fields": {
                         "$ref": "#/components/schemas/BlankSettings"
+                      },
+                      "saved": {
+                        "type": "string",
+                        "description": "The saved label the label is, e.g., opened from it: its continuing counters (`{{counter:<start>:<step>:continue}}`) take their next numbers kept with it, see `/labeldesigner/api/repository/counter`. Not kept with the label printed."
                       },
                       "picture": {
                         "type": "integer",
@@ -2846,6 +2870,16 @@
                         "type": "boolean",
                         "default": true,
                         "description": "Whether a label saved under `name` is replaced, also as 1 or 0 or as text, e.g. in the address. If false, such a label is kept and the answer is 409."
+                      },
+                      "new_counters": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "true for another label that replaces the one saved under `name`: its continuing counters start at their start, see `/labeldesigner/api/repository/counter`. Without it, a label saved again keeps where they go on."
+                      },
+                      "restore_counters": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "true for a label saved again after it was removed, e.g., by Undo: its continuing counters go on where they were."
                       }
                     }
                   }
@@ -2912,6 +2946,154 @@
           },
           "503": {
             "description": "Another label was being saved or deleted for longer than 10 seconds, e.g. on a slow network share. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/repository/counter": {
+      "get": {
+        "summary": "The next values of the continuing counters of a saved label",
+        "operationId": "repositoryCounterGet",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "description": "File name of the saved label.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The next values kept, by `<start>:<step>`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "counters": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "404": {
+            "description": "No label is saved under the name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          }
+        }
+      },
+      "post": {
+        "summary": "Set where a continuing counter of a saved label goes on",
+        "description": "A counter written `{{counter:<start>:<step>:continue}}`, or `{{counter:<start>:continue}}` with step 1 and `{{counter:continue}}` from 1, goes on from the last print of the saved label: every print of it, by name, from the label designer, a scan, MCP or Homebox, takes its next numbers before it prints, as `{{asn}}` does, so a job that fails at the printer, or is removed from the queue while it waits, has used them up; one refused before it is queued gives them back. A counter that would get more than 12 digits or letters is refused, and so is printing a label again with next numbers of a counter its saved label no longer has. Where `.counters.json` cannot be read, prints of labels with such counters are refused until it is fixed or removed, and the log names it; it is never written over. A label removed keeps them aside for its Undo in the label designer (`restore_counters` of the save); any other label saved under its name starts over. The printed labels tell the saved label a job counted on (`counted`) and, opened, the numbers it printed (`printed_counters`). They are kept beside the saved labels, in `.counters.json` in their folder, by `<start>:<step>`, so the label itself does not change; saving the label again keeps those it still has. Only the counters of the saved label go on: a label not saved, a counter changed and not saved yet, or a label saved under a new name starts at `<start>`. Homebox shows the next number when it asks for the label and takes it when it prints, so labels it asks for before either prints show the same number.",
+        "operationId": "repositoryCounter",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "counter",
+                  "next"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "File name of the saved label."
+                  },
+                  "counter": {
+                    "type": "string",
+                    "description": "The counter as `<start>:<step>`, e.g., `001:1`."
+                  },
+                  "next": {
+                    "type": "string",
+                    "description": "The number the next label gets, written like the start: digits for one of digits, e.g., `017`, at least as many digits as the start has, e.g., `17` is kept as `017` for `001`, letters of its case for letters. The saved label has to use the counter."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Set, with the next numbers kept for the label.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "counters": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request was refused, `message` says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "404": {
+            "description": "No label is saved under the name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          },
+          "503": {
+            "description": "Another label was being saved or deleted for longer than 10 seconds, e.g., on a slow network share. Try again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5404,7 +5586,7 @@
       },
       "TextLine": {
         "type": "object",
-        "description": "One line of text. Templates like `{{datetime:%d.%m.%Y}}` (or a date moved from today, e.g., `{{datetime+5d:%d.%m.%Y}}` 5 days later: `d` days, `w` weeks, `m` months, `y` years, `h` hours, `min` minutes, at most a hundred years; names of months and weekdays in the `date_language` of the label settings), `{{counter}}` (or `{{counter:<start>:<step>}}`: the first label gets `<start>`, written as the values should look, e.g., `001` for 001, 002, ... or `A` for A, B, ..., Z, AA, and each next one `<step>` more), `{{total}}` (the number of labels of the print job, which the counter counts, e.g., `Box {{counter}} of {{total}}` for Box 1 of 6 to Box 6 of 6), `{{asn}}` (or `{{asn:<digits>}}`: the next archive serial number for Paperless-ngx, counted on for each label, see `PAPERLESS_URL`), `{{uuid}}`, `{{short-uuid}}`, `{{env:<var>}}`, `{{random}}`, `{{mdi:<name>}}` (a Material Design Icon, e.g., `{{mdi:printer}}`), `{{fastener:<name>}}` and `{{electronic:<name>}}` (a fastener or an electronic component, e.g., `{{fastener:head-torx}}`, the names in `/static/symbols/symbols.json`) are filled in when the label is generated.",
+        "description": "One line of text. Templates like `{{datetime:%d.%m.%Y}}` (or a date moved from today, e.g., `{{datetime+5d:%d.%m.%Y}}` 5 days later: `d` days, `w` weeks, `m` months, `y` years, `h` hours, `min` minutes, at most a hundred years; names of months and weekdays in the `date_language` of the label settings), `{{counter}}` (or `{{counter:<start>:<step>}}`: the first label gets `<start>`, written as the values should look, e.g., `001` for 001, 002, ... or `A` for A, B, ..., Z, AA, and each next one `<step>` more; `{{counter:<start>:<step>:continue}}` of a saved label goes on from its last print, see `/labeldesigner/api/repository/counter`), `{{total}}` (the number of labels of the print job, which the counter counts, e.g., `Box {{counter}} of {{total}}` for Box 1 of 6 to Box 6 of 6), `{{asn}}` (or `{{asn:<digits>}}`: the next archive serial number for Paperless-ngx, counted on for each label, see `PAPERLESS_URL`), `{{uuid}}`, `{{short-uuid}}`, `{{env:<var>}}`, `{{random}}`, `{{mdi:<name>}}` (a Material Design Icon, e.g., `{{mdi:printer}}`), `{{fastener:<name>}}` and `{{electronic:<name>}}` (a fastener or an electronic component, e.g., `{{fastener:head-torx}}`, the names in `/static/symbols/symbols.json`) are filled in when the label is generated.",
         "required": [
           "text",
           "size"
@@ -6327,7 +6509,7 @@
                     },
                     "name": {
                       "type": "string",
-                      "description": "Maker and model as far as the printer tells them, e.g., `DYMO LabelWriter 550` or `Niimbot B31`."
+                      "description": "Maker and model as far as the printer tells them, e.g., `DYMO LabelWriter 400` or `Niimbot B31`."
                     },
                     "report": {
                       "type": "string",

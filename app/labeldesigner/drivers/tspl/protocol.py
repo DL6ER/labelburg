@@ -11,7 +11,7 @@ import os
 import select
 import time
 
-from .. import backends, devices, reach
+from .. import backends, devices, transports
 
 # Port of raw printing on the network, and how long connecting may take
 PORT = 9100
@@ -65,8 +65,8 @@ def write(device: str, data: bytes):
         finally:
             printer.dispose()
     elif device.startswith('tcp://'):
-        with reach.create_connection(devices.tcp_address(device, PORT), timeout=CONNECT_WAIT) as s:
-            s.sendall(data)
+        with _TcpLink(device, PORT, CONNECT_WAIT) as link:
+            link.write(data)
     else:
         with open(device.removeprefix('file://'), 'wb') as f:
             f.write(data)
@@ -112,34 +112,24 @@ class _UsbLink(_Link):
         self.printer.dispose()
 
 
-class _TcpLink(_Link):
-    def __init__(self, device: str):
-        self.socket = reach.create_connection(devices.tcp_address(device, PORT), timeout=CONNECT_WAIT)
-
+class _TcpLink(transports.TcpLink):
     def discard(self):
         # A late answer went to the connection it was asked on
         pass
 
-    def write(self, data: bytes):
-        self.socket.sendall(data)
-
     def read(self, left: float) -> bytes | None:
-        self.socket.settimeout(left)
-        return self.socket.recv(256) or None
-
-    def close(self):
-        self.socket.close()
+        return self.receive(left) or None
 
 
-def _link(device: str) -> _Link:
+def _link(device: str) -> '_Link | _TcpLink':
     if device.startswith('tcp://'):
-        return _TcpLink(device)
+        return _TcpLink(device, PORT, CONNECT_WAIT)
     if device.startswith(('usb://', 'bt://')):
         return _UsbLink(device)
     return _Link(device)
 
 
-def _answer(link: _Link, done) -> bytes:
+def _answer(link: '_Link | _TcpLink', done) -> bytes:
     """What the printer answered within ANSWER_WAIT, until done(answer)."""
     answer = b''
     deadline = time.monotonic() + ANSWER_WAIT
