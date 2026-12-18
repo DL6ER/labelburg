@@ -2436,6 +2436,337 @@
         }
       }
     },
+    "/labeldesigner/api/fonts/own": {
+      "get": {
+        "summary": "The fonts added in the Settings",
+        "description": "Fonts of your own, kept in `.fonts` in the folder of the labels, so that they stay through updates. One of a family and style a font of the server has, e.g., brought later by an update, is not used (`hidden`).",
+        "operationId": "ownFonts",
+        "responses": {
+          "200": {
+            "description": "The fonts, by family.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "fonts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "description": "The file it is kept in, which removes it."
+                          },
+                          "family": {
+                            "type": "string"
+                          },
+                          "style": {
+                            "type": "string"
+                          },
+                          "hidden": {
+                            "type": "boolean",
+                            "description": "true where a font of the server has the same family and style, which is used instead."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          }
+        }
+      },
+      "post": {
+        "summary": "Add a font",
+        "description": "A TrueType or OpenType font file (`.ttf` or `.otf`), at most 25 MB. Its names are read and it is drawn once in a process of its own before it is kept; a file that is no font Labelburg can draw with is refused, and so are a font with a comma in its name and one of a family and style the server has already. A font added is a family of its own, never a style of another family. Labels can use it at once, without a restart.",
+        "operationId": "ownFontsAdd",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "font"
+                ],
+                "properties": {
+                  "font": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The font file."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Added.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "font": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "description": "The file it is kept in, which removes it."
+                        },
+                        "family": {
+                          "type": "string"
+                        },
+                        "style": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "font_families": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      },
+                      "description": "The font families now, as `font_families` of the label designer has them."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No font Labelburg can use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "409": {
+            "description": "The server has this font already, or 100 fonts of your own, `message` says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The font file is too large.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          },
+          "503": {
+            "description": "Labels were being saved for longer than 10 seconds. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/fonts/own/remove": {
+      "post": {
+        "summary": "Remove a font added in the Settings",
+        "description": "Labels that use it are shown and printed with the default font again. It is kept aside with the last ones removed, see `/labeldesigner/api/fonts/own/restore`.",
+        "operationId": "ownFontsRemove",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "The `id` of the font as `/labeldesigner/api/fonts/own` lists it."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "font_families": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      },
+                      "description": "The font families now, as `font_families` of the label designer has them."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "404": {
+            "description": "No such font was added.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          },
+          "503": {
+            "description": "Labels were being saved for longer than 10 seconds. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/fonts/own/restore": {
+      "post": {
+        "summary": "Bring back the font removed last",
+        "description": "The last 5 fonts removed in the Settings are kept aside, for Undo. One of a family and style the server has again meanwhile is refused (409).",
+        "operationId": "ownFontsRestore",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "The `id` of the font removed."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "font_families": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      },
+                      "description": "The font families now, as `font_families` of the label designer has them."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "404": {
+            "description": "It is not the font removed last.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The server has a font of this family and style again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          },
+          "500": {
+            "description": "The font could not be kept, e.g. on a folder that is read-only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Labels were being saved for longer than 10 seconds. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/labeldesigner/api/fonts/sample": {
       "get": {
         "summary": "The name of a font family drawn in its own font",

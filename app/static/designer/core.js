@@ -190,7 +190,16 @@ export const withColors = (named, p = S.printer) => tapeColors(p) ? `${named}, $
 // its regular font, the weight of its bold and its styles, each with its
 // weight (100 to 900), width and whether it is italic
 export const FAMILIES = C.font_families;
-const FACES = new Map(FAMILIES.flatMap(f => f.styles.map(s => [s.font, Object.assign({ family: f.name }, s)])));
+const FACES = new Map();
+// The families as the server tells them anew, e.g. with a font added
+export const familiesChanged = [];
+export function setFamilies(families) {
+    FAMILIES.splice(0, FAMILIES.length, ...families);
+    FACES.clear();
+    for (const f of FAMILIES) for (const s of f.styles) FACES.set(s.font, Object.assign({ family: f.name }, s));
+    familiesChanged.forEach(changed => changed());
+}
+setFamilies(C.font_families.slice());
 export const faceOf = font => FACES.get(font) || null;
 export const familyNamed = name => FAMILIES.find(f => f.name === name) || null;
 // A font that is not installed by the family it was saved with

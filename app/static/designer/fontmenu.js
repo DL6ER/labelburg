@@ -3,7 +3,7 @@
 // and width of the family picked. Also bold and italic of a line, which the
 // toolbar of a line has as toggles.
 
-import { $, $$, esc, icon, API, own, load, storeQuiet, FAMILIES, WIDTHS, faceOf, familyNamed, nearestFont } from './core.js';
+import { $, $$, esc, icon, API, own, load, storeQuiet, FAMILIES, WIDTHS, faceOf, familyNamed, nearestFont, familiesChanged } from './core.js';
 import { phone } from './phone.js';
 
 // The weights and widths of the font files in plain words
@@ -69,6 +69,8 @@ export function fontButton(attrs, text, cls = 'fsel') {
 let menu = null;
 // The families whose names the server drew, and those it cannot draw
 const samples = { drawn: new Set(), none: new Set() };
+// A family added again may draw its sample this time
+familiesChanged.push(() => { samples.drawn.clear(); samples.none.clear(); });
 export function closeFontMenu(focus = false) {
     if (!menu) return;
     const { el, opts, outside, keys, moved } = menu;
@@ -145,11 +147,13 @@ function choose(value) {
     else refreshFontMenu();
 }
 
+// Named also by its regular font, which a font added in the Settings may become
+const sampleUrl = family => `${API}/fonts/sample?family=${encodeURIComponent(family)}&font=${encodeURIComponent((familyNamed(family) || {}).regular || '')}`;
 function drawList() {
     const { el, opts } = menu, list = $('.fm-list', el), query = $('input', el).value.trim().toLowerCase();
     const current = opts.state().family;
     const row = (value, text, i, sample = !samples.none.has(value)) => `<div class="fm-o${samples.drawn.has(value) ? ' drawn' : ''}" role="option" id="fm-o-${esc(i)}" data-family="${esc(value)}" aria-selected="${value === current}">
-        ${sample ? `<img class="fs" src="${esc(`${API}/fonts/sample?family=${encodeURIComponent(value)}`)}" alt="">` : ''}<span class="fn">${esc(text)}</span>${icon('check')}</div>`;
+        ${sample ? `<img class="fs" src="${esc(sampleUrl(value))}" alt="">` : ''}<span class="fn">${esc(text)}</span>${icon('check')}</div>`;
     const found = FAMILIES.filter(f => !query || f.name.toLowerCase().includes(query)).map(f => f.name);
     let html = '', i = 0;
     if (query) html = found.map(name => row(name, name, i++)).join('') || '<p class="fm-none">No font is named like that</p>';

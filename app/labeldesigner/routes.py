@@ -14,16 +14,16 @@ import dataclasses
 from collections import OrderedDict
 from io import BytesIO
 from typing import BinaryIO
-from . import adding, bp, codes, counters, demos, icons, ipp, paperless, print_list, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape, unknown
+from . import adding, bp, codes, counters, demos, icons, ipp, own_fonts, paperless, print_list, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape, unknown
 from .refusals import IMAGE_MODE_REFUSED, UNKNOWN_MODEL
-from app import get_fonts, labels_folder
+from app import get_fonts, labels_folder, own_fonts_folder
 from app.hosts import from_another_site
 from app.password import configured, mcp_token, password, same, sent as password_sent
-from app.fonts import FontNotFound, sample as font_sample
+from app.fonts import FontNotFound, font_info, sample as font_sample
 from config import Default
 from PIL import Image
 from werkzeug.datastructures import FileStorage
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from . import drivers
 from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, transports, usbip
 from .drivers.devices import flock_within, look_again
@@ -2281,7 +2281,8 @@ def font_family_sample():
     name = request.args.get('family', '')
     fonts = get_fonts()
     try:
-        drawn = font_sample(fonts.get_path(fonts.family_font(name)), name)
+        path = fonts.get_path(fonts.family_font(name))
+        drawn = font_sample(path, name)
     except LookupError:
         return _fail('Not found', 404)
     if drawn is None:
@@ -2289,9 +2290,123 @@ def font_family_sample():
     response = make_response(drawn)
     response.mimetype = 'image/png'
     response.cache_control.public = True
-    response.cache_control.max_age = 86400
+    # One added in the Settings may be another file tomorrow; the label
+    # designer asks for a family by its regular font as well
+    if os.path.dirname(path) == own_fonts_folder(current_app):
+        response.cache_control.no_cache = True
+    else:
+        response.cache_control.max_age = 86400
     response.add_etag()
     return response.make_conditional(request)
+
+
+def _font_there(family: str, style: str) -> bool:
+    """Whether the server has a font of family and style, also as a style of
+    a family it takes into another, and one another process added just now."""
+    fonts = get_fonts(fresh=True)
+    return (family, style) in fonts.named or style in fonts.fonts.get(family, {})
+
+
+@bp.route('/api/fonts/own', methods=['GET', 'POST'])
+def fonts_own():
+    """The fonts added in the Settings (GET), or add one, the file sent as
+    font (POST), see own_fonts.py."""
+    repo, folder = _get_repo_dir(), own_fonts_folder(current_app)
+    if request.method == 'GET':
+        # One the server has by the same name is not used
+        fonts = get_fonts(fresh=True)
+        listed = [{'id': os.path.basename(path), 'family': family, 'style': style, 'hidden': path in fonts.hidden}
+                  for path, (family, style) in fonts.own.items() if own_fonts.FILE_NAME.fullmatch(os.path.basename(path))]
+        return jsonify(success=True, fonts=sorted(listed, key=lambda font: (font['family'].casefold(), font['style'].casefold())))
+    # A font file and the form around it, whatever MAX_CONTENT_LENGTH is
+    request.max_content_length = own_fonts.MAX_BYTES + 64 * 1024
+    try:
+        upload = request.files.get('font')
+    except RequestEntityTooLarge:
+        return _fail(own_fonts.TOO_LARGE, 413)
+    content = upload.read(own_fonts.MAX_BYTES + 1) if upload is not None else b''
+    if len(content) > own_fonts.MAX_BYTES:
+        return _fail(own_fonts.TOO_LARGE, 413)
+    staged = None
+    try:
+        name = own_fonts.file_name(content, upload.filename if upload is not None else '')
+        staged = _stage_file(repo, content)
+        family, style = own_fonts.checked(staged)
+        # Read again before the labels are locked, inside only where changed
+        get_fonts(fresh=True)
+        with _saving(repo):
+            if _font_there(family, style) or os.path.exists(os.path.join(folder, name)):
+                return _fail(own_fonts.THERE_ALREADY, 409)
+            if len(get_fonts(fresh=True).own) >= own_fonts.MAX_FONTS:
+                return _fail(own_fonts.TOO_MANY, 409)
+            os.makedirs(folder, exist_ok=True)
+            os.replace(staged, os.path.join(folder, name))
+            staged = None
+    except ValueError as e:
+        return _refused('Adding a font', e, refusals.INVALID_INPUT)
+    except LabelsBusy:
+        return _busy()
+    except OSError as e:
+        current_app.logger.warning('The font could not be kept: %s', e)
+        return _fail(own_fonts.NOT_KEPT, 500)
+    finally:
+        if staged is not None:
+            with contextlib.suppress(OSError):
+                os.remove(staged)
+    return jsonify(success=True, font={'id': name, 'family': family, 'style': style}, font_families=get_fonts(fresh=True).families())
+
+
+@bp.route('/api/fonts/own/remove', methods=['POST'])
+@bp.route('/api/fonts/own/restore', methods=['POST'])
+def fonts_own_remove():
+    """Remove a font added in the Settings, named by its id, put aside with
+    the last ones removed, or restore one of those (Undo)."""
+    requested = _requested('id')
+    repo = _get_repo_dir()
+    folder, removed = own_fonts_folder(current_app), own_fonts.removed_of(repo)
+    restoring = request.path.endswith('/restore')
+    source, target = (removed, folder) if restoring else (folder, removed)
+    try:
+        with _saving(repo):
+            # The name as the folder lists it, never the one of the request
+            font = own_fonts.listed_name(source, requested)
+            if font is None or not os.path.isfile(os.path.join(source, font)):
+                return _fail(own_fonts.NO_SUCH_FONT, 404)
+            if restoring:
+                try:
+                    family, style, _ = font_info(os.path.join(source, font))
+                except Exception:
+                    family = style = None
+                if family and _font_there(family, style):
+                    return _fail(own_fonts.THERE_ALREADY, 409)
+                if len(get_fonts(fresh=True).own) >= own_fonts.MAX_FONTS:
+                    return _fail(own_fonts.TOO_MANY, 409)
+            os.makedirs(target, exist_ok=True)
+            os.replace(os.path.join(source, font), os.path.join(target, font))
+            if not restoring:
+                _keep_removed(removed, font)
+    except LabelsBusy:
+        return _busy()
+    except OSError as e:
+        current_app.logger.warning('The font could not be %s: %s', 'put back' if restoring else 'removed', e)
+        return _fail(own_fonts.NOT_RESTORED if restoring else own_fonts.NOT_REMOVED, 500)
+    return jsonify(success=True, font_families=get_fonts(fresh=True).families())
+
+
+def _keep_removed(removed: str, font: str):
+    """Keep the fonts removed last for Undo, by when they were, font the newest;
+    the others go where they can."""
+    try:
+        os.utime(os.path.join(removed, font))
+        aside = sorted((entry for entry in os.scandir(removed) if entry.is_file()), key=lambda entry: entry.stat().st_mtime_ns, reverse=True)
+    except OSError as e:
+        current_app.logger.warning('The fonts removed cannot be read: %s', e)
+        return
+    for entry in aside[own_fonts.KEPT_REMOVED:]:
+        try:
+            os.remove(entry.path)
+        except OSError as e:
+            current_app.logger.warning('A font removed stays: %s', e)
 
 
 @bp.route('/api/preview', methods=['POST'])

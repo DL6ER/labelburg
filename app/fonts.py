@@ -35,6 +35,12 @@ FALLBACK_FONTS = (('DejaVu Sans', 'Book'), ('Noto Sans Symbols 2', 'Regular'), (
 EMOJI_FONT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static', 'emoji', 'NotoEmoji.ttf')
 
 
+# The folder of the fonts added in the Settings, in the folder of the labels
+OWN_FOLDER = '.fonts'
+# Those removed last, for Undo
+OWN_REMOVED = OWN_FOLDER + '-removed'
+
+
 class FontNotFound(LookupError):
     """A font given as "<family>,<style>" that is not installed."""
 
@@ -252,65 +258,93 @@ def _sample(path: str, text: str) -> bytes | None:
     return out.getvalue()
 
 
+def search_paths(additional_path: str | list[str] = '', system_fonts: bool = True) -> list[str]:
+    """The folders of the fonts of the server: those of the system where
+    system_fonts, and additional_path (FONT_FOLDER), one or a list."""
+    paths = [
+        '/usr/share/fonts', '/usr/local/share/fonts', os.path.expanduser('~/.fonts'),
+        os.path.expanduser('~/.local/share/fonts'), '/Library/Fonts', '/System/Library/Fonts',
+        'C:\\Windows\\Fonts'
+    ] if system_fonts else []
+    if isinstance(additional_path, str):
+        additional_path = [additional_path] if additional_path else []
+    return paths + list(additional_path or [])
+
+
+def scan(paths: list[str], skip: list[str] = ()) -> list[tuple[str, str, str, dict]]:
+    """The TTF and OTF fonts in the folders paths but those in skip, as found:
+    the family and style their names tell, the file and its weight, width and slant."""
+    found, skip = [], {os.path.realpath(folder) for folder in skip}
+    for base_path in paths:
+        if not os.path.isdir(base_path) or os.path.realpath(base_path) in skip:
+            continue
+        for root, folders, files in os.walk(base_path):
+            folders[:] = [folder for folder in folders if os.path.realpath(os.path.join(root, folder)) not in skip]
+            for file in files:
+                if file.lower().endswith(('.ttf', '.otf')):
+                    font_path = os.path.join(root, file)
+                    try:
+                        family, style, face = font_info(font_path)
+                    except Exception:
+                        continue
+                    if family and style:
+                        # Without an OS/2 table as its names tell it
+                        found.append((family, style, font_path, face or _named_face(f'{family} {style}')))
+    return found
+
+
 class Fonts:
     def __init__(self,
                  logger: logging.Logger,
                  default_family: str = 'DejaVu Serif',
                  default_style: str = 'Book',
                  additional_path: str | list[str] = '',
-                 system_fonts: bool = True):
+                 system_fonts: bool = True,
+                 own_path: str = '',
+                 scanned: list | None = None):
+        """The fonts of the server, scanned is their scan() where it was made
+        before, and those added in the Settings in own_path."""
         self.fonts = defaultdict(dict)
         # Weight, width and slant of each font file, see font_info()
         self.faces = {}
         # Each font file by the family and style its names tell
-        named = {}
+        named = self.named = {}
         self.default_family = default_family
         self.default_style = default_style
-
-        # Scan for TTF/OTF fonts, see font_names().
-        # :param additional_path: Directory (or list of directories) to search
-        #     in addition to common system font paths.
-        # :param system_fonts: Whether to search the system font paths at all.
-        search_paths = [
-            '/usr/share/fonts', '/usr/local/share/fonts', os.path.expanduser('~/.fonts'),
-            os.path.expanduser('~/.local/share/fonts'), '/Library/Fonts', '/System/Library/Fonts',
-            'C:\\Windows\\Fonts'
-        ] if system_fonts else []
-        # FONT_FOLDER may be a single folder or a list of folders
-        if isinstance(additional_path, str):
-            additional_path = [additional_path] if additional_path else []
-        search_paths.extend(additional_path or [])
-
-        font_exts = ('.ttf', '.otf')
-        for base_path in search_paths:
-            if not os.path.isdir(base_path):
+        own_folders = [own_path, os.path.join(os.path.dirname(own_path), OWN_REMOVED)] if own_path else []
+        for family, style, font_path, face in scan(search_paths(additional_path, system_fonts), own_folders) if scanned is None else scanned:
+            self.fonts[family][style] = font_path
+            named.setdefault((family, style), font_path)
+            self.faces[font_path] = face
+        server = dict(named)
+        # Those added in the Settings by file, but one the server has: a family
+        # of them only is a family of its own, see below
+        own, self.hidden, self.own = set(), set(), {}
+        for family, style, font_path, face in scan([own_path]) if own_path else []:
+            self.own[font_path] = (family, style)
+            if (family, style) in named:
+                self.hidden.add(font_path)
                 continue
-            for root, _, files in os.walk(base_path):
-                for file in files:
-                    if file.lower().endswith(font_exts):
-                        font_path = os.path.join(root, file)
-                        try:
-                            family, style, face = font_info(font_path)
-                            if family and style:
-                                self.fonts[family][style] = font_path
-                                named.setdefault((family, style), font_path)
-                                # Without an OS/2 table as its names tell it
-                                self.faces[font_path] = face or _named_face(f'{family} {style}')
-                        except Exception:
-                            continue
+            own.add(family)
+            self.fonts[family][style] = named[(family, style)] = font_path
+            self.faces[font_path] = face
 
         # Sort fonts alphabetically by family name
         self.fonts = defaultdict(dict, {k: self.fonts[k] for k in sorted(self.fonts.keys(), key=str.lower)})
 
         # Consolidate fonts: Search for fonts that have children, e.g.
         # "DejaVu Sans" and "DejaVu Sans Condensed" and move children
-        # under the parent font, adding them as a style instead
+        # under the parent font, adding them as a style instead; not one added
+        # in the Settings and one of the server, e.g. "Noto" and Noto Sans
+        own = {family for family in own if all(os.path.dirname(path) == own_path for path in self.fonts[family].values())}
         for family in list(self.fonts):
             for other_family in list(self.fonts.keys()):
-                if family != other_family and family in other_family:
+                if family != other_family and family in other_family and (family in own) == (other_family in own):
                     extra_style = other_family.replace(family + ' ', '')
                     for style in self.fonts[other_family].keys():
                         new_style = extra_style + ((' / ' + style) if style != 'Regular' else '')
+                        if self.fonts[family].get(new_style) in self.own:
+                            self.hidden.add(self.fonts[family][new_style])
                         self.fonts[family][new_style] = self.fonts[other_family][style]
 
                     # Remove the child
@@ -331,7 +365,7 @@ class Fonts:
             logger.warning(f'The default font is now set to: {self.default_family} ({self.default_style})')
 
         # Those whose characters can be read
-        fallbacks = [named[name] for name in FALLBACK_FONTS if name in named] + [EMOJI_FONT_PATH]
+        fallbacks = [server[name] for name in FALLBACK_FONTS if name in server] + [EMOJI_FONT_PATH]
         self._fallbacks = tuple(path for path in fallbacks if _glyph_ranges(path) is not None)
 
         # The families of the font menu and the regular font of each name

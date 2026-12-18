@@ -7,7 +7,8 @@ import {
     printerLabel, printerName, isDemo, printerState, tapeLeft, sizeName, asksLength, isPtouch, isColorTape, detectTape, tapeState, CUTS, noCutter, cutShort, previewImg,
     neverWhy, halfOf, chainOf, baseDesign, L, runsAlong, printerCaps, printJob, browserDateFormat, dateCodeExamples, settingsSaves,
     itemDesign, demoItem, originOf, kept, printerCut, cutText, leavesFirst, announcePrint, lineBusy, followJob, QUEUE, UNREACHABLE, SOURCE,
-    openLayer, closeLayer, loadPrinted, keptSub, printKeptAgain, IMAGE_GONE, keptLabel, withColors, SIZES, isPaper, changedHere, byPath
+    openLayer, closeLayer, loadPrinted, keptSub, printKeptAgain, IMAGE_GONE, keptLabel, withColors, SIZES, isPaper, changedHere, byPath,
+    setFamilies, postJSON
 } from './core.js';
 import { openEditor, printerChanged } from './editor.js';
 import { fontButton, openFontMenu } from './fontmenu.js';
@@ -15,12 +16,13 @@ import { queuePage } from './queue.js';
 import { calibrationHTML, openCalibration, dismissCalibration } from './calibration.js';
 import { sheetHooks } from './sheet.js';
 
-const PARTS = [['printers', 'Printers', 'printer'], ['queue', 'Print queue', 'queue'], ['labels', 'Labels', 'tag'], ['printed', 'Printed labels', 'clock'],
+const PARTS = [['printers', 'Printers', 'printer'], ['queue', 'Print queue', 'queue'], ['labels', 'Labels', 'tag'], ['fonts', 'Fonts', 'type'], ['printed', 'Printed labels', 'clock'],
     ['connections', 'Connections', 'link'], ['about', 'About', 'info']];
 // Line icons of this page only, the others are symbols of the page
 const PATHS = {
     tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><path d="M7.5 7.5h.01"/>',
     queue: '<path d="M9 6h12M9 12h12M9 18h12"/><path d="M4 6h.01M4 12h.01M4 18h.01"/>',
+    type: '<path d="M4 7V4h16v3M9 20h6M12 4v16"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
@@ -633,6 +635,86 @@ DRAW.labels = box => {
         pick: f => keepLabels(box, { font_family: f }, () => `New labels start with ${f || server}`),
     });
 };
+
+// --- Fonts -----------------------------------------------------------------------------
+
+// Fonts of one's own, kept on the server with the labels
+DRAW.fonts = box => {
+    box.innerHTML = `<header class="set-h"><div class="grow"><h2>Fonts</h2><p class="muted">Your own fonts for labels, kept on the server.</p></div></header>
+        <section class="set-card set-hist" id="setFonts"><p class="set-empty muted">Loading ...</p></section>
+        <section class="set-card"><div class="set-grid">
+            <span class="k">Add a font</span>
+            <div class="set-stack"><div><button class="btn soft sm" type="button" id="setFontAdd">${icon('plus')}Choose a font file</button>
+                <input type="file" id="setFontFile" accept=".ttf,.otf" hidden></div>
+                <small class="muted">A TTF or OTF font file.</small></div>
+        </div></section>`;
+    drawFonts();
+    $('#setFontAdd').onclick = () => $('#setFontFile').click();
+    $('#setFontFile').onchange = async e => {
+        const file = e.target.files[0];
+        e.target.value = '';
+        if (!file) return;
+        const fd = new FormData(), add = $('#setFontAdd');
+        fd.append('font', file, file.name);
+        // One at a time
+        add.disabled = true;
+        try {
+            const r = await post('/fonts/own', fd), told = await r.json().catch(() => ({}));
+            if (!r.ok || !told.success) { toast(told.message || UNREACHABLE); return; }
+            setFamilies(told.font_families);
+            toast(`Added ${told.font.family} ${told.font.style}`);
+        } catch (err) {
+            toast(UNREACHABLE);
+        } finally {
+            add.disabled = false;
+        }
+        drawFonts();
+    };
+    $('#setFonts').addEventListener('click', async e => {
+        const b = e.target.closest('button[data-font]');
+        if (!b) return;
+        b.disabled = true;
+        try {
+            const r = await postJSON('/fonts/own/remove', { id: b.dataset.font }), told = await r.json().catch(() => ({}));
+            if (!r.ok || !told.success) toast(told.message || UNREACHABLE);
+            else {
+                setFamilies(told.font_families);
+                toast(`Removed ${b.dataset.name}`, { label: 'Undo', run: () => restoreFont(b.dataset.font) });
+            }
+        } catch (err) {
+            toast(UNREACHABLE);
+        }
+        drawFonts();
+    });
+};
+async function restoreFont(id) {
+    try {
+        const r = await postJSON('/fonts/own/restore', { id }), told = await r.json().catch(() => ({}));
+        if (!r.ok || !told.success) toast(told.message || UNREACHABLE);
+        else setFamilies(told.font_families);
+    } catch (e) {
+        toast(UNREACHABLE);
+    }
+    if ($('#setFonts')) drawFonts();
+}
+// Only the list asked for last is shown
+let fontsAsked = 0;
+async function drawFonts() {
+    const box = $('#setFonts'), me = ++fontsAsked;
+    let told;
+    try {
+        const r = await fetch(`${API}/fonts/own`);
+        told = await r.json();
+    } catch (e) {
+        told = {};
+    }
+    if (!box || !box.isConnected || me !== fontsAsked) return;
+    const fonts = told.fonts || [];
+    box.innerHTML = !told.success ? `<p class="set-empty muted">${esc(UNREACHABLE)}</p>` : fonts.length ? fonts.map(f =>
+        `<div class="set-hrow"><div class="grow"><b>${esc(f.family)}</b><small class="muted">${esc(f.style)}${f.hidden ? ' - not used, the server has this font' : ''}</small></div>
+            <button class="btn ghost danger sm" type="button" data-font="${esc(f.id)}" data-name="${esc(`${f.family} ${f.style}`)}">${icon('trash')}Remove</button></div>`).join('')
+        : '<p class="set-empty muted">No fonts of your own yet.</p>';
+}
 
 // --- Printed labels -----------------------------------------------------------------
 
