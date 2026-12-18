@@ -815,6 +815,11 @@ class Refused(OSError):
         super().__init__(reason)
         self.reason = reason
 NOT_SENT = 'Could not send the label to the printer'
+# A printer that takes no job for a moment, one that does not answer, and
+# one that stopped answering during a job
+BRIEFLY_BUSY = 'The printer is busy for a moment, please try again'
+NO_ANSWER = 'The printer does not answer'
+UNANSWERED_JOB = 'The printer did not answer after receiving the label, check whether it was printed'
 NOT_SENT_LOGGED = f'{NOT_SENT}, the log of the server names the reason'
 OTHER_PRINTER_ONLY = 'Give this printer the model Other/IPP'
 

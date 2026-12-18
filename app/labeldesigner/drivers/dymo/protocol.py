@@ -111,6 +111,8 @@ class Connection:
 
     # The bytes it took
     sent = 0
+    # An answer may come after the request it answers, see asked()
+    late_answers = True
 
     def __init__(self, device: str):
         self.dev = os.open(device.removeprefix('file://'), os.O_RDWR)
@@ -205,7 +207,7 @@ def still_printing(key: str) -> bool:
     return key in _printing and time.monotonic() < _printing[key].until
 
 
-def _printed_by(key: str) -> float:
+def printed_by(key: str) -> float:
     """When the printer of the key printed the job it was sent last at the latest."""
     return _printing[key].latest if key in _printing else 0.0
 
@@ -213,8 +215,8 @@ def _printed_by(key: str) -> float:
 def outstanding(key: str) -> bool:
     """Whether a status request to the printer of the key is outstanding,
     see asked(): for ASK_AGAIN s, and while its answer may wait behind the
-    job it was sent last, see _printed_by()."""
-    return key in _asked and time.monotonic() < max(_asked[key] + ASK_AGAIN, _printed_by(key))
+    job it was sent last, see printed_by()."""
+    return key in _asked and time.monotonic() < max(_asked[key] + ASK_AGAIN, printed_by(key))
 
 
 class Printing(Exception):
@@ -230,7 +232,7 @@ def polled(key: str, ask):
     try:
         return ask()
     except NoAnswer:
-        if time.monotonic() < _printed_by(key):
+        if time.monotonic() < printed_by(key):
             raise Printing() from None
         raise
 
@@ -253,7 +255,7 @@ def asked(c: Connection, key: str, request: bytes, at: int, job: bool = False, f
             _pause(key, pause)
         late = answer(c, time.monotonic() + CAME_WAIT)
         if not late and job and not never_answered(key):
-            late = answer(c, max(time.monotonic() + wait, _printed_by(key)))
+            late = answer(c, max(time.monotonic() + wait, printed_by(key)))
         if not late:
             raise NoAnswer('no answer to ESC A')
         _taken(c, key, late, sent, job)
@@ -265,7 +267,7 @@ def asked(c: Connection, key: str, request: bytes, at: int, job: bool = False, f
         backends.discard(lambda: c.read(0))
     sent = time.monotonic()
     c.write(request)
-    reply = answer(c, max(sent + wait, _printed_by(key) if job else 0.0))
+    reply = answer(c, max(sent + wait, printed_by(key) if job else 0.0))
     if not reply:
         left_unanswered(key, sent)
         raise NoAnswer('no answer to ESC A')
@@ -275,16 +277,24 @@ def asked(c: Connection, key: str, request: bytes, at: int, job: bool = False, f
 def _pause(key: str, pause):
     """pause() while the printer of the key may still print the job it was
     sent last, for as long as that is estimated to print."""
-    if time.monotonic() < _printed_by(key):
+    if time.monotonic() < printed_by(key):
         pause(max(_printing[key].until - time.monotonic(), 0.0))
+
+
+def taken(key: str, printed: bool = False):
+    """The printer of the key answered: none of its requests is outstanding.
+    printed: whether it also printed the job it was sent last."""
+    _asked.pop(key, None)
+    _answered[key] = True
+    if printed:
+        _printing.pop(key, None)
 
 
 def _taken(c: Connection, key: str, reply: bytes, sent: float, drop: bool) -> bytes:
     """An answer of the printer to the request sent at sent, which it gives
     once it printed what came before. drop: whether what came after it is
     dropped."""
-    _asked.pop(key, None)
-    _answered[key] = True
+    taken(key)
     if key in _printing and sent >= _printing[key].at:
         del _printing[key]
     if drop:

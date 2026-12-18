@@ -1,5 +1,5 @@
 """Label printers the search finds that no driver prints on, e.g. a DYMO
-LabelWriter 550 on USB or a Niimbot B31 on Bluetooth, and their report for the
+LabelWriter 400 on USB or a Niimbot B31 on Bluetooth, and their report for the
 form on GitHub. A report tells the kind of printer only: the version, the
 connection, the USB IDs, the fields of the device ID that name the model,
 the Bluetooth name without its serial number and the services it
