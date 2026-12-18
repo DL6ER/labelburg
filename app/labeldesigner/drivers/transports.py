@@ -16,7 +16,7 @@ import threading
 import time
 
 from .. import bluetooth
-from . import backends, devices
+from . import backends, devices, reach
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +265,43 @@ def _pause(seconds: float):
         if devices.gives_way() and devices.wanted():
             raise devices.GaveWay(errno.ECANCELED, 'gave way to another use of Bluetooth')
         time.sleep(min(left, GIVE_WAY_WITHIN))
+
+
+# A job goes out on the network in pieces, each within TCP_WRITE_WAIT s
+TCP_CHUNK = 16384
+TCP_WRITE_WAIT = 15
+
+
+class TcpLink:
+    """A printer on the network, tcp://<host>[:<port>], port if left out, an
+    IPv6 address in brackets. An answer comes on the connection it was asked
+    on only."""
+
+    late_answers = False
+
+    def __init__(self, device: str, port: int, connect_wait: float):
+        self.socket = reach.create_connection(devices.tcp_address(device, port), timeout=connect_wait)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def write(self, data: bytes):
+        # The timeout of a read before counts for each piece
+        self.socket.settimeout(TCP_WRITE_WAIT)
+        for start in range(0, len(data), TCP_CHUNK):
+            self.socket.sendall(data[start:start + TCP_CHUNK])
+
+    def receive(self, wait: float) -> bytes:
+        """What the printer sent within wait s, empty once it closed the
+        connection; socket.timeout if nothing came."""
+        self.socket.settimeout(max(wait, 0.001))
+        return self.socket.recv(256)
+
+    def close(self):
+        self.socket.close()
 
 
 class RfcommPrinter(backends.Printer):

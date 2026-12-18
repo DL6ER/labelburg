@@ -98,7 +98,7 @@ CANCELED = 'The label was canceled on the printer'
 ABORTED = 'The printer could not print the label'
 HELD = 'The printer holds the label until it is released on the printer'
 NOT_FINISHED = 'The printer did not report that it finished the label, check whether it was printed'
-NO_ANSWER = 'The printer did not answer after receiving the label, check whether it was printed'
+NO_ANSWER = devices.UNANSWERED_JOB
 # The job-state-reasons of a job CUPS holds until someone logs in
 AUTHENTICATION = 'cups-held-for-authentication'
 

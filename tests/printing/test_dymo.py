@@ -262,9 +262,6 @@ def test_status_byte_of_the_se450(status, errors):
     ('MFG:DYMO;MDL:LabelWriter 450 DUO Tape;', None),
     ('MFG:DYMO;MDL:LabelMANAGER PNP ;', None),
     ('MFG:DYMO;MDL:LabelManager 420P;', None),
-    ('MFG:DYMO;MDL:LabelWriter 550;', None),
-    ('MFG:DYMO;MDL:LabelWriter 550 Turbo;', None),
-    ('MFG:DYMO;MDL:LabelWriter 5XL;', None),
     ('MFG:DYMO;MDL:LabelWriter 400 Turbo;', None),
     ('MFG:Brother;CMD:PT-CBP;MDL:QL-700;CLS:PRINTER;', None),
     ('MFG:Zebra Technologies;CMD:ZPL;MDL:GK420t;CLS:PRINTER;', None),
@@ -282,8 +279,8 @@ def test_known_by_its_device_id(device_id, model):
     ('usb://0x0922:0x0022', 'DYMO/LabelWriter-450-Twin-Turbo'),
     ('usb://0x0922:0x001F', 'DYMO/LabelWriter-4XL'),
     ('usb://0x0922:0x0400', 'DYMO/LabelWriter-SE450'),
-    # The Duo has its tape side on the same IDs, a 550, a LabelManager PnP
-    ('usb://0x0922:0x0023', None), ('usb://0x0922:0x0028', None), ('usb://0x0922:0x1001', None),
+    # The Duo has its tape side on the same IDs, a LabelManager PnP; the 550 series in test_dymo_550.py
+    ('usb://0x0922:0x0023', None), ('usb://0x0922:0x1001', None),
     ('usb://0x04f9:0x0020', None), ('usbip://192.0.2.5', None), ('tcp://192.0.2.5', None)])
 def test_a_printer_that_tells_no_device_id_is_known_by_its_usb_ids(monkeypatch, device, model):
     monkeypatch.setattr(devices, 'usb_device_id', lambda device, connect=True: '')
@@ -839,9 +836,9 @@ def test_found_on_usb(tmp_path, monkeypatch, printer):
     client = make_client(tmp_path)
     client.application.config['PRINTER_PRINTER'] = '?'
     found = client.get('/labeldesigner/api/printer_status').get_json()['printers']
-    # Not the 550, its labels have a chip
     assert [(p['path'], p['model']) for p in found] == [
-        ('usb://0x0922:0x0022/01010112345', 'DYMO/LabelWriter-450-Twin-Turbo'), ('simulation', 'QL-800')]
+        ('usb://0x0922:0x0022/01010112345', 'DYMO/LabelWriter-450-Twin-Turbo'),
+        ('usb://0x0922:0x0028/02020212345', 'DYMO/LabelWriter-550'), ('simulation', 'QL-800')]
     assert found[0]['tape']['id'] == 'dymo28x89' and found[0]['tape']['assumed']
 
 

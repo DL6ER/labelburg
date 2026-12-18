@@ -37,7 +37,7 @@ _ask_after: dict[str, float] = {}
 # The model each printer answered ~!T with, by _answer_key(), empty for one
 # that gave none while it was ready
 _names: dict[str, str] = {}
-NO_ANSWER = 'The printer does not answer'
+NO_ANSWER = devices.NO_ANSWER
 
 # TSPL in the command sets of a device ID, e.g. TSPL2 or TSPL-EZ
 COMMAND_SET = re.compile(r'TSPL[\w-]*', re.IGNORECASE)

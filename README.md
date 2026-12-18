@@ -45,6 +45,7 @@ Your labels are saved in the folder `labels`. To update, run `docker compose pul
 | Brother | VC-500W in full color, photos in their own colors |
 | Cat printer | GB01, GB02, GB03, GT01, MX05, MX06, MX08, MX09, MX10, MX11, PD01, YT01 |
 | DYMO | LabelWriter 450, 450 Turbo, 450 Twin Turbo, 450 Duo (label side), 4XL, SE450 |
+| DYMO | LabelWriter 550, 550 Turbo, 5XL, Wireless |
 | DYMO | LabelManager PnP, 280, 420P, PC II |
 | Epson and others | ESC/POS receipt printers, e.g., TM-T20II, TM-T20III, TM-P20, TM-P20II, TM-P60II, TM-P80, TM-P80II, TM-m10, TM-m30, TM-m30II, TM-m30III, TM-m50 |
 | Nelko | P21 |

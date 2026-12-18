@@ -71,7 +71,8 @@ def test_the_demo_printer_offers_every_model(designer):
     assert sorted(designer.eval_on_selector_all(f'{MODEL} option', 'os => os.map(o => o.value)')) == sorted(set(MODELS) - shown_as)
     for vendor, models in (('Epson', ['ESC-POS']), ('TSC', ['TSPL']), ('Zebra', ['ZPL']),
                            ('DYMO', ['LabelManager 280', 'LabelManager 420P', 'LabelManager PC II', 'LabelManager PnP',
-                                     'LabelWriter 4XL', 'LabelWriter 450', 'LabelWriter 450 Twin Turbo'])):
+                                     'LabelWriter 4XL', 'LabelWriter 5XL', 'LabelWriter 450', 'LabelWriter 450 Twin Turbo',
+                                     'LabelWriter 550', 'LabelWriter 550 Turbo', 'LabelWriter Wireless'])):
         assert designer.eval_on_selector_all(f'{MODEL} optgroup[label="{vendor}"] option', 'os => os.map(o => o.textContent)') == models
     brother = designer.eval_on_selector_all(f'{MODEL} optgroup[label="Brother"] option', 'os => os.map(o => o.textContent)')
     assert brother[:15] == ['PT-D410', 'PT-D460BT', 'PT-D610BT', 'PT-E310BT', 'PT-E550W', 'PT-E560BT', 'PT-P700', 'PT-P710BT',
