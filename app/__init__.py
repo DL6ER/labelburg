@@ -10,8 +10,9 @@ import re
 import sys
 import logging
 import argparse
+import threading
 
-from flask import Flask, current_app
+from flask import Flask, current_app, has_request_context, request
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from . import fonts
@@ -162,7 +163,16 @@ def create_app(config_class=Config) -> Flask:
         app.logger.warning('ADD_PRINTERS is local, any or off, not %r: adding printers is off', mode)
         app.config['ADD_PRINTERS'] = 'off'
 
+    # Looked at before they are read: one added meanwhile is read again
+    app.extensions['own_fonts'] = _own_fonts(app)
+    folders = app.config.get('FONT_FOLDER') or []
+    own = own_fonts_folder(app)
+    app.extensions['server_fonts'] = fonts.scan(fonts.search_paths(folders, app.config.get('SYSTEM_FONTS', True)),
+                                                [own, os.path.join(os.path.dirname(own), fonts.OWN_REMOVED)])
     app.extensions['fonts'] = init_fonts(app)
+    if not app.extensions['fonts'].fonts_available():
+        app.logger.error("No fonts found on your system. Please install some.")
+        sys.exit(2)
 
     build = app.extensions['build'] = get_build_info()
 
@@ -206,21 +216,49 @@ def create_app(config_class=Config) -> Flask:
 
 
 def init_fonts(app: Flask):
-    FONTS = fonts.Fonts(app.logger,
-                        app.config.get('LABEL_DEFAULT_FONT_FAMILY'),
-                        app.config.get('LABEL_DEFAULT_FONT_STYLE'),
-                        app.config.get('FONT_FOLDER'),
-                        app.config.get('SYSTEM_FONTS', True))
-    if not FONTS.fonts_available():
-        app.logger.error("No fonts found on your system. Please install some.")
-        sys.exit(2)
-
-    return FONTS
+    """The fonts of the server as scanned at the start and those added in the Settings."""
+    return fonts.Fonts(app.logger,
+                       app.config.get('LABEL_DEFAULT_FONT_FAMILY'),
+                       app.config.get('LABEL_DEFAULT_FONT_STYLE'),
+                       own_path=own_fonts_folder(app),
+                       scanned=app.extensions['server_fonts'])
 
 
-def get_fonts() -> fonts.Fonts:
-    """Return the fonts of the current application."""
-    return current_app.extensions['fonts']
+def own_fonts_folder(app: Flask) -> str:
+    """The folder of the fonts added in the Settings, see labeldesigner/own_fonts.py."""
+    return os.path.join(labels_folder(app), fonts.OWN_FOLDER)
+
+
+def _own_fonts(app: Flask) -> tuple:
+    """The files of the fonts added in the Settings, named by their content,
+    which change as fonts are added or removed, also by other processes."""
+    try:
+        return tuple(sorted(os.listdir(own_fonts_folder(app))))
+    except OSError:
+        return ()
+
+
+# One thread of a process reads the fonts again at a time
+_READING_FONTS = threading.Lock()
+
+
+def get_fonts(fresh: bool = False) -> fonts.Fonts:
+    """The fonts, read again where fonts were added or removed in the Settings,
+    looked at once a request unless fresh."""
+    app = current_app._get_current_object()
+    if has_request_context():
+        if not fresh and request.environ.get('labelburg.fonts_looked_at'):
+            return app.extensions['fonts']
+        request.environ['labelburg.fonts_looked_at'] = True
+    if _own_fonts(app) != app.extensions['own_fonts']:
+        with _READING_FONTS:
+            now = _own_fonts(app)
+            if now != app.extensions['own_fonts']:
+                read = init_fonts(app)
+                if read.fonts_available():
+                    app.extensions['fonts'] = read
+                app.extensions['own_fonts'] = now
+    return app.extensions['fonts']
 
 
 def labels_folder(app: Flask) -> str:

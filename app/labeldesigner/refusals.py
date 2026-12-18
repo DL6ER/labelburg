@@ -21,6 +21,9 @@ from .label import (LETTER_SPACING_REFUSED, MAX_BLANK_CHOICE_LENGTH, MAX_BLANK_C
                     MAX_RANDOM_LENGTH, PARTS_DIRECTION_REFUSED, PARTS_ORDER_REFUSED, PARTS_TWICE_REFUSED, TextTooLong)
 from .label_names import LABELS, cut_problems, label_length_problems, label_size_problems
 from .drivers import DRIVERS, MODELS, devices, resolution_problem
+from .own_fonts import (COMMA as FONT_COMMA, NO_SUCH_FONT, NOT_A_FONT, NOT_KEPT as FONT_NOT_KEPT, NOT_REMOVED as FONT_NOT_REMOVED,
+                        NOT_RESTORED as FONT_NOT_RESTORED, THERE_ALREADY as FONT_THERE_ALREADY, TOO_LARGE as FONT_TOO_LARGE,
+                        TOO_MANY as TOO_MANY_FONTS)
 from .paperless import BUSY as ASN_BUSY, REFUSED as PAPERLESS_REFUSED, UNREACHABLE as PAPERLESS_UNREACHABLE
 from .print_queue import FAILED as NOT_PRINTED, NO_PREVIEW, NO_SUCH_JOB, NOT_WAITING, PRINTER_REQUIRED, PRINTING_ALREADY, REMOVED
 from .print_store import LIMIT_REFUSED, NO_IMAGE, NO_SUCH_ENTRY, NOT_CLEARED, NOT_KEPT, NOT_MADE_HERE, PRINTING_AT_RESTART
@@ -53,6 +56,15 @@ MESSAGES = (
     PAPERLESS_UNREACHABLE,
     PAPERLESS_REFUSED,
     ASN_BUSY,
+    NOT_A_FONT,
+    FONT_TOO_LARGE,
+    FONT_THERE_ALREADY,
+    NO_SUCH_FONT,
+    FONT_COMMA,
+    FONT_NOT_KEPT,
+    FONT_NOT_REMOVED,
+    FONT_NOT_RESTORED,
+    TOO_MANY_FONTS,
     'Cannot read the page size of the PDF',
     'Unknown label_size',
     'Font size is required',
