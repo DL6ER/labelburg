@@ -4,7 +4,7 @@
 
 import {
     $, $$, esc, icon, latest, toast, S, C, isColorTape, redTape, withImage, withCode, labelFiles, setWide, dpiOf, dotsToMm, mmToDots,
-    preview, imageKey, templateOf, collated, listJoin, onTape, imageColors, setImageColors
+    preview, imageKey, templateOf, collated, listJoin, onTape, imageColors, setImageColors, COUNTER_BODY
 } from './core.js';
 import { swatchHTML, openColors } from './colors.js';
 
@@ -32,12 +32,12 @@ function levelFor(kind, level) {
 
 // As typed: [Name] for a blank,
 // [today+5d] or [now] for a date, [counter], [ASN] and [id]
-const TEMPLATE_RE = /\{\{(?:blank:([^}]+)|(datetime)([+-]\d+(?:min|[hdwmy]))?:[^}]+|counter(:[0-9A-Za-z]+(?::-?\d+)?)?|asn(:\d{1,2})?|short-uuid)\}\}/g;
+const TEMPLATE_RE = new RegExp(`\\{\\{(?:blank:([^}]+)|(datetime)([+-]\\d+(?:min|[hdwmy]))?:[^}]+|${COUNTER_BODY}|asn(:\\d{1,2})?|short-uuid)\\}\\}`, 'g');
 function shownAs(m) {
     if (m[1] !== undefined) return `[${m[1]}]`;
     if (m[2]) return `[${/%[HIMp]/.test(m[0]) ? 'now' : 'today'}${m[3] || ''}]`;
-    if (m[0].startsWith('{{counter')) return `[counter${m[4] || ''}]`;
-    if (m[0].startsWith('{{asn')) return `[ASN${m[5] || ''}]`;
+    if (m[0].startsWith('{{counter')) return `[${m[0].slice(2, -2)}]`;
+    if (m[0].startsWith('{{asn')) return `[ASN${m[7] || ''}]`;
     return '[id]';
 }
 function displayed(text) {

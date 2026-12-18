@@ -6,10 +6,11 @@
 import {
     $, $$, esc, icon, clone, S, C, L, plainFont, templateOf, blanksOf, fieldType, blankChoices, choicesOf, blankStart, startOf,
     BLANK_KINDS, guessKind, isVariable, dateFormat, dateCodeExamples, DATE_OFFSET_RE, loadSymbols, loadIcons, loadSymbolSets, findIcons, SYMBOL_SETS, today,
-    openLayer
+    openLayer, API, toast, UNREACHABLE, savedOf, postJSON, COUNTER_TEMPLATE
 } from './core.js';
 
 const ZW = '\u200b';
+const COUNTER_CHIP = new RegExp(`^${COUNTER_TEMPLATE.source}$`);
 const TOKEN_RE = /\{\{[^{}]*\}\}|\n/g;
 let ctx = null, root = null;
 
@@ -68,9 +69,9 @@ export function chipInfo(tpl) {
         const label = date.n ? `${base} ${date.sign === '-' ? '-' : '+'} ${date.n} ${UNIT_NAMES[date.unit][date.n === 1 ? 0 : 1]}` : base;
         return { kind: 'date', label, icon: 'cal', date };
     }
-    if ((m = tpl.match(/^\{\{counter(?::([0-9A-Za-z]+)(?::(-?\d+))?)?\}\}$/))) {
-        const label = m[1] || m[2] ? `counter ${m[1] || '1'}${m[2] && m[2] !== '1' ? `, step ${m[2]}` : ''}` : 'counter';
-        return { kind: 'counter', label, icon: 'hash', start: m[1] || '', step: m[2] || '' };
+    if ((m = tpl.match(COUNTER_CHIP))) {
+        const label = (m[1] || m[2] ? `counter ${m[1] || '1'}${m[2] && m[2] !== '1' ? `, step ${m[2]}` : ''}` : 'counter') + (m[3] ? ', goes on' : '');
+        return { kind: 'counter', label, icon: 'hash', start: m[1] || '', step: m[2] || '', goesOn: !!m[3] };
     }
     if (tpl === '{{total}}') return { kind: 'total', label: 'total', icon: 'hash' };
     if ((m = tpl.match(/^\{\{asn(?::(\d{1,2}))?\}\}$/))) return { kind: 'variable', label: m[1] ? `ASN, ${m[1]} digits` : 'ASN', icon: 'braces', digits: m[1] || '' };
@@ -751,21 +752,63 @@ function datePop(place, date) {
 }
 
 function counterPop(place, c) {
+    const saved = savedOf(S.edit.origin);
     const el = openPop(place, `<h4>Counter</h4>
         <div class="ft">
             <label class="k" for="cpStart">Starts at</label><input class="in" id="cpStart" value="${esc(c.start)}" placeholder="1" autocomplete="off">
             <label class="k" for="cpStep">Step</label><input class="in num" id="cpStep" type="number" value="${esc(c.step)}" placeholder="1">
+            <span class="k"></span><label class="row small"><input type="checkbox" id="cpGoOn"${c.goesOn ? ' checked' : ''}>Continue from the last print</label>
+            <label class="k" for="cpNext" data-next>Next</label><input class="in" id="cpNext" data-next autocomplete="off">
         </div>
-        <p class="muted small">Each copy gets the next number. It counts as the start looks, e.g. 001, 002 or A, B, C.</p>
+        <p class="muted small" id="cpHint"></p>
         <div class="pop-acts"><span></span>${removeBtn}</div>`);
-    const apply = () => {
+    const parts = () => {
         const start = $('#cpStart', el).value.trim().replace(/[^0-9A-Za-z]/g, ''), step = $('#cpStep', el).value.trim();
+        return { start, step, goesOn: $('#cpGoOn', el).checked, key: `${start || '1'}:${/^-?\d+$/.test(step) ? +step : 1}` };
+    };
+    // Where it goes on, as the server keeps it with the saved label, asked
+    // once as it opens
+    let kept = null;
+    const showNext = () => {
+        const { goesOn, key } = parts(), next = $('#cpNext', el);
+        $$('[data-next]', el).forEach(e => { e.hidden = !(goesOn && saved); });
+        $('#cpHint', el).textContent = !goesOn ? 'Each copy gets the next number. It counts as the start looks, e.g., 001, 002 or A, B, C.'
+            : saved ? 'Each print goes on where the last one ended.' : 'Goes on from print to print once the label is saved.';
+        next.placeholder = key.split(':')[0];
+        if (kept && document.activeElement !== next) next.value = kept[key] || '';
+    };
+    if (saved) {
+        fetch(`${API}/repository/counter?name=${encodeURIComponent(saved)}`)
+            .then(r => r.json().then(told => {
+                if (!r.ok) toast(told.message || UNREACHABLE);
+                kept = told.counters || {};
+                showNext();
+            })).catch(() => { });
+    }
+    const apply = () => {
+        const { start, step, goesOn, key } = parts();
         const s = /^-?\d+$/.test(step) && step !== '1' ? step : '';
-        setChip(place, `{{counter${start || s ? ':' + (start || '1') : ''}${s ? ':' + s : ''}}}`);
+        setChip(place, goesOn ? `{{counter:${key}:continue}}` : `{{counter${start || s ? ':' + (start || '1') : ''}${s ? ':' + s : ''}}}`);
+        showNext();
     };
     $('#cpStart', el).addEventListener('input', apply);
     $('#cpStep', el).addEventListener('input', apply);
+    $('#cpGoOn', el).addEventListener('change', apply);
+    $('#cpNext', el).addEventListener('change', async () => {
+        const value = $('#cpNext', el).value.trim();
+        if (!value) return;
+        try {
+            const r = await postJSON('/repository/counter', { name: saved, counter: parts().key, next: value });
+            const told = await r.json().catch(() => ({}));
+            if (!r.ok) { toast(told.message || UNREACHABLE); return; }
+            kept = told.counters || kept;
+            ctx.changed(false);
+        } catch (e) {
+            toast(UNREACHABLE);
+        }
+    });
     $('[data-remove]', el).onclick = () => removeChip(place);
+    showNext();
 }
 
 const VARIABLES = [
@@ -782,7 +825,7 @@ const VARS_HELP = `<p>Variables put content into the label when it is printed. T
         <li><code>[Name]</code> - a blank: whoever prints the label fills it in. A name ending in "on" or containing "date" (like <code>[Frozen on]</code>) asks for a date, <code>[Box]</code>, <code>[Number]</code>, <code>[Portions]</code> and <code>[Count]</code> for a number, every other name for text.</li>
         <li><code>[today]</code> - today's date, in the date format of the settings. <code>[now]</code> - the date and the time.</li>
         <li><code>[today+5d]</code> - a date counted from today: + or -, a number, and d, w, m or y for days, weeks, months or years, with the time h or min, e.g., <code>[now+30min]</code>.</li>
-        <li><code>[counter]</code> - a number that counts up, each copy gets the next one: <code>[counter:001]</code> 001, 002, <code>[counter:A]</code> A, B, C, <code>[counter:10:5]</code> 10, 15, 20.</li>
+        <li><code>[counter]</code> - a number that counts up, each copy gets the next one: <code>[counter:001]</code> 001, 002, <code>[counter:A]</code> A, B, C, <code>[counter:10:5]</code> 10, 15, 20. <code>[counter:001:1:continue]</code> goes on from the last print of the saved label.</li>
         <li>Total, from the [ menu - <code>Box [counter] of [total]</code> prints Box 1 of 6 to Box 6 of 6.</li>
         <li><code>[ASN]</code> - the next archive serial number for Paperless-ngx, <code>[ASN:5]</code> with 5 digits, e.g., 00042.</li>
         <li><code>[id]</code> - a short random ID.</li>
@@ -790,7 +833,7 @@ const VARS_HELP = `<p>Variables put content into the label when it is printed. T
     <p>The variables of the server work as well:</p>
     <ul>
         <li><code>{{datetime:&lt;format&gt;}}</code> - the date and time in a format of <button type="button" class="custom" data-codes>date and time codes</button>, <code>{{datetime+5d:&lt;format&gt;}}</code> 5 days later.</li>
-        <li><code>{{counter[:&lt;start&gt;[:&lt;step&gt;]]}}</code>, <code>{{total}}</code>, <code>{{asn[:&lt;digits&gt;]}}</code>, <code>{{uuid}}</code>, <code>{{short-uuid}}</code> - as above.</li>
+        <li><code>{{counter[:&lt;start&gt;[:&lt;step&gt;[:continue]]]}}</code>, <code>{{total}}</code>, <code>{{asn[:&lt;digits&gt;]}}</code>, <code>{{uuid}}</code>, <code>{{short-uuid}}</code> - as above.</li>
         <li><code>{{mdi:&lt;name&gt;}}</code>, <code>{{fastener:&lt;name&gt;}}</code>, <code>{{electronic:&lt;name&gt;}}</code> - an icon or symbol, Symbol finds the names.</li>
         <li><code>{{env:&lt;var&gt;}}</code> - the environment variable &lt;var&gt;, if it is listed in <code>LABEL_TEMPLATE_ENV_VARS</code>.</li>
         <li><code>{{random[:&lt;len&gt;][:shift]}}</code> - random text of &lt;len&gt; characters (64 unless given), <code>shift</code> shifts it around to fill gaps.</li>

@@ -368,6 +368,27 @@ def test_a_job_on_the_demo_printer_keeps_its_picture_after_a_restart(server, tmp
     assert response.status_code == 200 and response.mimetype == 'image/png'
 
 
+def test_a_restored_job_prints_the_numbers_of_its_continuing_counter_once(server, tmp_path, monkeypatch):
+    text = json.dumps([{'font': 'DejaVu Sans,Book', 'text': 'Jar {{counter:1:1:continue}}', 'size': '40'}])
+    assert server.post(f'{API}/repository/save', json={'name': 'Jar', 'label_size': '62', 'text': text}).status_code == 200
+    print_queue.stop()
+    job = server.post(f'{API}/repository/print', json={'name': 'Jar', 'printer': 'simulation', 'print_count': 2}).get_json()['job']
+    lines = []
+    create = routes.create_label_from_request
+
+    def made(*args, **kwargs):
+        label = create(*args, **kwargs)
+        label.generate()
+        lines.append(label.text[0]['text'])
+        return label
+    monkeypatch.setattr(routes, 'create_label_from_request', made)
+    restart(tmp_path)
+    assert ended(job).state == 'printed'
+    assert lines[-2:] == ['Jar 1', 'Jar 2']
+    with open(os.path.join(repo(server), '.counters.json'), encoding='utf-8') as fh:
+        assert json.load(fh) == {'Jar.json': {'1:1': '3'}}
+
+
 def test_the_job_that_printed_at_a_restart_may_not_have_printed_and_holds_nothing(server, tmp_path, monkeypatch):
     started, release = holding(monkeypatch)
     first = server.post(f'{API}/print', data=dict(LABEL, title='First')).get_json()['job']

@@ -357,7 +357,12 @@ export function dateCodeExamples() {
 export const TODAY_RE = /^(?:today|now)(?:\s*([+-])\s*(\d+)\s*(d|days?|w|weeks?|m|months?|y|years?|h|hours?|min|minutes?))?$/i;
 const offsetOf = m => m[1] ? m[1] + m[2] + (/^min/i.test(m[3]) ? 'min' : m[3][0].toLowerCase()) : '';
 const withTime = m => /^now/i.test(m[0]) || (!!m[3] && /^(h|min)/i.test(m[3]));
-export const COUNTER_RE = /^counter(?:\s*:\s*([0-9A-Za-z]+)(?:\s*:\s*(-?\d+))?)?$/i;
+// {{counter[:<start>[:<step>]][:continue]}} as the server reads it: start,
+// step and continue
+export const COUNTER_BODY = 'counter(?::(?!continue\\}\\})([0-9A-Za-z]+)(?::(-?\\d+))?)?(:continue)?';
+export const COUNTER_TEMPLATE = new RegExp(`\\{\\{${COUNTER_BODY}\\}\\}`);
+const goesOnIn = text => [...text.matchAll(new RegExp(COUNTER_TEMPLATE.source, 'g'))].some(m => m[3]);
+export const COUNTER_RE = /^counter(?:\s*:\s*(?!continue\s*$)([0-9A-Za-z]+)(?:\s*:\s*(-?\d+))?)?(?:\s*:\s*(continue))?$/i;
 export const ASN_RE = /^asn(?:\s*:\s*(\d{1,2}))?$/i;
 export const isVariable = n => TODAY_RE.test(n) || COUNTER_RE.test(n) || ASN_RE.test(n) || /^id$/i.test(n);
 
@@ -371,6 +376,7 @@ export function templateOf(name) {
         return `{{datetime${offsetOf(day)}:${format}}}`;
     }
     const counter = n.match(COUNTER_RE);
+    if (counter && counter[3]) return `{{counter:${counter[1] || '1'}:${counter[2] || '1'}:continue}}`;
     if (counter) return `{{counter${counter[1] ? ':' + counter[1] : ''}${counter[2] ? ':' + counter[2] : ''}}}`;
     const asn = n.match(ASN_RE);
     if (asn) return `{{asn${asn[1] ? ':' + asn[1] : ''}}}`;
@@ -635,7 +641,21 @@ const shownColors = (p = S.printer) => p && p.colors && p.colors.tape && p.color
 // onTapeColors: shown on the tape in the printer, in its colors where it tells them;
 // list: one label for each line, the server shows the first one and counts them all,
 // and tells the blanks every line fills (listFilled)
-export async function preview(design, values, copies = 1, perCopy = 0, total = 0, onTapeColors = false, list = '') {
+// The saved label a label shown or printed is, whose continuing counters go
+// on from its last print
+export const savedOf = origin => origin && origin.kind === 'saved' ? origin.id : '';
+// The next values the server keeps for a saved label now, which change with
+// prints from anywhere: part of the key of its previews
+async function nextValues(saved) {
+    try {
+        const r = await fetch(`${API}/repository/counter?name=${encodeURIComponent(saved)}`);
+        return r.ok ? (await r.json()).counters || {} : null;
+    } catch (e) {
+        return null;
+    }
+}
+// printed: the numbers of continuing counters a label printed before showed
+export async function preview(design, values, copies = 1, perCopy = 0, total = 0, onTapeColors = false, list = '', saved = '', printed = null) {
     const asked = Object.assign({}, onTape(design), { high_res: highRes() ? '1' : '0' });
     // A label the cutter cuts may come out longer, as the server makes it
     const cut = cutOf(asked, S.printer).cut;
@@ -652,8 +672,9 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
     const dated = shown.includes('{{datetime') || Object.entries(blanks.fields).some(([name, f]) => f.type === 'date' && (!(name in blanks.blanks) || DATE_OFFSET_RE.test(blanks.blanks[name])));
     // Several printers can share a path, e.g. simulators of other models
     const colors = onTapeColors ? shownColors() : '';
+    const goesOn = saved && goesOnIn(shown) ? saved : '';
     const key = JSON.stringify([shown, blanks, S.printer && S.printer.path, S.printer && S.printer.model, dated ? Math.floor(Date.now() / 60000) : 0, S.settings.date_format, S.settings.date_language,
-        counted ? [copies, perCopy, total] : 0, colors, list, kept(S.printer).cutter || '', cut]);
+        counted ? [copies, perCopy, total] : 0, colors, list, kept(S.printer).cutter || '', cut, goesOn ? [goesOn, await nextValues(goesOn)] : 0, printed]);
     if (previewCache.has(key)) {
         const p = previewCache.get(key);
         previewCache.delete(key);
@@ -670,6 +691,8 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
             if (counted && total > 0) fd.append('total', String(total));
             if (colors) fd.append('tape_colors', '1');
             if (list) fd.append('list', list);
+            if (goesOn) fd.append('saved', goesOn);
+            if (printed) fd.append('counters', JSON.stringify(printed));
             r = await post('/preview', fd, AbortSignal.timeout ? AbortSignal.timeout(60000) : undefined);
         } catch (e) {
             throw new Error(['TimeoutError', 'AbortError'].includes(e.name) ? 'The preview took too long' : 'The preview could not be made');
@@ -1110,7 +1133,7 @@ export function drawThumb(img, item, make = (design, values) => ({ design, value
         try {
             if (img.isConnected) {
                 const design = await itemDesign(item), shown = make(design, defaults({ design }));
-                const p = await preview(shown.design, shown.values, 1, 0, shown.total || 0);
+                const p = await preview(shown.design, shown.values, 1, 0, shown.total || 0, false, '', savedOf(item));
                 if (img.isConnected) showPreview(img, p.url, p.labelSize);
             }
         } catch (e) { img.classList.add('failed'); }
@@ -1134,13 +1157,16 @@ export const tagsOf = text => text.split(',').map(t => t.trim()).filter(Boolean)
 export const hasTag = (s, tag) => s.tags.some(t => t.toLowerCase() === tag.toLowerCase());
 // Saved with tags those to save it with, else with the ones of the label it
 // replaces, so that replacing a label keeps it in its groups
-export async function saveLabel(title, design, overwrite = null, tags = null) {
+// newCounters: the label takes the name of another one, its continuing
+// counters start over; restored: saved again after it was removed, they go on
+export async function saveLabel(title, design, overwrite = null, tags = null, newCounters = false, restored = false) {
     let name = overwrite;
     if (!name) {
         name = serverName(title);
         for (let n = 2; S.saved.some(x => x.name.toLowerCase() === name.toLowerCase()); n++) name = serverName(`${title} ${n}`);
     }
-    const body = Object.assign({}, design, { name, title, text: design.text, replace: !!overwrite });
+    const body = Object.assign({}, design, { name, title, text: design.text, replace: !!overwrite }, newCounters ? { new_counters: true } : {},
+        restored ? { restore_counters: true } : {});
     if (tags) body.tags = tags;
     body.fields = blankRequest(design, null).fields;
     if (!Object.keys(body.fields).length) delete body.fields;
@@ -1280,6 +1306,7 @@ export async function printJob(job, onDone, printer = S.printer, onAccepted = nu
             const name = job.name || (!worded && job.title !== 'New label' ? job.title : '');
             if (name) form.set('title', name);
             form.set('source', 'designer');
+            if (savedOf(job.source)) form.set('saved', savedOf(job.source));
             // Its message offers to save the picture of what it printed, kept where the server can
             if (job.picture && isDemo(printer)) form.set('picture', '1');
             if (start) form.set('sheet_start', String(start));
@@ -1576,7 +1603,7 @@ export async function keptLabel(h) {
     const raw = await r.json(), design = normalize(raw);
     const own = S.history.find(x => x.job === h.id), saved = typeof raw.name === 'string' && S.saved.find(x => x.name === raw.name);
     const origin = own && own.source && own.source.kind === 'saved' ? own.source : saved ? originOf('saved', saved.name, saved.mtime) : null;
-    return { title: raw.title, design, values: Object.assign({}, design.blanks || {}), origin, printedFor: raw.printed_for, printedDates: raw.printed_dates || {}, dates: raw.dates || {} };
+    return { title: raw.title, design, values: Object.assign({}, design.blanks || {}), origin, printedFor: raw.printed_for, printedDates: raw.printed_dates || {}, dates: raw.dates || {}, printedCounters: raw.printed_counters || null };
 }
 
 // Whether name shows value as words of their own
