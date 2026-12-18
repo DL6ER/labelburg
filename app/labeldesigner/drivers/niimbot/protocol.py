@@ -344,7 +344,8 @@ def errors(beat: dict) -> list[str]:
 def roll(c: Connection, send: bool = True, wait: float | None = None) -> dict | None:
     """The loaded roll from its RFID tag, None without a tag (the D110_M
     answers 00 so, a printer without RFID that it is not supported), {}
-    for a tag laid out otherwise. send and wait as for Connection.ask()."""
+    for a tag laid out otherwise; its capacity None where the printer does
+    not tell it. send and wait as for Connection.ask()."""
     try:
         data = c.ask(0x1a, b'\x01', 0x1b, send, wait)
     except NotSupported:
@@ -360,7 +361,8 @@ def roll(c: Connection, send: bool = True, wait: float | None = None) -> dict | 
         total, used, kind = struct.unpack('>HHB', data[i:i + 5])
     except (IndexError, UnicodeDecodeError, struct.error):
         return {}
-    return {'barcode': barcode, 'serial': serial, 'total': total, 'used': used, 'type': kind}
+    capacity = struct.unpack('>H', data[i + 5:i + 7])[0] if len(data) >= i + 7 else None
+    return {'barcode': barcode, 'serial': serial, 'total': total, 'used': used, 'type': kind, 'capacity': capacity}
 
 
 def print_label(c: Connection, rows: list[bytes], label_type: int, sequence: str = V4, density: int = DENSITY,

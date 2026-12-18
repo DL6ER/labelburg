@@ -5946,6 +5946,26 @@
             "type": "boolean",
             "description": "VC-500W on Wi-Fi: some of the last 20 status questions of the server got no answer, moving the printer closer to the Wi-Fi router may help."
           },
+          "labels_left": {
+            "type": "integer",
+            "description": "Niimbot: the labels left on the roll in the printer, from its RFID tag scaled to the labels on the roll, where those are known: told by the printer, or of a roll Labelburg knows; not told for rolls of several labels to a page."
+          },
+          "labels_on_roll": {
+            "type": "integer",
+            "description": "Niimbot: the labels on the roll in the printer when new."
+          },
+          "roll_low": {
+            "type": "boolean",
+            "description": "Niimbot: a tenth of the labels on the roll or less are left, also none."
+          },
+          "hint": {
+            "type": "string",
+            "description": "The one hint the label designer shows with the printer, the first that applies: a weak Wi-Fi, the roll empty, the battery low, the roll almost empty; of a printer that did not answer only a weak Wi-Fi. Empty for none."
+          },
+          "roll_left": {
+            "type": "string",
+            "description": "What is left on the roll as the label designer shows it, e.g., `77 of 230 labels left`; empty where not known, of a printer that did not answer, and of an empty roll that its hint tells."
+          },
           "battery_low": {
             "type": "boolean",
             "description": "Niimbot and cat printers: the battery of the printer needs charging, on a Niimbot at 1 of 4 or less."

@@ -2630,6 +2630,7 @@ def _described(told: list[dict]):
         if kind := _calibration_kind(model, printed_on.id):
             printer.update(calibration=printer_settings.calibration_of(kept, path), **kind)
         printer['takes'] = tape.takes(model)
+        printer['hint'], printer['roll_left'] = devices.hint(printer), devices.roll_left(printer)
         # What /api/feed does with that tape, where the model offers it
         feed = _feed_kind(model, printed_on.id, own) if model in drivers.MODELS else ''
         if feed:

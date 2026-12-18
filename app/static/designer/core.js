@@ -1003,7 +1003,10 @@ export async function refreshPrinters(look = false) {
         const name = [shown, last].find(o => o && o.path === want);
         let kept = want && (printers.find(p => p.path === want && (!name || p.name === name.name)) || printers.find(p => p.path === want));
         if (!kept && name) {
-            kept = Object.assign({}, name, { status_type: 'Error', errors: ['The printer does not answer'], job: undefined, missing: true });
+            // What it told of its roll, tape and battery is old, a weak Wi-Fi is told still, see devices.hint()
+            kept = Object.assign({}, name, { status_type: 'Error', errors: ['The printer does not answer'], job: undefined, missing: true,
+                hint: (name.weak_connection && name.hint) || '', roll_left: '', labels_left: undefined, labels_on_roll: undefined, roll_low: undefined,
+                battery: undefined, battery_low: undefined, tape_remaining_mm: undefined });
             printers.push(kept);
         }
         S.printers = printers;
