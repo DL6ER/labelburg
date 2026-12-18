@@ -20,6 +20,8 @@ What the label designer does, in detail.
 
 Besides blanks, counters and dates, labels can insert the number of labels printed together (`{{total}}`, e.g., `Box {{counter}} of {{total}}` for Box 1 of 6 to Box 6 of 6), archive serial numbers for [Paperless-ngx](paperless.md) (`{{asn}}`), UUIDs, random strings and the environment variables listed in `LABEL_TEMPLATE_ENV_VARS`, in the text and in codes. Icons are inserted as `{{mdi:<name>}}`, e.g. `{{mdi:lightbulb}}`, with the names of the [Material Design Icons](https://pictogrammers.com/library/mdi/), fasteners as `{{fastener:<name>}}`, e.g. `{{fastener:head-torx}}`, and electronic components as `{{electronic:<name>}}`, e.g. `{{electronic:resistor-iec-standard}}`. In the label designer, `[` offers them all, and "What the variables do" explains them.
 
+A counter of a saved label can continue from its last print: switch on "Continue from the last print" in the counter's settings, or write `{{counter:001:1:continue}}`. Every print of the saved label goes on from there, from the label designer, the API, a scan, MCP or Homebox, and the next number can be set in the same place. A print takes its numbers before it prints, like `{{asn}}`, so a print that fails at the printer, or is removed from the queue while it waits, has used them up, one refused before it is queued gives them back. Homebox takes the number when it prints, so two labels it asks for before either prints show the same number. A label that is not saved counts from its start each time.
+
 Images can be PNG, JPG, WEBP, AVIF, GIF, TIFF, BMP and many more formats. A PDF gives one label per page if you like.
 
 The browser offers to install the label designer as an app only over HTTPS, e.g., behind a [reverse proxy](reverse-proxy.md) that adds it.

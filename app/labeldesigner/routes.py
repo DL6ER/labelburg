@@ -14,7 +14,7 @@ import dataclasses
 from collections import OrderedDict
 from io import BytesIO
 from typing import BinaryIO
-from . import adding, bp, codes, demos, icons, ipp, paperless, print_list, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape, unknown
+from . import adding, bp, codes, counters, demos, icons, ipp, paperless, print_list, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape, unknown
 from .refusals import IMAGE_MODE_REFUSED, UNKNOWN_MODEL
 from app import get_fonts, labels_folder
 from app.hosts import from_another_site
@@ -32,7 +32,7 @@ from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICT
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
 from .dates import LANGUAGES as DATE_LANGUAGES
-from .label import BLANK_TEMPLATE, IMAGE_CONTENTS, MAX_TEXT_LENGTH, SimpleLabel, LabelContent, LabelOrientation, LabelType, TextTooLong, check_blank_choice, check_blank_choices, check_image_position, check_image_size, check_letter_spacing, check_parts_direction, check_parts_order, check_vertical_align, datetime_codes, parse_color, shift_date, DATE_OFFSET
+from .label import BLANK_TEMPLATE, CODE_PRINT_TYPES, IMAGE_CONTENTS, check_counter, MAX_TEXT_LENGTH, SimpleLabel, LabelContent, LabelOrientation, LabelType, TextTooLong, check_blank_choice, check_blank_choices, check_image_position, check_image_size, check_letter_spacing, check_parts_direction, check_parts_order, check_vertical_align, datetime_codes, parse_color, shift_date, DATE_OFFSET
 from .label_names import (LABELS, MODELS, PRINTED_COLORS, check_cut, label_dpi, label_length_problem, label_name, label_of, label_palette,
                           label_saturation, label_size_problem, length_limits, saturates,
                           MARGIN_SIDES, configured_margins)
@@ -579,12 +579,158 @@ def _tags(value) -> list[str]:
 def _stored_tags(path: str) -> dict:
     """{'tags': [...]} of the label saved at path, empty for none."""
     try:
-        with open(path, encoding='utf-8') as fh:
-            stored = json.load(fh)
-        tags = _tags(stored.get('tags')) if isinstance(stored, dict) else []
-    except (OSError, ValueError):
+        tags = _tags((_stored_label(path) or {}).get('tags'))
+    except ValueError:
         tags = []
     return {'tags': tags} if tags else {}
+
+
+def _stored_label(path: str) -> dict | None:
+    """The label saved at path as written, None where there is none."""
+    try:
+        with open(path, encoding='utf-8') as fh:
+            stored = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return stored if isinstance(stored, dict) else None
+
+
+def _saved_label_of(repo: str, name: str) -> tuple[str, dict] | None:
+    """The file name and the label saved under name, None where none is."""
+    try:
+        path = _saved_path(repo, name)
+    except (FileNotFoundError, ValueError):
+        return None
+    stored = _stored_label(path)
+    return (os.path.basename(path), stored) if stored is not None else None
+
+
+def _write_counters(repo: str, every: dict):
+    """Keep the next values of the continuing counters of the saved labels,
+    see counters.py. The caller holds _saving()."""
+    kept = {name: values for name, values in every.items() if values}
+    _write_atomically(os.path.join(repo, counters.COUNTERS_FILE), json.dumps(kept, ensure_ascii=False, indent=2).encode('utf-8'))
+
+
+def _used(every: dict, filename: str, stored: dict | None) -> dict:
+    """The next values kept for the label saved in filename of the counters
+    the label stored has."""
+    used = counters.keys(stored)
+    return {key: value for key, value in every.get(filename, {}).items() if key in used}
+
+
+def _kept_for(repo: str, filename: str, data: dict | None, removed: bool = False, restored: bool = False):
+    """Keep the next values of the label in filename for the counters data has,
+    none for none: put aside for Undo where it was removed, taken back where it
+    is restored; the caller holds _saving() and saved or removed the label."""
+    try:
+        every = counters.read(repo)
+        before, aside = json.dumps(every, sort_keys=True), counters.REMOVED + filename
+        if removed:
+            every[aside] = every.pop(filename, {})
+        else:
+            if restored and aside in every:
+                every[filename] = every[aside]
+            every.pop(aside, None)
+            every[filename] = _used(every, filename, data)
+        every = {name: values for name, values in every.items() if values}
+        if json.dumps(every, sort_keys=True) != before:
+            _write_counters(repo, every)
+    except (OSError, ValueError) as e:
+        current_app.logger.warning('The counters of %s could not be kept: %s', filename, e)
+
+
+def _changing_counters(name: str, change):
+    """change(kept, used) on the next values of the label saved under name and
+    the counters it has, written back where changed: what change returns, None
+    without it."""
+    repo = _get_repo_dir()
+    try:
+        with _saving(repo):
+            saved = _saved_label_of(repo, name)
+            if saved is None:
+                return None
+            (filename, stored), every = saved, counters.read(repo)
+            kept = _used(every, filename, stored)
+            before = dict(kept)
+            result = change(kept, counters.keys(stored))
+            if kept != before:
+                every[filename] = kept
+                _write_counters(repo, every)
+            return result
+    except LabelsBusy:
+        raise ValueError(counters.BUSY) from None
+
+
+def _counter_starts(name: str | None, data: dict, stored: dict | None = None) -> dict | None:
+    """Where the continuing counters of data start in a print of the saved
+    label name now, or of stored as read with its name; None without them."""
+    wanted = counters.keys(data)
+    name = stored.get('name') if stored is not None else name
+    if not name or not wanted:
+        return None
+    repo = _get_repo_dir()
+    try:
+        with _reading(repo):
+            saved = (name, stored) if stored is not None else _saved_label_of(repo, name)
+            every = counters.read(repo) if saved else {}
+    except LabelsBusy:
+        raise ValueError(counters.BUSY) from None
+    if saved is None:
+        return None
+    filename, stored = saved
+    used = counters.keys(stored)
+    return counters.starts(every.get(filename, {}), [key for key in wanted if key in used]) or None
+
+
+def _printed_counters(given, data: dict) -> dict | None:
+    """The starts of the continuing counters of data as given (JSON), e.g., of a
+    label printed before, those it has; ValueError for one that is none."""
+    if not given:
+        return None
+    given = json.loads(given) if isinstance(given, str) else given
+    if not isinstance(given, dict):
+        raise ValueError(counters.NO_SUCH_COUNTER)
+    used = counters.keys(data)
+    return {key: counters.next_value(key, value) for key, value in given.items() if key in used} or None
+
+
+class _Taken:
+    """The numbers a job of count labels takes of the continuing counters of
+    the saved label name, given back where it is not queued."""
+
+    def __init__(self, name: str | None, count: int):
+        self.name, self.count, self.started = name, count, None
+
+    def take(self, data: dict, needed=()) -> dict | None:
+        """The starts for data, ValueError(counters.GONE) where the saved label
+        no longer has a counter needed."""
+        wanted = counters.keys(data)
+        if self.name and wanted:
+            def take(kept, used):
+                if any(key not in used for key in needed):
+                    raise ValueError(counters.GONE)
+                started = counters.starts(kept, [key for key in wanted if key in used])
+                kept.update(counters.advanced(started, self.count))
+                return started or None
+            self.started = _changing_counters(self.name, take)
+        if needed and not self.started:
+            raise ValueError(counters.GONE)
+        return self.started
+
+    def give_back(self):
+        """For each counter no other job went on from since."""
+        started, self.started = self.started, None
+        if not started:
+            return
+        after = counters.advanced(started, self.count)
+
+        def give_back(kept, used):
+            kept.update({key: start for key, start in started.items() if key in used and kept.get(key) == after[key]})
+        try:
+            _changing_counters(self.name, give_back)
+        except (ValueError, OSError):
+            current_app.logger.warning('The counters of %s could not be given back', self.name)
 
 
 def stored_label_size(value):
@@ -636,6 +782,8 @@ def repo_save():
                 del data['tags']
         _image_text_gap(data.get('image_text_gap'))
         _text_fit(data)
+        for key in counters.keys({**data, 'text': data.get('fontSettingsPerLine', data.get('text', []))}):
+            check_counter(*key.rsplit(':', 1))
         cut = _cutting(data.get)[0]
         _flag(data, 'text_wrap')
         _flag(data, 'mirror')
@@ -667,18 +815,23 @@ def repo_save():
     data['name'] = filename
     repo = _get_repo_dir()
     # A label saved under the name is replaced, unless replace is false
-    # Read like the other flags, e.g. true, false, 1 or 0, in the address
+    # Read like the other flags, e.g., true, false, 1 or 0, in the address
     # before the body
-    data.pop('replace', None)
     # Set for each printer and given with each print, never saved
     data.pop('leaves_first', None)
-    try:
-        replace = _whole_or(_requested('replace'), 1)
-    except (TypeError, ValueError):
-        replace = None
-    if replace not in (0, 1):
-        return _fail('replace must be true or false', 400)
-    replace = replace == 1
+    # Kept by the server as the label prints, see counters.py; a label of
+    # another one saved under its name starts them over
+    data.pop('counters', None)
+    flags = {}
+    for flag, default in (('replace', 1), ('new_counters', 0), ('restore_counters', 0)):
+        data.pop(flag, None)
+        try:
+            flags[flag] = _whole_or(_requested(flag), default)
+        except (TypeError, ValueError):
+            flags[flag] = None
+        if flags[flag] not in (0, 1):
+            return _fail(f'{flag} must be true or false', 400)
+    replace, new_counters, restore_counters = (flags[flag] == 1 for flag in ('replace', 'new_counters', 'restore_counters'))
 
     # Accept JSON image payloads that include raw base64 image data in
     # fields `image_data` (base64 string), `image_mime` and optional
@@ -738,6 +891,7 @@ def repo_save():
                 # Images of before the label no longer shows go, e.g. one
                 # removed in the label designer
                 _remove_repo_images(repo, base, keep=data.get('image'))
+                _kept_for(repo, filename, data if replace and not new_counters else None, restored=restore_counters)
         finally:
             if staged_image is not None:
                 os.remove(staged_image)
@@ -749,6 +903,52 @@ def repo_save():
         current_app.logger.exception(e)
         return _fail('Failed to save file', 500)
     return {'success': True, 'name': filename}
+
+
+@bp.route('/api/repository/counter', methods=['GET', 'POST'])
+def repo_counter():
+    """The next values of the continuing counters of a saved label (GET), or
+    set one (POST), see counters.py: counter names it by "<start>:<step>",
+    next is the value."""
+    name = _requested_name()
+    if not name:
+        return _fail('No name provided', 400)
+    if request.method == 'GET':
+        repo = _get_repo_dir()
+        try:
+            with _reading(repo):
+                saved = _saved_label_of(repo, name)
+                every = counters.read(repo)
+        except LabelsBusy:
+            return _busy()
+        except ValueError as e:
+            return _refused('Reading the counters', e, refusals.INVALID_INPUT)
+        if saved is None:
+            return _fail('Not found', 404)
+        return {'success': True, 'counters': _used(every, *saved)}
+    try:
+        key = counters.checked_key(_requested('counter'))
+        given = _requested('next')
+        value = counters.next_value(key, '' if given is None else given)
+    except ValueError as e:
+        return _refused('Setting the counter', e, refusals.INVALID_INPUT)
+
+    def set_next(kept, used):
+        if key not in used:
+            return False
+        kept[key] = value
+        return dict(kept)
+    try:
+        changed = _changing_counters(name, set_next)
+    except ValueError as e:
+        if str(e) == counters.BUSY:
+            return _busy()
+        return _refused('Setting the counter', e, refusals.INVALID_INPUT)
+    if changed is None:
+        return _fail('Not found', 404)
+    if changed is False:
+        return _fail(counters.NOT_IN_LABEL, 400)
+    return {'success': True, 'counters': changed}
 
 
 @bp.route('/api/repository/tags', methods=['POST'])
@@ -904,6 +1104,7 @@ def repo_delete():
             os.remove(path)
             # Also remove the image file stored alongside the JSON
             _remove_repo_images(repo, os.path.splitext(os.path.basename(path))[0])
+            _kept_for(repo, os.path.basename(path), None, removed=True)
         return {'success': True}
     except FileNotFoundError:
         return _fail('Not found', 404)
@@ -972,7 +1173,7 @@ def _cutting(requested, stored: dict | None = None) -> tuple[str, bool, bool]:
 
 def _queue_labels(printer, data: dict, images: list, order: list, high_res: bool, fast: bool, starts: list,
                   printed_for: float | None = None, dates: dict | None = None, total: int | None = None,
-                  sizes: list | None = None, listed: dict | None = None, colors: list | None = None) -> list:
+                  sizes: list | None = None, listed: dict | None = None, colors: list | None = None, counter_starts: dict | None = None) -> list:
     """Adds the labels of order to the queue, each with its image by its
     index in images, None without, the printer cuts them as printer.cut
     says. They are added once for each archive serial number in starts, the
@@ -982,7 +1183,8 @@ def _queue_labels(printer, data: dict, images: list, order: list, high_res: bool
     is the number {{total}} shows, of order where it is not given. sizes are
     those of the pictures smaller copies in images were made of, see
     _kept_copy(). listed is a list printed, see _kept_list(). colors are those
-    of each image, see _label_colors(). Returns the labels added."""
+    of each image, see _label_colors(). counter_starts are where continuing
+    counters start, see counters.py. Returns the labels added."""
     if printed_for is not None:
         data = dict(data, timestamp=int(printed_for))
     # The copies share the text measured, alike where nothing changes
@@ -997,16 +1199,12 @@ def _queue_labels(printer, data: dict, images: list, order: list, high_res: bool
                 made = filled[row]
             # {{total}}: the counter counts each copy of each file and PDF page, as sets or grouped, over all lines of a list
             label = create_label_from_request(made, {}, i, None if index is None else images[index], layouts=layouts, asn=asn,
-                                              total=total or len(order), dates=dates,
+                                              counter_starts=counter_starts, total=total or len(order), dates=dates,
                                               image_size=sizes[index] if sizes and index is not None else None,
                                               colors=colors[index] if colors and index is not None and index < len(colors) else None)
             printer.add_label_to_queue(label, high_res=high_res, fast=fast)
             added.append(label)
     return added
-
-
-# Print types that draw a code: a list fills its blanks as well
-CODE_PRINT_TYPES = ('qrcode', 'qrcode_text', 'image_qrcode_text')
 
 
 def _list_blanks(data: dict) -> list[str]:
@@ -1092,30 +1290,36 @@ LABEL_JOBS = ('request', 'image')
 
 def _queued(printer: PrinterQueue, *, run, title: str, source: str, labels: int, recipe: dict, images: list = (),
             drawn: Drawn | None = None, return_format=None, extra: dict | None = None, job_id: str | None = None, staged=None,
-            picture: bool = False):
+            picture: bool = False, not_queued=None):
     """Add the job run() prints to the line of the printer and answer that it
     waits there. drawn is its first label as printer.check() drew it: the
     queue shows it, return_format png returns it as base64 (image) as made,
     the printer may change its colors (PRINTED_COLORS). recipe and images
     make it again, see _rebuilt(): it is
     kept on disk before it is accepted, its images written by staged where
-    print_store.stage() started them for job_id."""
-    preview = image = None
-    if drawn is not None:
-        gray = not drawn.label.in_color
-        small = drawn.shown.copy()
-        small.thumbnail((PREVIEW_SIZE, PREVIEW_SIZE))
-        preview = image_to_png_bytes(small, gray=gray)
-        if return_format == 'png':
-            image = base64.b64encode(image_to_png_bytes(drawn.image, gray=gray)).decode()
-    job_id = job_id or uuid.uuid4().hex
-    _picture_for(printer, job_id, title, recipe['kind'], picture)
-    record = {'v': print_store.VERSION, 'id': job_id, 'queued_at': time.time(), 'source': source, 'title': title,
-              'labels': labels, 'state': 'waiting', 'printer': _printer_record(printer),
-              'printer_name': _printer_name(printer.device_specifier, printer.model), 'images': len(images), **recipe,
-              **({'picture': True} if printer.picture else {}),
-              **({'sheet': dict(run.sheet)} if getattr(run, 'sheet', None) else {})}
-    on_disk = print_store.queued(record, images, preview, staged)
+    print_store.stage() started them for job_id. not_queued() is called for
+    a job that was not queued."""
+    try:
+        preview = image = None
+        if drawn is not None:
+            gray = not drawn.label.in_color
+            small = drawn.shown.copy()
+            small.thumbnail((PREVIEW_SIZE, PREVIEW_SIZE))
+            preview = image_to_png_bytes(small, gray=gray)
+            if return_format == 'png':
+                image = base64.b64encode(image_to_png_bytes(drawn.image, gray=gray)).decode()
+        job_id = job_id or uuid.uuid4().hex
+        _picture_for(printer, job_id, title, recipe['kind'], picture)
+        record = {'v': print_store.VERSION, 'id': job_id, 'queued_at': time.time(), 'source': source, 'title': title,
+                  'labels': labels, 'state': 'waiting', 'printer': _printer_record(printer),
+                  'printer_name': _printer_name(printer.device_specifier, printer.model), 'images': len(images), **recipe,
+                  **({'picture': True} if printer.picture else {}),
+                  **({'sheet': dict(run.sheet)} if getattr(run, 'sheet', None) else {})}
+        on_disk = print_store.queued(record, images, preview, staged)
+    except BaseException:
+        if not_queued is not None:
+            not_queued()
+        raise
     try:
         with _adding_sheet(record['id'], getattr(run, 'sheet', None)):
             job = print_queue.add(printer.device_specifier, _as_in_this_request(run), title=title, labels=labels, source=source,
@@ -1125,6 +1329,8 @@ def _queued(printer: PrinterQueue, *, run, title: str, source: str, labels: int,
     except BaseException as e:
         # Not queued, it must not print after a restart
         print_store.ended(record, 'removed', '', keep=False)
+        if not_queued is not None:
+            not_queued()
         if isinstance(e, print_queue.Full):
             return _line_full(printer, str(e))
         raise
@@ -1269,7 +1475,7 @@ def _rebuilt(record: dict, device: str, model: str) -> PrinterQueue:
     elif record['kind'] == 'request':
         _queue_labels(printer, record['data'], images, record['order'], record['high_res'], record['fast'], [record['asn']],
                       record.get('printed_for'), record.get('dates'), record.get('total'), record.get('sizes'), record.get('list'),
-                      _kept_colors(record, images, kept['label_size']))
+                      _kept_colors(record, images, kept['label_size']), record.get('counters'))
     return printer
 
 
@@ -1451,8 +1657,11 @@ def _read_saved(repo: str, name: str) -> dict:
     """The saved label name as its file has it, written as labels are now:
     its label size by its id, the colors of its image as the label designer
     shows them, also where they are written by hand."""
-    with open(_saved_path(repo, name), 'r', encoding='utf-8') as fh:
+    path = _saved_path(repo, name)
+    with open(path, 'r', encoding='utf-8') as fh:
         data = json.load(fh)
+    # Named by its file, also one copied or written by hand
+    data['name'] = os.path.basename(path)
     if 'label_size' in data:
         data['label_size'] = stored_label_size(data['label_size'])
     if 'image_colors' in data:
@@ -1512,6 +1721,7 @@ def _preview_label(data: dict, image_dir: str, image_bytes: bytes | None, mark_b
     # As many labels as printed with the copies of the request
     total = _count(_option('print_count', data, 1)) * _labels_per_copy(data, page_count)
     label = create_label_from_request(data, {}, image=images[0], mark_blanks=mark_blanks, asn=_next_asn(data), total=total,
+                                      counter_starts=_counter_starts(None, data, stored=data),
                                       colors=_resolved_colors(colors, data.get('label_size', DEFAULT_LABEL_SIZE),
                                                               images[0] if _shows_image(data) else None))
     # Cut as printing the stored label cuts it
@@ -1649,16 +1859,20 @@ def _stored_job(data: dict) -> tuple[PrinterQueue, dict, bool, bool]:
 
 
 def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, collate: bool, high_res: bool, fast: bool,
-               return_format, named: str | None = None, listed: list | None = None, picture: bool = False, **stored):
+               return_format, named: str | None = None, listed: list | None = None, picture: bool = False,
+               counted: str | None = None, **stored):
     """Queue print_count copies of the label, of each of its images, see
     _copies(), to be printed. stored tells where the image of a stored label
     is, see load_label_images(). named is the saved label printed, kept with
-    the job. listed are the lines of a list, see print_list.parse(), each
-    printed as _list_labels() says."""
+    the job, counted the one whose continuing counters it takes, else named.
+    listed are the lines of a list, see print_list.parse(), each printed as
+    _list_labels() says."""
     # Refused before archive serial numbers are taken for it
     if full := print_queue.full(printer.device_specifier):
         return _line_full(printer, full)
     job_id, staged, kept_list = uuid.uuid4().hex, None, None
+    counted = counted or named
+    taken = None
     try:
         # Decode the image once, all labels of the job share it. Of a PDF
         # each selected page is a label of its own.
@@ -1682,21 +1896,27 @@ def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, colla
         kept = [_kept_copy(image, data) for image in images]
         staged = print_store.stage(job_id, [copy for copy, _ in kept])
         # Taken before printing: labels of a job that fails may have come out
+        taken = _Taken(counted, len(order))
+        started = taken.take(data)
         asn = paperless.next_asn(current_app.config, _get_repo_dir(), len(order)) if paperless.uses_asn(data) else None
-        labels = _queue_labels(printer, data, images, order, high_res, fast, [asn], listed=kept_list, colors=colors)
+        labels = _queue_labels(printer, data, images, order, high_res, fast, [asn], listed=kept_list, colors=colors, counter_starts=started)
         drawn = printer.check()
         if kept_list:
             _check_lines(labels, kept_list['rows'])
     except Exception as e:
         print_store.discard(job_id, staged)
+        if taken:
+            taken.give_back()
         return _refused('Print job', e, refusals.PRINT_FAILED)
     uploads = files.getlist('image') if hasattr(files, 'getlist') else []
     title = _job_title(data, drawn, upload=uploads[0].filename if uploads else None)
-    return _queued(printer, run=_noting_sheet(printer, len(order)), title=title, source=_job_source('api'), labels=len(order),
-                   recipe={'kind': 'request', 'data': data, 'order': order, 'asn': asn, 'high_res': high_res, 'fast': fast, 'named': named,
-                           'copies': print_count, 'collate': collate, 'sizes': [size for _, size in kept], 'dates': _dates_set(),
-                           'image_colors': colors, **({'list': kept_list} if kept_list else {})},
-                   images=[copy for copy, _ in kept], drawn=drawn, return_format=return_format, job_id=job_id, staged=staged, picture=picture)
+    recipe = {'kind': 'request', 'data': data, 'order': order, 'asn': asn, 'high_res': high_res, 'fast': fast, 'named': named,
+              **({'counters': started, 'counted': counted} if started else {}),
+              'copies': print_count, 'collate': collate, 'sizes': [size for _, size in kept], 'dates': _dates_set(),
+              'image_colors': colors, **({'list': kept_list} if kept_list else {})}
+    return _queued(printer, run=_noting_sheet(printer, len(order)), title=title, source=_job_source('api'), labels=len(order), recipe=recipe,
+                   images=[copy for copy, _ in kept], drawn=drawn, return_format=return_format, job_id=job_id, staged=staged, picture=picture,
+                   not_queued=taken.give_back if taken else None)
 
 
 DATE_SETTINGS = ('date_format', 'date_language')
@@ -2105,6 +2325,7 @@ def preview_from_image():
         # Only its previews show the blanks still to fill in, never a label
         # printed or saved
         marks, asn = _whole_or(values.get('mark_blanks'), 0) != 0, _next_asn(values)
+        started = _printed_counters(values.pop('counters', None), values) or _counter_starts(values.pop('saved', None), values)
         # As many labels as printed: the copies of the files and pages the request tells, else of those sent
         copies = _count(values.get('print_count'))
         per_copy = _count(values.get('labels_per_copy'), _labels_per_copy(values, page_count, request.files.getlist('image')))
@@ -2124,7 +2345,7 @@ def preview_from_image():
         # The labels of a list each with its line, the first one shown
         def shown(i: int) -> dict:
             return _list_filled(values, listed[rows[i]][0]) if listed else values
-        label = create_label_from_request(shown(0), files, image=images[0], mark_blanks=marks, asn=asn, total=total, dates=dates,
+        label = create_label_from_request(shown(0), files, image=images[0], mark_blanks=marks, asn=asn, counter_starts=started, total=total, dates=dates,
                                           colors=image_colors)
         # Cut as printing cuts it: as set for the printer where the request names it not, of all labels of a list
         _cut_as_printed(label, values.get('printer'), values.get('model'), values, copies * per_copy,
@@ -2151,7 +2372,7 @@ def preview_from_image():
             state = sheets.fill_state(size, sheets.lying(size, im), copies, per_copy, _max_count(size.identifier), start)
             if whole:
                 layouts = {}
-                more = [create_label_from_request(shown(i), files, i, image=images[0], mark_blanks=marks, layouts=layouts, asn=asn,
+                more = [create_label_from_request(shown(i), files, i, image=images[0], mark_blanks=marks, layouts=layouts, asn=asn, counter_starts=started,
                                                   total=total, dates=dates, colors=image_colors).generate()
                         for i in range(1, min(sheets.per_sheet(size) - (start - 1), copies * per_copy))]
                 im = sheets.page_view(size, [im] + more, start - 1)
@@ -3214,11 +3435,12 @@ def _entry_told(entry: dict) -> dict:
     """A label printed as /api/history lists it."""
     told_from, detail = print_queue.SOURCES.get(entry.get('source'), ('', ''))
     request_kind, data = entry.get('kind') == 'request', entry.get('data') or {}
-    asks = [ask for ask, asked in (('date', _dated(data) and _other_dates_now(entry)), ('asn', entry.get('asn') is not None))
+    asks = [ask for ask, asked in (('date', _dated(data) and _other_dates_now(entry)), ('asn', entry.get('asn') is not None or bool(entry.get('counters'))))
             if request_kind and asked]
     return {'id': entry['id'], 'time': datetime.datetime.fromtimestamp(_printed_at(entry), datetime.UTC).strftime('%Y-%m-%dT%H:%M:%SZ'),
             'title': entry.get('title') or 'Label', 'labels': entry.get('labels') or 1, 'copies': entry.get('copies') or 1,
             'date_blanks': _date_blanks(data) if request_kind else [], 'from': told_from, 'from_detail': detail,
+            **({'counted': entry['counted']} if entry.get('counted') else {}),
             'printer_name': entry.get('printer_name') or '', 'state': entry.get('state'), 'message': entry.get('message') or '',
             'preview': url_for('.history_preview', job_id=entry['id']) if print_store.preview_path(entry['id']) else None,
             'label_size': _entry_label_size(entry),
@@ -3308,7 +3530,10 @@ def history_label(job_id):
     # The saved label it was printed from, also printed again since
     if entry.get('named'):
         label['name'] = entry['named']
-    # Shown as it printed: the time of its dates and the days of its date blanks that followed it
+    # Shown as it printed: the numbers of its continuing counters, the time of
+    # its dates and the days of its date blanks that followed it
+    if entry.get('counters'):
+        label['printed_counters'] = entry['counters']
     printed = entry.get('data') or {}
     label['printed_for'] = _timestamp(printed) or int(_dates_of(entry))
     label['dates'] = {name: value for name, value in (entry.get('dates') or {}).items() if name in DATE_SETTINGS}
@@ -3333,6 +3558,7 @@ def history_print(job_id):
         return refused
     if entry.get('kind') not in LABEL_JOBS or not print_store.images_kept(entry):
         return _fail(print_store.NO_IMAGE, 409)
+    taken = None
     try:
         as_before = _whole_or(_requested('as_before'), 1) != 0
         copies = _check_print_count(_whole_or(_requested('print_count'), entry.get('copies') or 1), entry['printer']['label_size'])
@@ -3362,7 +3588,7 @@ def history_print(job_id):
                                  f"{copies} copies would be {len(order)}")
             same_labels = order == entry['order'][:len(order)] and (not listed or listed['rows'] == entry['list']['rows'][:len(order)])
             # Each number on the label it was printed on, none that was not printed
-            if as_before and entry.get('asn') is not None and not same_labels:
+            if as_before and (entry.get('asn') is not None or entry.get('counters')) and not same_labels:
                 raise ValueError(refusals.SAME_NUMBERS)
             # Kept apart from the label: printed again, it asks again
             printed_for = _dates_of(entry) if as_before and _timestamp(data) <= 0 else None
@@ -3372,6 +3598,7 @@ def history_print(job_id):
             recipe = {'kind': 'request', 'data': data, 'order': order, 'high_res': high_res, 'fast': fast, 'printed_for': printed_for,
                       'copies': copies, 'collate': collate, 'sizes': entry.get('sizes'), 'dates': dates or _dates_set(), 'total': total,
                       'named': entry.get('named'), 'image_colors': _kept_colors(entry, images, printer.label_size),
+                      **({'counted': entry['counted']} if entry.get('counted') else {}),
                       **({'list': listed} if listed else {})}
             # Named as it printed before only while it prints as before, a
             # title the request told it always
@@ -3381,22 +3608,32 @@ def history_print(job_id):
         if full := print_queue.full(printer.device_specifier, print_queue.image_bytes(images)):
             return _line_full(printer, full)
         if recipe['kind'] == 'request':
+            # The same numbers as before, else the next ones of the saved label
+            if as_before:
+                started = entry.get('counters')
+            else:
+                taken = _Taken(recipe.get('counted'), len(recipe['order']))
+                started = taken.take(recipe['data'], list(entry.get('counters') or ()))
+            if started:
+                recipe['counters'] = started
             asn = entry.get('asn') if as_before else None
             if asn is None and paperless.uses_asn(recipe['data']):
                 asn = paperless.next_asn(current_app.config, _get_repo_dir(), len(recipe['order']))
             recipe['asn'] = asn
             labels = _queue_labels(printer, recipe['data'], images, recipe['order'], recipe['high_res'], recipe['fast'], [asn], printed_for,
-                                   recipe['dates'], total, recipe['sizes'], recipe.get('list'), recipe['image_colors'])
+                                   recipe['dates'], total, recipe['sizes'], recipe.get('list'), recipe['image_colors'], started)
         drawn = printer.check()
         if recipe.get('list'):
             _check_lines(labels, recipe['list']['rows'])
     except Exception as e:
+        if taken:
+            taken.give_back()
         return _refused('Print job', e, refusals.PRINT_FAILED)
     # Named as before, unless the request names it, else as it printed now
     title = _job_title(data, drawn, fallback=entry.get('title') or 'Label') if _requested('title') is not None or not title else title
-    return _queued(printer, run=_noting_sheet(printer, len(printer.images())), title=title, source=_job_source('api'),
-                   labels=len(printer.images()), recipe=recipe, images=kept, drawn=drawn, return_format=_requested('return_format'),
-                   picture=_asked_picture())
+    return _queued(printer, run=_noting_sheet(printer, len(printer.images())), title=title, source=_job_source('api'), labels=len(printer.images()),
+                   recipe=recipe, images=kept, drawn=drawn, return_format=_requested('return_format'), picture=_asked_picture(),
+                   not_queued=taken.give_back if taken else None)
 
 
 def _image_job_again(entry: dict, images: list, copies: int) -> tuple[PrinterQueue, dict, list]:
@@ -3486,6 +3723,7 @@ def print_label():
         # Not kept with the label printed
         picture = _asked_picture()
         values.pop('picture', None)
+        saved = values.pop('saved', None)
     except HTTPException:
         raise
     except PrinterUnreachable as e:
@@ -3494,7 +3732,7 @@ def print_label():
         return _refused('Print job', e, refusals.PRINT_FAILED)
     # Every uploaded image, not only the first
     return _print_job(printer, values, request.files, print_count, collate, high_res, fast, request.values.get('return_format'),
-                      listed=listed, picture=picture)
+                      listed=listed, picture=picture, counted=saved)
 
 
 def _log_refused_request(what: str, error: Exception):
@@ -3793,6 +4031,7 @@ def _kept_colors(recipe: dict, images: list, label_size) -> list[str]:
 
 def create_label_from_request(d: dict = {}, files: dict = {}, counter: int = 0, image=_LOAD_IMAGE, mark_blanks: bool = False, layouts: dict | None = None,
                               asn: int | None = None, total: int = 1, dates: dict | None = None, image_size: tuple | None = None,
+                              counter_starts: dict | None = None,
                               colors: str | None = None):
     label_size = d.get('label_size', DEFAULT_LABEL_SIZE)
     size = label_of(label_size)
@@ -3943,6 +4182,7 @@ def create_label_from_request(d: dict = {}, files: dict = {}, counter: int = 0, 
         counter=counter,
         total=total,
         asn=asn,
+        counter_starts=counter_starts,
         code_text=context['code_text'],
         template_env_vars=_template_env_vars(),
         warnings=warnings,
@@ -4697,6 +4937,7 @@ def homebox(name: str | None = None):
     except Exception as e:
         _log_refused_request('Homebox label', e)
         return _fail(HOMEBOX_NO_IMAGE, 400)
+    taken = _Taken(name, 1)
     try:
         device, model = _printer(device, model, shown=True)
         printer = _queue(model, device, label_size)
@@ -4711,9 +4952,12 @@ def homebox(name: str | None = None):
         # Printed as it is shown, dithered like the labels made here
         image_mode = {'color': 'colored', 'red': 'red_and_black'}.get(_palette(label_size), 'grayscale')
         label, fast = _image_label(img, label_size, orientation, image_mode, high_res=high_res), _whole(_option('fast_printing', data, 0)) != 0
+        # The label the GET showed, its continuing counters go on
+        taken.take(data)
         printer.add_label_to_queue(label, high_res=high_res, fast=fast)
         drawn = printer.check()
     except Exception as e:
+        taken.give_back()
         return _refused('Print job', e, refusals.PRINT_FAILED)
     return _queued(printer, run=_noting_sheet(printer, 1), title=_job_title({'name': name}, drawn), source=_job_source('homebox'),
-                   labels=1, recipe=_image_recipe([label], high_res, fast), images=[label.image], drawn=drawn)
+                   labels=1, recipe=_image_recipe([label], high_res, fast), images=[label.image], drawn=drawn, not_queued=taken.give_back)

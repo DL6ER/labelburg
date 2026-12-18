@@ -7,7 +7,7 @@ import {
     hasRoom, NO_ROOM, sizeName, isColorTape, isEndless, setImageColors, showPreview, redTape, isDieCut, runsAlong, setRunsAlong, flagOn, hasLength, hasFixedLength,
     placeEdit, madeDesign, flagLost, placed, tapeKnown, asksLength, thePrinter, isDemo, onTape, preview, dpiOf, dotsToMm, mmToDots, blanksOf, defaults,
     fieldType, blankChoices, startOf,
-    valuesNow, choicesMissing, printJob, entryName, printedActions, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
+    valuesNow, choicesMissing, printJob, entryName, printedActions, savedOf, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
     loadSaved, roomFrom, isSheet, withTotal, cutsOneStrip, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount
 } from './core.js';
@@ -631,7 +631,7 @@ const nextPreview = latest(async () => {
     const values = previewValues(E);
     let p;
     try {
-        p = await preview(shown, values, copies(), hooks.perCopy ? hooks.perCopy() : 0, 0, true, listOf(E));
+        p = await preview(shown, values, copies(), hooks.perCopy ? hooks.perCopy() : 0, 0, true, listOf(E), savedOf(E.origin));
     } catch (e) {
         if (me < shownSeq) return;
         shownSeq = me;
@@ -1359,6 +1359,8 @@ export async function printNow() {
 }
 
 function announce(entry) {
+    // Its continuing counters went on
+    if (savedOf(entry.source)) drawPreview();
     if (untold(entry)) return;
     hideToast();
     const n = labelCount(entry), what = `${n} ${n === 1 ? 'label' : 'labels'}`;
@@ -1379,7 +1381,8 @@ export function saveNow(saveDialog, then = null) {
     const over = E.origin && E.origin.kind === 'saved' ? E.origin.id : null;
     const saveTo = over => async (title, replacing, tags) => {
         const made = madeDesign(E);
-        const name = await saveLabel(title, made, over || replacing, tags);
+        // Another label saved under its name starts its counters over
+        const name = await saveLabel(title, made, over || replacing, tags, !over && !!replacing);
         const now = S.saved.find(s => s.name === name);
         E.title = title;
         E.origin = { kind: 'saved', id: name, mtime: now && now.mtime };

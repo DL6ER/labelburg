@@ -273,6 +273,16 @@ def asn_text(start: int, index: int, digits: str | None) -> str:
 # The start of a counter is at most this long, its step at most this large
 MAX_COUNTER_START_LENGTH = 12
 MAX_COUNTER_STEP = 1000000
+# {{counter[:<start>[:<step>]][:continue]}}: with continue, a counter of a
+# saved label goes on from its last print, see counters.py
+COUNTER_TEMPLATE = re.compile(r"\{\{counter(?::(?!continue\}\})([0-9A-Za-z]+)(?::(-?\d+))?)?(:continue)?\}\}")
+# The print types that draw a code
+CODE_PRINT_TYPES = ('qrcode', 'qrcode_text', 'image_qrcode_text')
+
+
+def counter_key(start: str | None, step) -> str:
+    """The name of a continuing counter, "<start>:<step>", its step as a number."""
+    return f'{start or 1}:{int(step or 1)}'
 
 
 def counter_value(start: str, step: int, index: int) -> str:
@@ -281,13 +291,15 @@ def counter_value(start: str, step: int, index: int) -> str:
     letters count A ... Z, AA, AB, ... in their case."""
     if start.isdigit():
         return str(int(start) + step * index).zfill(len(start))
+    if not (start.isascii() and start.isalpha()):
+        raise ValueError(f"A counter starts at a number or at letters, e.g., 001 or A, not {start}")
     # Letters as a number: A is 1, Z 26, AA 27
     number = 0
     for letter in start.upper():
         number = number * 26 + ord(letter) - ord('A') + 1
     number += step * index
     letters = ''
-    while number:
+    while number > 0:
         number, rest = divmod(number - 1, 26)
         letters = chr(ord('A') + rest) + letters
     return letters if start.isupper() else letters.lower()
@@ -409,6 +421,7 @@ class SimpleLabel:
         counter: int = 0,
         total: int = 1,
         asn: int | None = None,
+        counter_starts: dict | None = None,
         red_support: bool = False,
         code_text: str = '',
         template_env_vars: frozenset = frozenset(),
@@ -500,6 +513,9 @@ class SimpleLabel:
         self._total = total
         # The archive serial number of the first label of the job, see paperless.py
         self._asn = asn
+        # Where the continuing counters of a saved label start, by
+        # "<start>:<step>", see counters.py
+        self._counters = counter_starts or {}
         self._timestamp = timestamp
         self._red_support = red_support
         self._code_text = code_text
@@ -718,11 +734,14 @@ class SimpleLabel:
 
         # Replace {{counter[:<start>[:<step>]]}} with the counter of the copy:
         # it starts at <start> and adds <step> per copy, both 1 by default
-        # (see counter_value)
+        # (see counter_value); one that continues where the job says
         def counter_replacer(match):
-            start, step = match.group(1) or '1', match.group(2) or '1'
-            return counter_value(start, check_counter(start, step), self._counter)
-        substitute(r"\{\{counter(?::([0-9A-Za-z]+)(?::(-?\d+))?)?\}\}", counter_replacer)
+            start = match.group(1) or '1'
+            step = check_counter(start, match.group(2) or '1')
+            if match.group(3):
+                start = self._counters.get(counter_key(start, step), start)
+            return counter_value(start, step, self._counter)
+        substitute(COUNTER_TEMPLATE, counter_replacer)
         # Replace {{total}} with the number of labels the counter counts
         substitute(r"\{\{total\}\}", lambda match: str(self._total))
 
