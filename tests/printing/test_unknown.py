@@ -183,8 +183,8 @@ NIIMBOT_UUID = 'e7810a71-73ae-499d-8c15-faa9aef0c3f2'
     (le('D11_PRO-G1234567'),
      {'where': 'bluetooth', 'name': 'Niimbot D11_PRO', 'connection': 'Bluetooth LE', 'bluetooth_name': 'D11_PRO', 'services': []}),
     # A model of two characters with Niimbot's service only
-    (le('K3-H1234567', NIIMBOT, bytes(range(16))),
-     {'where': 'bluetooth', 'name': 'Niimbot K3', 'connection': 'Bluetooth LE', 'bluetooth_name': 'K3',
+    (le('A8-H1234567', NIIMBOT, bytes(range(16))),
+     {'where': 'bluetooth', 'name': 'Niimbot A8', 'connection': 'Bluetooth LE', 'bluetooth_name': 'A8',
       'services': [NIIMBOT_UUID, '0f0e0d0c-0b0a-0908-0706-050403020100']}),
     # Niimbot's service and a name as Niimbot gives them, of no model known
     (le('ANNA-H1234567', NIIMBOT),

@@ -58,6 +58,8 @@ def _printer_list(value: str) -> list[tuple[str, ...]]:
         if not sep or not device:
             raise ValueError(entry)
         model = _model(model)
+        if _device_refused(device, model):
+            raise ValueError(entry)
         if not colon:
             printers.append((model, device))
             continue
@@ -69,6 +71,11 @@ def _printer_list(value: str) -> list[tuple[str, ...]]:
         names.add(key)
         printers.append((model, device, name))
     return printers
+
+
+def _device_refused(device: str, model: str) -> str:
+    from .labeldesigner.drivers import for_model
+    return for_model(model).device_refused(device, model)
 
 
 def _canonical(model: str) -> str:
