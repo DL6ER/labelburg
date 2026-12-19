@@ -28,10 +28,10 @@ from .own_fonts import (COMMA as FONT_COMMA, NO_SUCH_FONT, NOT_A_FONT, NOT_KEPT 
 from .paperless import BUSY as ASN_BUSY, REFUSED as PAPERLESS_REFUSED, UNREACHABLE as PAPERLESS_UNREACHABLE
 from .print_queue import FAILED as NOT_PRINTED, NO_PREVIEW, NO_SUCH_JOB, NOT_WAITING, PRINTER_REQUIRED, PRINTING_ALREADY, REMOVED
 from .print_store import LIMIT_REFUSED, NO_IMAGE, NO_SUCH_ENTRY, NOT_CLEARED, NOT_KEPT, NOT_MADE_HERE, PRINTING_AT_RESTART
-from .printer import BRIEFLY_BUSY, BUSY as PRINTER_BUSY, NO_FEED, PICTURE_GONE, PICTURE_NOT_MADE, WRONG_MODEL
+from .printer import BRIEFLY_BUSY, BUSY as PRINTER_BUSY, NO_FEED, PICTURE_GONE, PICTURE_NOT_MADE, WRONG_MODEL, switch_off_messages
 from .printer_settings import (CALIBRATION_MESSAGE, LABEL_SETTINGS_MESSAGE, NO_CALIBRATION, NO_CUTTER_OPTION, NO_LABEL_CALIBRATION,
-                               NO_ENDS, NO_SENSING, NO_SIDES, OFFSET_LIMIT, READINGS_DISAGREE, SETTINGS_MESSAGE, TOO_MANY_ADDED,
-                               TOO_MANY_PRINTERS)
+                               NO_ENDS, NO_SENSING, NO_SIDES, NO_SWITCH_OFF, OFFSET_LIMIT, READINGS_DISAGREE, SETTINGS_MESSAGE,
+                               TOO_MANY_ADDED, TOO_MANY_PRINTERS)
 
 SETTINGS_NOT_SAVED = 'The printer settings could not be saved, the log of the server names the reason'
 # A picture of the webhook or Homebox printed again on a printer that has not its label
@@ -102,6 +102,7 @@ MESSAGES = (
     NO_SENSING,
     NO_SIDES,
     NO_CUTTER_OPTION,
+    NO_SWITCH_OFF,
     NO_ENDS,
     TOO_MANY_PRINTERS,
     LABEL_SETTINGS_MESSAGE,
@@ -144,6 +145,7 @@ MESSAGES = (
     BRIEFLY_BUSY,
     WRONG_MODEL,
     NO_FEED,
+    *switch_off_messages(),
     REMOVED,
     PRINTING_ALREADY,
     NOT_WAITING,

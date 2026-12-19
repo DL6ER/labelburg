@@ -5519,6 +5519,11 @@
             "enum": ["left", "right"],
             "description": "The roll a printer of two prints on, a DYMO LabelWriter 450 Twin Turbo; printers of one roll refuse it. Not set, the left one."
           },
+          "switch_off": {
+            "type": "string",
+            "enum": ["never", "10", "20", "30", "40", "50", "60"],
+            "description": "When a Brother QL-700, QL-800, QL-810W or QL-820NWB switches itself off unused, in minutes or `never`. A change is sent to the printer at once, which keeps it, then kept here; where the printer is not told, e.g., it cannot be reached or still prints, the change is refused, other settings of the same request are kept all the same. Not set, the printer keeps what it has. Other printers refuse it."
+          },
           "cutter": {
             "type": "string",
             "enum": ["0", "1"],

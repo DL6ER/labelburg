@@ -95,6 +95,19 @@ def printer_problem(device_specifier: str, model: str) -> str:
     return ''
 
 
+def setting_problem(device_specifier: str, model: str) -> str:
+    """Why a network printer is not told a setting now, see
+    BrotherRaster.switch_off(): another model answers, or it prints or is
+    stopped for a moment at the end of a job, as the reset before the
+    setting would cancel a label. Empty for none."""
+    status = query_network_status(device_specifier, model)
+    if status.get('model') not in (None, 'Unknown', model):
+        return devices.OTHER_MODEL
+    if status['status_type'] == devices.BUSY_STATUS_TYPE:
+        return devices.JOB_BUSY
+    return devices.BRIEFLY_BUSY if status['status_type'] == devices.STOPPED_STATUS_TYPE else ''
+
+
 def job_result(device_specifier: str, model: str, page_lengths: list) -> str:
     """After a job was sent to a network printer: the error it reports over
     IPP, or an empty string once it is idle again. Printers without IPP

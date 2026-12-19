@@ -824,6 +824,8 @@ NOT_SENT = 'Could not send the label to the printer'
 # A printer that takes no job for a moment, one that does not answer, and
 # one that stopped answering during a job
 BRIEFLY_BUSY = 'The printer is busy for a moment, please try again'
+# Of a printer whose device ID or status names another model
+OTHER_MODEL = 'This printer is another model'
 NO_ANSWER = 'The printer does not answer'
 UNANSWERED_JOB = 'The printer did not answer after receiving the label, check whether it was printed'
 NOT_SENT_LOGGED = f'{NOT_SENT}, the log of the server names the reason'
@@ -866,19 +868,25 @@ def unanswered_reason(error: Exception) -> str:
     return ''
 
 
-def not_sent(error: Exception) -> str:
-    """Why a label could not be sent to the printer, in plain words."""
+def not_sent(error: Exception, what: str = NOT_SENT) -> str:
+    """Why a label could not be sent to the printer, in plain words after
+    what, e.g., of a setting."""
     reason = unanswered_reason(error)
     if reason:
-        return f'{NOT_SENT}: {reason}'
-    return NOT_SENT_LOGGED
+        return f'{what}: {reason}'
+    return f'{what}, the log of the server names the reason'
 
 
-def not_sent_messages() -> tuple[str, ...]:
-    """Every text not_sent() gives, for the fixed messages of refusals.py."""
-    reasons = dict.fromkeys([text for _, text in _UNANSWERED] + [NO_LIBUSB, NO_LE, NOT_PAIRED, reach.NOT_ALLOWED, OTHER_PRINTER_ONLY, ipp.RAW_PORT, ipp.NOT_ON_IPP]
-                            + refused_reasons)
-    return (*(f'{NOT_SENT}: {reason}' for reason in reasons), NOT_SENT_LOGGED)
+def unanswered_reasons() -> tuple[str, ...]:
+    """Every text unanswered_reason() gives."""
+    return tuple(dict.fromkeys([text for _, text in _UNANSWERED] + [NO_LIBUSB, NO_LE, NOT_PAIRED, reach.NOT_ALLOWED, OTHER_PRINTER_ONLY, ipp.RAW_PORT,
+                                                                   ipp.NOT_ON_IPP] + refused_reasons))
+
+
+def not_sent_messages(what: str = NOT_SENT) -> tuple[str, ...]:
+    """Every text not_sent() gives after what, for the fixed messages of
+    refusals.py."""
+    return (*(f'{what}: {reason}' for reason in unanswered_reasons()), f'{what}, the log of the server names the reason')
 
 
 def shared_over_usbip(bus_id: str) -> str:

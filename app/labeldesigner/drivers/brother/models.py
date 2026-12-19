@@ -197,6 +197,10 @@ HALF_CUTTERS = ('PT-E550W', 'PT-P750W', 'PT-P900', 'PT-P900W', 'PT-P950NW', 'PT-
 # They cut after each label: ptouch-print's chain command, which is to "Skip
 # final feed of label and any automatic cut", is not sent.
 AUTO_CUTTERS = ('PT-D610BT', 'PT-E560BT')
+# Those told how long they stay on unused, ESC i U A 00 n with n in 10 minutes,
+# 0 never, as Brother's tool sets it on a QL-800 and a QL-700 (brother_ql
+# issue 50) and cups-rastertoql offers it on the QL-800 family
+SWITCH_OFF_MODELS = ('QL-700', 'QL-800', 'QL-810W', 'QL-820NWB')
 # Not found on Bluetooth by name, Brother's guides name none
 UNNAMED_ON_BLUETOOTH = ('PT-E310BT', 'PT-E560BT')
 

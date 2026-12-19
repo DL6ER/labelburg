@@ -35,6 +35,11 @@ BUSY = devices.JOB_BUSY
 BRIEFLY_BUSY = devices.BRIEFLY_BUSY
 WRONG_MODEL = 'The printer is another model than the label was made for, print it again'
 NO_FEED = 'This printer offers no feed and cut'
+# Of a printer that could not be told when to switch off, see switch_off()
+NOT_SWITCHED = 'The printer could not be told when to switch off'
+NOT_SWITCHED_LOGGED = f'{NOT_SWITCHED}, the log of the server names the reason'
+# Of one that took it while the settings could not be saved
+SWITCHED_NOT_KEPT = 'The printer took when to switch off, but the setting could not be kept'
 
 # Number of simulated labels kept in SIMULATED_LABELS_DIR, older ones are
 # deleted so that printing to the simulator cannot fill up the disk
@@ -503,6 +508,29 @@ class PrinterQueue:
                 logger.warning('Printer %s is busy with another job', self.device_specifier)
                 return BUSY
             return self._model_problem() or self._send(job, 1, (False, False, False))
+
+
+def switch_off(device: str, model: str, value: str) -> str:
+    """Tell the printer when to switch itself off unused, value as the
+    setting takes it, see Driver.switch_off(), under its lock as a status
+    query takes it: empty once told, else why not. The demo printer is told
+    nothing."""
+    if is_simulation(device):
+        return ''
+    with devices.device_lock(device, query=True) as acquired:
+        if not acquired:
+            return BUSY
+        try:
+            drivers.for_model(model).switch_off(device, model, None if value == 'never' else int(value))
+        except (OSError, ValueError) as e:
+            logger.warning('Not telling %s when to switch off: %s', device, e)
+            return e.reason if isinstance(e, devices.Refused) else devices.not_sent(e, NOT_SWITCHED)
+    return ''
+
+
+def switch_off_messages() -> tuple[str, ...]:
+    """Every text switch_off() gives, for the fixed messages of refusals.py."""
+    return (*devices.not_sent_messages(NOT_SWITCHED), devices.OTHER_MODEL, SWITCHED_NOT_KEPT)
 
 
 def cut_shortest(model: str, label_size: str, high_res: bool, cutter: bool) -> int:
