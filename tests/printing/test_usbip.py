@@ -19,7 +19,7 @@ from app.labeldesigner.drivers.vc500w import protocol as vc500w
 from tests.helpers import make_client, outcome, within
 from tests.printing.test_vc500w import FakeVC500W
 from tests.printing.test_usb_jobs import COMPLETED, PHASE_CHANGE, PRINTING, REPLY, WAITING, status
-from tests.printing.usbip_host import QL1100_ID, VC500W_ID, FakeHost, SharedDevice, TricklingHost
+from tests.printing.usbip_host import QL1100_ID, VC500W_ID, FakeHost, SharedDevice, TricklingHost, config_descriptor
 
 TEXT = json.dumps([{'font': 'DejaVu Sans,Book', 'text': 'Shared', 'size': '40'}])
 
@@ -203,6 +203,101 @@ def test_printer_linux_has_not_configured_is_found():
         assert (keyboard.imports, printer_.imports) == (0, 1)
     finally:
         host.close()
+
+
+# The configuration of a QL-810W, and the one it sends in its standby: three
+# endpoints without their attributes, the bytes after moved up
+QL810W = bytes.fromhex('09025e00020100c001' '090400000207010200' '07058102400000' '07050202400000'
+                       '090400010207010400' '07050102400000' '07058202400000' '0904010001ff010000' '07058303080010'
+                       '090401010207010400' '07050302400000' '07058402400000')
+QL810W_STANDBY = bytes.fromhex('09025e00020100c001' '090400000207010200' '07058102400000' '07050240000000'
+                               '090400010207010400' '07050140000000' '07058202400000' '0904010001ff010000'
+                               '07058303080010' '090401010207010400' '07050302400000' '07058440000000')
+QL810W_ID = 'MFG:Brother;CMD:PT-CBP;MDL:QL-810W;CLS:PRINTER;CID:Brother LabelPrinter TypeD;'
+
+
+def test_printer_in_its_standby_is_reached():
+    device = SharedDevice(product=0x209C, device_id=QL810W_ID)
+    device.descriptor = QL810W_STANDBY
+    host = FakeHost(device)
+    try:
+        ql = FakeQL(device)
+        assert usb.query_status(host.address())['errors'] == []
+        assert ql.received == b'\x1biS'
+        assert BROTHER.model_of(host.address()) == 'QL-810W'
+        # Interface 0 as it is, not its IPP alternate setting
+        assert (0xA1, 0, 0, 0) in device.requests
+        assert not [request for request in device.requests if request[:2] == (0x01, 11)]
+    finally:
+        host.close()
+
+
+def test_configuration_of_alternate_settings():
+    # An alternate setting given first is one of interface 0
+    assert config_descriptor((7, 2, [], 1), (7, 4, []), (7, 2, [], 1))[4:] == bytes.fromhex(
+        '0201' '00c000' '090400010007010200' '090401000007010400' '090401010007010200')
+
+
+def test_printer_interface_in_its_standby_on_an_alternate_setting():
+    device = SharedDevice()
+    device.descriptor = config_descriptor((7, 4, [(0x03, 0x02, 64), (0x83, 0x02, 64)]),
+                                          (7, 2, [(0x02, 0x40, 0), (0x81, 0x02, 64)], 1))
+    host = FakeHost(device)
+    try:
+        FakeQL(device)
+        assert usb.query_status(host.address())['errors'] == []
+        assert (0x01, 11, 1, 0) in device.requests
+    finally:
+        host.close()
+
+
+@pytest.mark.parametrize('descriptor, expected', [
+    (QL810W, (0, 0, 2, 1)),
+    # The last bulk endpoint of a side
+    (config_descriptor((7, 2, [(0x02, 0x02, 64), (0x04, 0x02, 64), (0x81, 0x02, 64)])), (0, 0, 4, 1)),
+    # A last endpoint cut short after its attributes
+    (config_descriptor((7, 2, [(0x02, 0x02, 64), (0x81, 0x02, 64)]))[:-3], (0, 0, 2, 1)),
+    # Endpoints listed as control are left alone where an interface lists a bulk one out
+    (config_descriptor((7, 2, [(0x02, 0x02, 64), (0x81, 0x40, 0)])), (0, 0, 2, None)),
+    (config_descriptor((7, 1, [(0x02, 0x02, 64)]), (7, 2, [(0x04, 0x40, 0), (0x83, 0x02, 64)])), (0, 0, 2, None)),
+], ids=['awake', 'two-bulk-out', 'cut-after-attributes', 'in-listed-as-control', 'bulk-out-first'])
+def test_printer_interface_as_listed(descriptor, expected):
+    assert usbip._printer_interface(descriptor) == expected
+
+
+@pytest.mark.parametrize('descriptor, expected', [
+    (QL810W_STANDBY, (0, 0, 2, 1)),
+    # The same with a packet size of 512 bytes
+    (config_descriptor((7, 2, [(0x81, 0x02, 512), (0x02, 0x00, 0x0002)])), (0, 0, 2, 1)),
+    # A bulk endpoint before one listed as control, the first of those before others
+    (config_descriptor((7, 2, [(0x02, 0x40, 0), (0x83, 0x40, 0), (0x81, 0x02, 64)])), (0, 0, 2, 1)),
+    (config_descriptor((7, 2, [(0x02, 0x40, 0), (0x81, 0x40, 0), (0x83, 0x08, 0)])), (0, 0, 2, 1)),
+    # The bidirectional one before others
+    (config_descriptor((7, 1, [(0x04, 0x40, 0)]), (7, 2, [(0x02, 0x40, 0), (0x81, 0x02, 64)])), (1, 0, 2, 1)),
+], ids=['standby', 'standby-512', 'bulk-over-control', 'first-control', 'protocol-first'])
+def test_printer_interface_listed_as_control(descriptor, expected):
+    assert usbip._printer_interface(descriptor) == expected
+
+
+@pytest.mark.parametrize('descriptor', [QL810W[:-5], QL810W[:-18]], ids=['in-endpoint', 'in-interface'])
+def test_printer_interface_of_a_configuration_cut_short(descriptor):
+    assert usbip._printer_interface(descriptor) == (0, 0, 2, 1)
+
+
+@pytest.mark.parametrize('descriptor', [
+    # Broken endpoints of another class
+    config_descriptor((3, 1, [(0x02, 0x40, 0), (0x81, 0x02, 64)])),
+    # An interrupt endpoint is no bulk one
+    config_descriptor((7, 2, [(0x02, 0x03, 8), (0x81, 0x02, 64)])),
+    # A broken endpoint in, none out
+    config_descriptor((7, 2, [(0x81, 0x40, 0)])),
+    # Endpoint 0 is no data endpoint
+    config_descriptor((7, 2, [(0x00, 0x40, 0), (0x81, 0x02, 64)])),
+], ids=['other-class', 'interrupt', 'nothing-out', 'endpoint-0'])
+def test_configuration_without_a_printer_interface(descriptor):
+    with pytest.raises(OSError) as raised:
+        usbip._printer_interface(descriptor)
+    assert raised.value.errno == errno.ENODEV
 
 
 def test_device_id_names_the_model():
