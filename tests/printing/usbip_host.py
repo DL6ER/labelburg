@@ -15,9 +15,18 @@ QL1100_ID = 'MFG:Brother;CMD:PT-CBP;MDL:QL-1100;CLS:PRINTER;CID:Brother LabelPri
 VC500W_ID = 'MFG:Brother;MDL:VC-500W;CID:Brother_VC-500W;CMD:LABEL;CLS:PRINTER;SN:000000000000000'
 
 
-def _interface(number, cls, protocol, out, in_):
-    endpoints = [struct.pack('<BBBBHB', 7, 5, address, 2, 64, 0) for address in (out, in_) if address is not None]
-    return struct.pack('<BBBBBBBBB', 9, 4, number, 0, len(endpoints), cls, 1, protocol, 0) + b''.join(endpoints)
+def config_descriptor(*interfaces):
+    """A configuration descriptor of interfaces (class, protocol, endpoints
+    [, alternate setting]), each endpoint (address, attributes, packet
+    size). An alternate setting above 0 is one of the interface before."""
+    number, parts = -1, b''
+    for cls, protocol, endpoints, *alt in interfaces:
+        alt = alt[0] if alt else 0
+        if not alt or number < 0:
+            number += 1
+        parts += (struct.pack('<BBBBBBBBB', 9, 4, number, alt, len(endpoints), cls, 1, protocol, 0)
+                  + b''.join(struct.pack('<BBBBHB', 7, 5, *endpoint, 0) for endpoint in endpoints))
+    return struct.pack('<BBHBBBBB', 9, 2, 9 + len(parts), number + 1, 1, 0, 0xC0, 0) + parts
 
 
 class SharedDevice:
@@ -37,9 +46,9 @@ class SharedDevice:
         self.used = False
         self.plug_in()
         printer = interfaces.index((7, 2)) if (7, 2) in interfaces else -1
-        parts = b''.join(_interface(i, cls, protocol, *((0x02, 0x81) if i == printer else (0x03 + i, 0x83 + i)))
-                         for i, (cls, protocol) in enumerate(interfaces))
-        self.descriptor = struct.pack('<BBHBBBBB', 9, 2, 9 + len(parts), len(interfaces), 1, 0, 0xC0, 0) + parts
+        endpoints = [(0x02, 0x81) if i == printer else (0x03 + i, 0x83 + i) for i in range(len(interfaces))]
+        self.descriptor = config_descriptor(*((cls, protocol, [(address, 2, 64) for address in addresses])
+                                              for (cls, protocol), addresses in zip(interfaces, endpoints)))
 
     def record(self):
         return usbip.DEVICE.pack(f'/sys/devices/usb1/{self.busid}'.encode(), self.busid.encode(), 1, 2, 2,
