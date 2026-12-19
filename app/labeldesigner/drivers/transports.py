@@ -36,6 +36,9 @@ ADAPTER_GONE = (errno.EHOSTUNREACH, errno.ENETDOWN, errno.ENODEV, errno.EADDRNOT
 PRINTER_ANSWERS = (errno.ECONNREFUSED, errno.ECONNRESET)
 # The adapter that last reached each printer on classic Bluetooth, by address
 _paged_through: dict[str, str] = {}
+# Until when the adapters are not read again for each printer on Bluetooth LE
+# no adapter reached, see LeLink._connected_once()
+_read_again: dict[str, float] = {}
 # Seconds a connection set up giving way takes to stop, see connect()
 GIVE_WAY_WITHIN = 0.05
 # Seconds before a connection over classic Bluetooth is set up again where
@@ -159,7 +162,7 @@ def rfcomm(device: str, channel: int) -> socket.socket:
             raise
         except OSError as e:
             errors.append(e)
-            if e.errno in ADAPTER_GONE and adapter != socket.BDADDR_ANY:
+            if _gone(adapter, e):
                 _forget_adapter(mac, adapter)
             continue
         if adapter != socket.BDADDR_ANY:
@@ -179,6 +182,18 @@ def _paging_order(mac: str, adapters: list[str]) -> list[str]:
         return [socket.BDADDR_ANY]
     known = [adapter for adapter in (_paged_through.get(mac), bluetooth.adapter_for(mac)) if adapter in adapters]
     return list(dict.fromkeys(known + adapters))
+
+
+def _le_order(heard: str, tried: set) -> list[str]:
+    """The adapters to try for a printer on Bluetooth LE, none of tried: the
+    one a search heard it through, then the others on, else any one."""
+    on = [adapter for adapter in dict.fromkeys([heard, *bluetooth.le_adapters(devices.looked)]) if adapter != socket.BDADDR_ANY]
+    return [adapter for adapter in on or [socket.BDADDR_ANY] if adapter not in tried]
+
+
+def _gone(adapter: str, error: OSError) -> bool:
+    """Whether a connection failed as its adapter is gone, not as the printer."""
+    return error.errno in ADAPTER_GONE and adapter != socket.BDADDR_ANY
 
 
 def _forget_adapter(mac: str, adapter: str):
@@ -603,8 +618,18 @@ NOT_PAIRED_ATT = (0x05, 0x0c, 0x0f)
 # the keys of a pairing (SOL_BLUETOOTH, BT_SECURITY, struct bt_security)
 SOL_BLUETOOTH, BT_SECURITY, ENCRYPTED = 274, 4, bytes([2, 0])
 CLIENT_CONFIGURATION = 0x2902
-# A printer forgotten, e.g. removed from the settings, is guessed afresh
-devices.forgetting.append(lambda key: key.startswith('bt://') and bluetooth.removed(key[len('bt://'):]))
+
+
+def _forget_printer(key: str):
+    """A printer forgotten, e.g. removed from the settings: guessed afresh,
+    and the adapters read again at its first miss."""
+    if key.startswith('bt://'):
+        mac, _ = bt_address(key, 0)
+        bluetooth.removed(mac)
+        _read_again.pop(mac, None)
+
+
+devices.forgetting.append(_forget_printer)
 # What a connection is refused with where no device answered at the address,
 # also as the controller gave it up (HCI 0x16) or was refused
 NO_DEVICE = (errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ECONNABORTED, errno.ECONNREFUSED)
@@ -682,41 +707,73 @@ class LeLink:
         return self._connected_once()
 
     def _connected_once(self) -> socket.socket:
-        """A connection to the printer, set up once more where the adapter
-        could not, e.g. as a search on it ended: Linux tells ENOSYS. Not
-        waiting for another search, as the printer is locked."""
-        self.missed = False
+        """A connection through the adapter that heard or reached the printer,
+        only that one; where none did or it is gone, through each in turn. No
+        search is waited for, as the printer is locked."""
+        self.missed, self.kind_tried = False, (False, False)
+        heard = bluetooth.adapter_reaching(self.mac, devices.looked, wait=0)
+        known = heard != socket.BDADDR_ANY
+        # One a search heard it through since first
+        adapters = [heard] if known else _le_order(bluetooth.adapter_for(self.mac), set())
+        errors, tried = [], set()
+        while adapters:
+            adapter = adapters.pop(0)
+            tried.add(adapter)
+            try:
+                s = self._through(adapter)
+            except devices.GaveWay:
+                raise
+            except OSError as e:
+                errors.append((adapter, e))
+                if _gone(adapter, e):
+                    _forget_adapter(self.mac, adapter)
+                    heard = bluetooth.adapter_for(self.mac)
+                    adapters = _le_order(heard, tried)
+                continue
+            _read_again.pop(self.mac, None)
+            # Unless a search heard it best through another one meanwhile
+            if adapter != socket.BDADDR_ANY and bluetooth.adapter_for(self.mac) in (heard, adapter):
+                bluetooth.reached(self.mac, adapter)
+            return s
+        # Through an adapter that is gone, the printer was not tried
+        if any(e.errno in NO_DEVICE and not _gone(adapter, e) for adapter, e in errors):
+            self._reached_none(*self.kind_tried)
+        told = _first_told([e for _, e in errors])
+        # None reached it: e.g. one switched on since they were read, not each time
+        now = time.monotonic()
+        if not known and _told_rank(told) > 1 and now >= _read_again.get(self.mac, now):
+            _read_again[self.mac] = now + bluetooth.ADAPTERS_KEPT
+            bluetooth.forget_adapters()
+        raise told
+
+    def _kind(self) -> tuple[bool, bool]:
+        """Whether the printer's kind of address is guessed, and whether it is random."""
+        random = bluetooth.random_address(self.mac)
+        guessed = random is None and self.random_too
+        return guessed, bluetooth.guess_random(self.mac) if guessed else bool(random)
+
+    def _through(self, adapter: str) -> socket.socket:
+        """A connection through adapter, set up once more where it could
+        not, e.g. as a search on it ended: Linux tells ENOSYS."""
         for again in (False, True):
             s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
             s.settimeout(CONNECT_WAIT)
-            random, guessed = False, False
             try:
-                s.bind((bluetooth.adapter_reaching(self.mac, devices.looked, wait=0), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                s.bind((adapter, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
                 after_classic_search()
-                random = bluetooth.random_address(self.mac)
-                guessed = random is None and self.random_too
-                if guessed:
-                    random = bluetooth.guess_random(self.mac)
+                guessed, random = self.kind_tried = self._kind()
                 connect(s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_RANDOM if random else socket.BDADDR_LE_PUBLIC))
                 if guessed:
                     bluetooth.note_random(self.mac, random, guessed=True)
                 return s
             except TimeoutError as e:
                 s.close()
-                bluetooth.forget(self.mac)
-                self._reached_none(guessed, random)
                 # Not advertising, e.g. switched off: as classic Bluetooth
                 # tells of a printer it cannot page
                 raise OSError(errno.EHOSTDOWN, 'Host is down') from e
-            except devices.GaveWay:
-                s.close()
-                raise
             except OSError as e:
                 s.close()
                 if e.errno != errno.ENOSYS or again:
-                    bluetooth.forget(self.mac)
-                    if e.errno in NO_DEVICE:
-                        self._reached_none(guessed, random)
                     raise
             except BaseException:
                 s.close()

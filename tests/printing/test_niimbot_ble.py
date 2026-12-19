@@ -54,8 +54,9 @@ class LePrinter:
         # timed out, see test_niimbot.Rebooted
         self.fail, self.closed, self.dropped, self.hung_up, self.tries = None, 0, False, False, 0
         self.rebooted = False
-        # Errors of the next connects, one each
-        self.failures = []
+        # Errors of the next connects, one each; adapters bound to in turn,
+        # those out of the printer's reach
+        self.failures, self.bounds, self.unreached = [], [], set()
 
     def __call__(self, family, kind, proto):
         # In place of socket.socket
@@ -64,13 +65,14 @@ class LePrinter:
 
     def bind(self, address):
         self.bound = address
+        self.bounds.append(address[0])
 
     def connect(self, address):
         self.tries += 1
         if self.failures:
             code = self.failures.pop(0)
             raise OSError(code, os.strerror(code))
-        if self.fail == 'timeout':
+        if self.fail == 'timeout' or self.bound[0] in self.unreached:
             raise socket.timeout('timed out')
         if self.fail:
             raise OSError(self.fail, 'Host is down')
@@ -316,18 +318,163 @@ def test_b1_is_not_searched_for_while_classic_bluetooth_is_searched(le, monkeypa
     within(2, lambda: transports.ready_le(DEVICE))
 
 
-@pytest.mark.parametrize('fail', ['timeout', errno.EHOSTDOWN])
-def test_b1_is_searched_for_again_where_it_was_not_reached_through_the_adapter_that_heard_it(le, monkeypatch, fail):
-    # e.g. a dongle on USB/IP removed since
+def kept_or_told():
+    try:
+        kept_b1()
+    except OSError as e:
+        return e.errno
+    return 0
+
+
+@pytest.mark.parametrize('fail', ['timeout', errno.EHOSTDOWN, errno.ECONNREFUSED])
+def test_b1_not_reached_is_reached_again_through_the_adapter_that_heard_it(le, monkeypatch, fail):
+    # e.g. switched off and on again, also next to an adapter out of its reach
+    monkeypatch.setattr(bluetooth, '_adapters', lambda looked=0.0: 2)
+    monkeypatch.setattr(bluetooth, 'le_adapters', lambda looked=0.0: ['00:00:5E:00:53:F0', '00:00:5E:00:53:F1'])
+    monkeypatch.setattr(bluetooth, '_discover', lambda timeout, classic: pytest.fail('searched'))
     bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
     le.fail = fail
+    told = [kept_or_told() for _ in range(2)]
+    le.fail = None
+    assert (told, kept_or_told()) == ([errno.ECONNREFUSED if fail == errno.ECONNREFUSED else errno.EHOSTDOWN] * 2, 0)
+    assert le.bounds == ['00:00:5E:00:53:F1'] * 3
+
+
+@pytest.mark.parametrize('gone', [errno.EHOSTUNREACH, errno.ENODEV, errno.EADDRNOTAVAIL])
+def test_b1_whose_adapter_is_gone_is_reached_through_another_at_once(le, monkeypatch, gone):
+    # e.g. a dongle on USB/IP removed since: the adapters are read again, the
+    # others on tried in turn, the one that reached it kept
+    adapters = [['00:00:5E:00:53:F1', '00:00:5E:00:53:F0', '00:00:5E:00:53:F2']]
+    forgotten = []
+    monkeypatch.setattr(bluetooth, 'le_adapters', lambda looked=0.0: adapters[-1])
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: forgotten.append(True) or adapters.append(adapters[0][1:]))
+    bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
+    le.failures, le.unreached = [gone], {'00:00:5E:00:53:F0'}
+    assert (kept_or_told(), forgotten, bluetooth.heard_by[MAC]) == (0, [True], '00:00:5E:00:53:F2')
+    assert le.bounds == ['00:00:5E:00:53:F1', '00:00:5E:00:53:F0', '00:00:5E:00:53:F2']
+
+
+def test_b1_whose_adapter_is_gone_is_reached_through_one_a_search_heard_meanwhile(le, monkeypatch):
+    # That one first, and it is kept
+    monkeypatch.setattr(bluetooth, 'le_adapters', lambda looked=0.0: ['00:00:5E:00:53:F0', '00:00:5E:00:53:F3'])
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: None)
+    bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
+    bind = le.bind
+
+    def gone_as_heard_elsewhere(address):
+        bind(address)
+        if address[0] == '00:00:5E:00:53:F1':
+            bluetooth.heard_by[MAC] = '00:00:5E:00:53:F3'
+            raise OSError(errno.ENODEV, 'No such device')
+    monkeypatch.setattr(le, 'bind', gone_as_heard_elsewhere)
+    assert kept_or_told() == 0
+    assert (le.bounds, bluetooth.heard_by[MAC]) == (['00:00:5E:00:53:F1', '00:00:5E:00:53:F3'], '00:00:5E:00:53:F3')
+
+
+def test_b1_reached_keeps_the_adapter_a_search_heard_it_best_through_meanwhile(le, monkeypatch):
+    monkeypatch.setattr(bluetooth, 'le_adapters', lambda looked=0.0: ['00:00:5E:00:53:F0', '00:00:5E:00:53:F1'])
+    connect = le.connect
+
+    def heard_meanwhile(address):
+        bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
+        return connect(address)
+    monkeypatch.setattr(le, 'connect', heard_meanwhile)
+    assert kept_or_told() == 0
+    assert (le.bounds, bluetooth.heard_by[MAC]) == (['00:00:5E:00:53:F0'], '00:00:5E:00:53:F1')
+
+
+def test_b1_no_adapter_reached_reads_the_adapters_again(le, monkeypatch):
+    # e.g. a dongle next to it switched on since they were read
+    forgotten = []
+    monkeypatch.setattr(bluetooth, 'le_adapters', lambda looked=0.0: ['00:00:5E:00:53:F0'])
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: forgotten.append(True))
+    le.fail = 'timeout'
+    assert (kept_or_told(), forgotten) == (errno.EHOSTDOWN, [True])
+    # Not each time it is asked meanwhile, again after ADAPTERS_KEPT or once reached
+    assert (kept_or_told(), forgotten) == (errno.EHOSTDOWN, [True])
+    monkeypatch.setitem(transports._read_again, MAC, time.monotonic() - 1)
+    assert (kept_or_told(), forgotten) == (errno.EHOSTDOWN, [True] * 2)
+    le.fail = None
+    assert kept_or_told() == 0 and MAC not in transports._read_again
+    transports._kept.clear()
+    bluetooth.heard_by.pop(MAC)
+    le.fail = 'timeout'
+    assert (kept_or_told(), forgotten) == (errno.EHOSTDOWN, [True] * 3)
+    # Not where its adapter is kept, e.g. it is switched off
+    forgotten.clear()
+    transports._read_again.clear()
+    bluetooth.heard_by[MAC] = '00:00:5E:00:53:F0'
+    assert (kept_or_told(), forgotten) == (errno.EHOSTDOWN, [])
+
+
+def test_b1_giving_way_tries_no_other_adapter(le, monkeypatch):
+    # Another use of Bluetooth goes first, see devices.giving_way()
+    monkeypatch.setattr(bluetooth, 'le_adapters', lambda looked=0.0: ['00:00:5E:00:53:F0', '00:00:5E:00:53:F1'])
+
+    def giving_way(s, address, classic=False):
+        raise devices.GaveWay('gave way')
+    monkeypatch.setattr(transports, 'connect', giving_way)
+    with pytest.raises(devices.GaveWay):
+        kept_b1()
+    assert le.bounds == ['00:00:5E:00:53:F0']
+
+
+@pytest.mark.parametrize('error, missed', [(errno.EHOSTUNREACH, False), ('timeout', True)])
+def test_b1_whose_kind_of_address_is_guessed_counts_a_miss_only_where_it_was_tried(le, monkeypatch, error, missed):
+    # An adapter that is gone tried no address: no other kind is guessed next
+    noted = []
+    monkeypatch.setattr(bluetooth, 'missed', lambda address, random: noted.append(random))
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: None)
+    # No other adapter to try
+    monkeypatch.setattr(transports, '_le_order', lambda heard, tried: [])
+    bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
+    if error == 'timeout':
+        le.fail = 'timeout'
+    else:
+        le.failures = [error]
     with pytest.raises(OSError):
-        transports.kept_le(DEVICE, NIIMBOT, error=protocol.NiimbotError, no_answer=protocol.NoAnswer)
-    assert MAC not in bluetooth.heard_by
+        transports.kept_le(DEVICE, NIIMBOT, error=protocol.NiimbotError, no_answer=protocol.NoAnswer, random_too=True)
+    assert noted == ([False] if missed else [])
+
+
+def test_b1_whose_kind_a_search_told_meanwhile_counts_the_kind_it_tried(le, monkeypatch):
+    # The miss is of the kind of address tried, not the one told since
+    noted = []
+    monkeypatch.setattr(bluetooth, 'missed', lambda address, random: noted.append(random))
+    connect = le.connect
+
+    def told_meanwhile(address):
+        bluetooth.note_random(MAC, True)
+        return connect(address)
+    monkeypatch.setattr(le, 'connect', told_meanwhile)
+    le.fail = 'timeout'
+    with pytest.raises(OSError):
+        transports.kept_le(DEVICE, NIIMBOT, error=protocol.NiimbotError, no_answer=protocol.NoAnswer, random_too=True)
+    assert noted == [False]
+
+
+def test_b1_no_search_heard_is_reached_through_each_adapter_in_turn(le, monkeypatch):
+    # The kernel takes one, e.g. on USB/IP out of the B1's reach; the one
+    # that reached it is kept
+    monkeypatch.setattr(bluetooth, '_adapters', lambda looked=0.0: 2)
+    monkeypatch.setattr(bluetooth, 'le_adapters', lambda looked=0.0: ['00:00:5E:00:53:F0', '00:00:5E:00:53:F1'])
+    monkeypatch.setattr(bluetooth, '_discover', lambda timeout, classic: ([], True))
+    le.unreached = {'00:00:5E:00:53:F0'}
+    assert kept_or_told() == 0
+    assert (le.bounds, bluetooth.heard_by[MAC]) == (['00:00:5E:00:53:F0', '00:00:5E:00:53:F1'], '00:00:5E:00:53:F1')
+
+
+@pytest.mark.parametrize('second, told', [(None, errno.EHOSTDOWN), (errno.ECONNREFUSED, errno.ECONNREFUSED),
+                                          (errno.EADDRNOTAVAIL, errno.EHOSTDOWN)])
+def test_b1_no_adapter_reached_tells_what_reached_it_best(le, monkeypatch, second, told):
+    # Switched off, it answers none; one that refused it was reached
+    monkeypatch.setattr(bluetooth, 'le_adapters', lambda looked=0.0: ['00:00:5E:00:53:F0', '00:00:5E:00:53:F1'])
+    le.failures = [errno.ETIMEDOUT, second or errno.ETIMEDOUT]
+    assert (kept_or_told(), MAC in bluetooth.heard_by, le.closed) == (told, False, 2)
 
 
 def test_b1_connection_that_failed_otherwise_is_closed(le, monkeypatch):
-    monkeypatch.setattr(bluetooth, 'adapter_reaching', lambda *args, **kwargs: (_ for _ in ()).throw(ValueError('broken')))
+    monkeypatch.setattr(bluetooth, 'random_address', lambda address: (_ for _ in ()).throw(ValueError('broken')))
     with pytest.raises(ValueError):
         transports.kept_le(DEVICE, NIIMBOT, error=protocol.NiimbotError, no_answer=protocol.NoAnswer)
     assert le.closed == 1
@@ -904,3 +1051,54 @@ def test_b1_on_bluetooth_le_asked_first_after_a_look_for_printers_gives_way(b1, 
 def test_only_printers_whose_connection_is_kept_save_energy(model, device, offered):
     from app.labeldesigner import drivers
     assert drivers.for_model(model).keeps_connection(device, model) is offered
+
+
+def test_b1_whose_adapter_is_gone_but_still_listed_is_tried_once(le, monkeypatch):
+    # e.g. a dongle on USB/IP the kernel still lists a moment
+    monkeypatch.setattr(bluetooth, 'le_adapters', lambda looked=0.0: ['00:00:5E:00:53:F1'])
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: None)
+    bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
+    bind = le.bind
+    monkeypatch.setattr(le, 'bind', lambda address: (bind(address), (_ for _ in ()).throw(OSError(errno.ENODEV, 'No such device'))))
+    assert within(2, kept_or_told) == errno.EHOSTUNREACH
+    assert le.bounds == ['00:00:5E:00:53:F1']
+
+
+def test_b1_no_search_heard_is_tried_through_the_adapters_on_once_one_is_gone(le, monkeypatch):
+    # They are read again, e.g. one switched on since is tried too
+    adapters = [['00:00:5E:00:53:F0', '00:00:5E:00:53:F1']]
+    monkeypatch.setattr(bluetooth, 'le_adapters', lambda looked=0.0: adapters[-1])
+    monkeypatch.setattr(bluetooth, 'forget_adapters', lambda: adapters.append(['00:00:5E:00:53:F1', '00:00:5E:00:53:F2']))
+    le.failures, le.unreached = [errno.ENODEV], {'00:00:5E:00:53:F1'}
+    assert kept_or_told() == 0
+    assert (le.bounds, bluetooth.heard_by[MAC]) == (['00:00:5E:00:53:F0', '00:00:5E:00:53:F1', '00:00:5E:00:53:F2'],
+                                                    '00:00:5E:00:53:F2')
+
+
+def test_b1_no_adapter_known_is_reached_first_through_one_a_search_heard_since(le, monkeypatch):
+    # A search that ended right after none was found for it, see LeLink._connected_once()
+    monkeypatch.setattr(bluetooth, 'le_adapters', lambda looked=0.0: ['00:00:5E:00:53:F0', '00:00:5E:00:53:F1'])
+
+    def chosen_then_heard(address, looked=0.0, wait=bluetooth.SEARCH_WAIT):
+        bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
+        return socket.BDADDR_ANY
+    monkeypatch.setattr(bluetooth, 'adapter_reaching', chosen_then_heard)
+    assert kept_or_told() == 0
+    assert (le.bounds, bluetooth.heard_by[MAC]) == (['00:00:5E:00:53:F1'], '00:00:5E:00:53:F1')
+
+
+def test_b1_forgotten_reads_the_adapters_again_at_its_first_miss(le, monkeypatch):
+    # e.g. removed from the settings and added again
+    monkeypatch.setitem(transports._read_again, MAC, time.monotonic() + 60)
+    devices.forget(DEVICE)
+    assert MAC not in transports._read_again
+
+
+def test_b1_reached_keeps_what_a_search_heard_right_after_its_adapter_was_chosen(le, monkeypatch):
+    # The adapter chosen is taken from the same read as the choice, see LeLink._connected_once()
+    def chosen_then_heard(address, looked=0.0, wait=bluetooth.SEARCH_WAIT):
+        bluetooth.heard_by[MAC] = '00:00:5E:00:53:F1'
+        return '00:00:5E:00:53:F0'
+    monkeypatch.setattr(bluetooth, 'adapter_reaching', chosen_then_heard)
+    assert kept_or_told() == 0
+    assert (le.bounds, bluetooth.heard_by[MAC]) == (['00:00:5E:00:53:F0'], '00:00:5E:00:53:F1')

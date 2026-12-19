@@ -105,6 +105,7 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(base, '_last_answers', {})
     monkeypatch.setattr(transports, '_kept', {})
     monkeypatch.setattr(transports, '_paged_through', {})
+    monkeypatch.setattr(transports, '_read_again', {})
     monkeypatch.setattr(transports, '_closed', {})
     monkeypatch.setattr(devices, '_unreached', {})
     monkeypatch.setattr(devices, 'classic_search', threading.Event())
