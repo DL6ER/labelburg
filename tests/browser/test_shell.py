@@ -9,6 +9,7 @@ import time
 import pytest
 
 from app.labeldesigner import printer_settings
+from app.labeldesigner.drivers import devices
 from tests.browser.helpers import opened, png, polled, with_tape
 from tests.browser.test_editor import sent, type_label, wait_for_preview
 
@@ -109,12 +110,14 @@ def printers_tell(page, *printers):
 
 
 def test_the_printers_tell_weak_wifi_low_battery_and_one_that_is_gone(designer):
-    printers_tell(designer, {'path': 'tcp://192.0.2.20', 'model': 'QL-820NWB', 'name': 'Garage', 'weak_connection': True, 'battery_low': True},
+    printers_tell(designer, {'path': 'tcp://192.0.2.20', 'model': 'QL-820NWB', 'name': 'Garage', 'weak_connection': True, 'battery_low': True,
+                             'hint': devices.WEAK_WIFI},
                   {'path': 'simulation', 'model': 'QL-800', 'name': 'Office'})
     designer.click('#printerChip')
     row = designer.locator('.pp [data-p="0"]')
+    # One hint at most, the first that applies
     assert 'The Wi-Fi connection seems weak' in row.inner_text()
-    assert 'The battery is low, charge the printer.' in row.inner_text()
+    assert 'The battery is low' not in row.inner_text()
     assert 'Wi-Fi' not in designer.inner_text('.pp [data-p="1"]')
     designer.click('.pp [data-p="1"]')
     designer.wait_for_selector('#printerChip b:text-is("Office")')
@@ -136,6 +139,64 @@ def test_the_printers_tell_their_battery_in_percent(designer):
     designer.wait_for_selector('#setPrinters [data-card="1"]')
     assert 'Battery 75%' in designer.inner_text('[data-card="0"] .set-card-h')
     assert 'Battery' not in designer.inner_text('[data-card="1"] .set-card-h')
+
+
+def test_a_niimbot_tells_the_labels_left_and_a_roll_almost_empty(designer):
+    printers_tell(designer, {'path': 'bt://00:00:5E:00:53:21', 'model': 'Niimbot/B1', 'name': 'Shelf', 'labels_left': 23,
+                             'labels_on_roll': 230, 'roll_low': True, 'hint': devices.ROLL_LOW, 'roll_left': '23 of 230 labels left'},
+                  {'path': 'simulation', 'model': 'Niimbot/D110_M', 'name': 'Desk', 'labels_left': 73, 'labels_on_roll': 160,
+                   'roll_low': False, 'hint': '', 'roll_left': '73 of 160 labels left'})
+    designer.click('#printerChip')
+    row = designer.inner_text('.pp [data-p="0"]')
+    assert '23 of 230 labels left' in row and 'The roll is almost empty, have a new one ready.' in row
+    row = designer.inner_text('.pp [data-p="1"]')
+    assert '73 of 160 labels left' in row and 'almost empty' not in row
+    # Nothing of it on the main screen
+    assert 'labels left' not in designer.inner_text('header') and 'almost empty' not in designer.inner_text('#field')
+    designer.click('#toSettings')
+    designer.wait_for_selector('#setPrinters [data-card="1"]')
+    card = designer.inner_text('[data-card="0"] .set-card-h')
+    assert '23 of 230 labels left' in card and 'The roll is almost empty, have a new one ready.' in card
+    card = designer.inner_text('[data-card="1"] .set-card-h')
+    assert '73 of 160 labels left' in card and 'almost empty' not in card
+
+
+@pytest.mark.parametrize('weak, hint', [(True, devices.WEAK_WIFI), (False, devices.ROLL_LOW)])
+def test_a_niimbot_left_out_of_the_answer_tells_nothing_it_told_before(designer, weak, hint):
+    # It stays chosen as not answering, what it told of its roll and battery
+    # is old, a weak Wi-Fi is told still as the server tells it
+    printers_tell(designer, {'path': 'bt://00:00:5E:00:53:21', 'model': 'Niimbot/B1', 'name': 'Shelf', 'labels_left': 23,
+                             'labels_on_roll': 230, 'roll_low': True, 'battery': 25, 'battery_low': True, 'weak_connection': weak,
+                             'hint': hint, 'roll_left': '23 of 230 labels left'},
+                  {'path': 'simulation', 'model': 'QL-800', 'name': 'Office'})
+    designer.click('#printerChip')
+    designer.click('.pp [data-p="0"]')
+    designer.wait_for_selector('#printerChip b:text-is("Shelf")')
+
+    def answer(route):
+        told = [with_tape({'errors': [], 'media_width': None, 'media_length': 0, 'settings': {}, 'path': 'simulation', 'model': 'QL-800',
+                           'name': 'Office'})]
+        route.fulfill(json={**told[0], 'printers': told, 'selected': told[0]['path']})
+    designer.unroute('**/api/printer_status*')
+    designer.route('**/api/printer_status*', answer)
+    with designer.expect_response('**/api/printer_status*'):
+        designer.evaluate('() => labelEditor.poll()')
+    designer.wait_for_function("() => labelEditor.S.printers.some(p => p.missing)")
+    if not designer.locator('.pp').is_visible():
+        designer.click('#printerChip')
+    row = designer.inner_text('.pp [data-p="1"]')
+    assert 'Shelf' in row and 'labels left' not in row and 'Battery' not in row
+    assert (devices.WEAK_WIFI in row, devices.ROLL_LOW in row) == (weak, False)
+
+
+def test_a_printer_shows_the_one_hint_the_server_tells(designer):
+    printers_tell(designer, {'path': 'bt://00:00:5E:00:53:21', 'model': 'Niimbot/B1', 'name': 'Shelf', 'labels_left': 0,
+                             'labels_on_roll': 230, 'roll_low': True, 'battery_low': True, 'hint': devices.ROLL_EMPTY})
+    designer.click('#printerChip')
+    row = designer.locator('.pp [data-p="0"]')
+    # Not "0 of 230 labels left" besides
+    assert devices.ROLL_EMPTY in row.inner_text() and 'labels left' not in row.inner_text()
+    assert row.locator('small.warn').count() == 1
 
 
 def test_printers_are_asked_again_while_bluetooth_is_searched(designer):

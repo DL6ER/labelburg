@@ -9,6 +9,7 @@ import logging
 import re
 import time
 from dataclasses import replace
+from typing import NamedTuple
 
 from PIL import Image
 
@@ -46,17 +47,26 @@ B1_ROUND = (50,)
 # Rolls of several labels to a page, printed as the whole page: the width and
 # length of a label, how many across and along, the gap between lanes in mm
 B1_PAGES = ((30, 15, 1, 2, 0), (15, 8, 2, 3, 0), (13, 35, 2, 1, 2))
-# Width x length of the rolls by the barcode in their RFID tag, the label
-# designer then picks them. Niimbot tells it only online, at
-# print.niimbot.com, the label designer stays offline.
-ROLLS = {'01222281': (12, 40),  # T12*40-155WHITE
-         '10262260': (50, 30),  # T50*30-230WHITE
-         '080924001': (50, 80),  # T50*80-95WHITE
+class Roll(NamedTuple):
+    """A roll by the barcode in its RFID tag: the size of its labels, or of
+    its pages of several labels, and the labels on it as sold where known."""
+    width: int
+    length: int
+    labels: int | None = None
+    pages: bool = False
+
+
+# The rolls Labelburg knows, the label designer then picks their labels.
+# Niimbot tells them only online, at print.niimbot.com, the label designer
+# stays offline.
+ROLLS = {'01222281': Roll(12, 40, 155),  # T12*40-155WHITE
+         '10262260': Roll(50, 30, 230),  # T50*30-230WHITE
+         '080924001': Roll(50, 80, 95),  # T50*80-95WHITE
          # Several labels to a page, by the size of the page, see B1_PAGES
-         '052325253': (30, 24),  # T15*8/2L3R-1650White, 2 across, 3 along
-         '052325254': (28, 35),  # F13*35/2L-200 Luminous, 2 across, 2 mm apart
-         '052325255': (30, 30),  # TT30*15/2R-460 Transparent, 2 along
-         '080924002': (50, 50)}  # T50*50ROUND
+         '052325253': Roll(30, 24, pages=True),  # T15*8/2L3R-1650White, 2 across, 3 along
+         '052325254': Roll(28, 35, pages=True),  # F13*35/2L-200 Luminous, 2 across, 2 mm apart
+         '052325255': Roll(30, 30, pages=True),  # TT30*15/2R-460 Transparent, 2 along
+         '080924002': Roll(50, 50)}  # T50*50ROUND
 # Rolls of round labels, told apart from square ones of the same size
 ROUND = {'080924002'}
 # B1s that told no serial number, not asked again: each question unanswered
@@ -112,6 +122,28 @@ def _told(c, device: str, again: float | None = None) -> models.Model | None:
     told = models.BY_ID.get(told_id)
     _told_models[key] = (told, time.monotonic())
     return told
+
+
+class _Ready(NamedTuple):
+    """A printer asked before a job: what keeps it from printing, empty for
+    nothing, the label type and the RFID tag of its roll, and its state."""
+    refused: str
+    label_type: int
+    roll: dict | None
+    state: dict
+
+
+def _labels_left(roll: dict, used: int) -> dict:
+    """The labels left on a roll by its RFID tag, used of its total, scaled
+    to the labels on it as newer printers tell them, else as it is sold;
+    none where those are not known or it has pages. The tag counts more,
+    e.g., 276 for the 230 of a 50 x 30 mm roll."""
+    known, total, capacity = ROLLS.get(roll.get('barcode')), roll.get('total') or 0, roll.get('capacity') or 0
+    on_roll = capacity if capacity <= total <= capacity * 1.3 else known and known.labels
+    if not total or not on_roll or known and known.pages:
+        return {}
+    left = min(max(round((total - used) * on_roll / total), 0), on_roll)
+    return {'labels_on_roll': on_roll, 'labels_left': left, 'roll_low': left * 10 <= on_roll}
 
 
 def _lid_inverted(device: str, model: str) -> bool:
@@ -510,9 +542,11 @@ class Niimbot(Driver):
         serial_of_roll = roll.get('serial') if roll else None
         state['roll'] = (serial_of_roll if serial_of_roll and serial_of_roll.isascii() and serial_of_roll.isalnum()
                          and len(serial_of_roll) <= 32 else None)
+        if roll:
+            state.update(_labels_left(roll, roll['used']))
         # The label designer then picks the labels of the roll
         if roll and roll['barcode'] in ROLLS:
-            state['media_width'], state['media_length'] = ROLLS[roll['barcode']]
+            state['media_width'], state['media_length'] = ROLLS[roll['barcode']][:2]
             if roll['barcode'] in ROUND:
                 state['media_type'] = 'Round die-cut labels'
         devices.status_cache[devices.lock_key(device)] = state
@@ -561,14 +595,15 @@ class Niimbot(Driver):
                     sequence = models.sequence(known, protocol.protocol_version(c))
                     if not sequence:
                         return models.cannot_print(known)
-                refused, label_type = self._before_job(c, device, model)
-                if refused:
-                    return refused
+                ready = self._before_job(c, device, model)
+                if ready.refused:
+                    return ready.refused
                 progress.counting(device)
                 for i, rows in enumerate(job):
-                    protocol.print_label(c, rows, label_type, sequence, known.density[2], known.dots, known.exact,
+                    protocol.print_label(c, rows, ready.label_type, sequence, known.density[2], known.dots, known.exact,
                                          known.indexed, known.merged)
                     progress.printed(device, i + 1)
+                    self._count_off(device, ready, i + 1)
             devices.note_answer(device)
         except protocol.NiimbotError as e:
             logger.warning('Printing on %s failed: %s', device, e)
@@ -591,18 +626,23 @@ class Niimbot(Driver):
             return devices.not_sent(e)
         return ''
 
-    def _before_job(self, c, device, model) -> tuple[str, int]:
-        """What keeps the printer from printing a job, empty for nothing, and
-        the label type of its roll. What the status keeps is updated, e.g.
-        another roll."""
+    def _before_job(self, c, device, model) -> '_Ready':
+        """The printer asked before a job, see _Ready. What the status keeps
+        is updated, e.g. another roll."""
         beat = protocol.heartbeat(c, inverted=_lid_inverted(device, model))
         loaded = protocol.roll(c)
         state = self._keep(device, model, beat, loaded, self._serial(c, device, model))
         self.answered(device, state)
         if state['errors']:
             devices.note_answer(device)
-            return state['errors'][0], protocol.WITH_GAPS
-        return '', loaded['type'] if loaded else protocol.WITH_GAPS
+        return _Ready(state['errors'][0] if state['errors'] else '', loaded['type'] if loaded else protocol.WITH_GAPS, loaded, state)
+
+    def _count_off(self, device, ready: '_Ready', printed: int):
+        """The labels printed of a job off the labels left on its roll, until
+        the next status query reads its tag."""
+        if ready.roll:
+            ready.state.update(_labels_left(ready.roll, ready.roll['used'] + printed))
+            self.answered(device, ready.state)
 
     def _on_network(self, device, model, job) -> str:
         """Each label on a connection of its own as niimbot-k3w-tcp prints
@@ -618,14 +658,15 @@ class Niimbot(Driver):
                     except protocol.Busy as e:
                         raise protocol.NotPrinted('the label before still feeds out') from e
                 else:
-                    refused, label_type = self._before_job(c, device, model)
-                    if refused:
-                        return refused
+                    ready = self._before_job(c, device, model)
+                    if ready.refused:
+                        return ready.refused
                     protocol.until_idle(c, protocol.BUSY_WAIT)
                     progress.resumed(device)
                     progress.counting(device)
-                protocol.print_on_network(c, rows, label_type, known.density[2], known.dots)
+                protocol.print_on_network(c, rows, ready.label_type, known.density[2], known.dots)
                 progress.printed(device, i + 1)
+                self._count_off(device, ready, i + 1)
         devices.note_answer(device)
         return ''
 

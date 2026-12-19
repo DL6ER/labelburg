@@ -261,9 +261,8 @@ function cardHTML(p, i) {
             ${removeHTML(p)}<button class="btn ghost sm" type="button" data-show>Show settings</button></div></section>`;
     }
     const where = isDemo(p) ? '' : (p.path || '').replace('file://', '');
-    const sub = [p.name ? printerName(p) : '', where, st.text, tapeLeft(p), p.battery != null ? `Battery ${p.battery}%` : ''].filter(Boolean).join(', ');
-    const warns = (p.weak_connection ? '<small class="set-warn">The Wi-Fi connection seems weak, try moving the printer closer to the Wi-Fi router.</small>' : '')
-        + (p.battery_low ? '<small class="set-warn">The battery is low, charge the printer.</small>' : '');
+    const sub = [p.name ? printerName(p) : '', where, st.text, tapeLeft(p), p.roll_left, p.battery != null ? `Battery ${p.battery}%` : ''].filter(Boolean).join(', ');
+    const warning = p.hint, warns = warning ? `<small class="set-warn">${esc(warning)}</small>` : '';
     // Simulators and printers named twice in PRINTERS are one device
     const same = S.printers.filter(o => o !== p && o.path === p.path).map(printerLabel), calibration = calibrationHTML(p);
     return `<section class="set-card" data-card="${esc(i)}">

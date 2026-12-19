@@ -1068,6 +1068,76 @@ def test_b1_tells_the_labels_of_its_roll_by_the_barcode(b1, fake, monkeypatch, b
     assert (printer_['label_size'], printer_['label_size_assumed']) == (label_size, False)
 
 
+# The RFID tag of a B1 roll of 50 x 30 mm as niimbluelib's dumps have it, with
+# its capacity as newer printers tell it and without
+LEFT_TAG = bytes.fromhex('881d7e4fd9970000') + b'\x0810262260' + b'\x10PZ1G221322004205'
+
+
+def test_roll_tells_its_capacity_where_the_printer_tells_it():
+    # As a B21 Pro answered, then a B1 (niimbluelib dumps.ts)
+    told = LEFT_TAG + struct.pack('>HHBH', 276, 153, 1, 230)
+    assert protocol.roll(SimpleNamespace(ask=lambda *_: told))['capacity'] == 230
+    assert protocol.roll(SimpleNamespace(ask=lambda *_: told[:-2]))['capacity'] is None
+
+
+@pytest.mark.parametrize('barcode, counts, left', [
+    # Left of the tag's total, scaled to the labels on the roll as the
+    # printer tells them, else as it is sold: 123 of 276, 102 of 230
+    (b'10262260', struct.pack('>HHBH', 276, 153, 1, 230), (102, 230, False)),
+    (b'10262260', struct.pack('>HHB', 276, 153, 1), (102, 230, False)),
+    (b'030325120', struct.pack('>HHBH', 114, 2, 1, 95), (93, 95, False)),
+    # Almost empty at a tenth left or less
+    (b'10262260', struct.pack('>HHBH', 276, 247, 1, 230), (24, 230, False)),
+    (b'10262260', struct.pack('>HHBH', 276, 248, 1, 230), (23, 230, True)),
+    # The tag counts on after the last label, none left
+    (b'10262260', struct.pack('>HHBH', 276, 290, 1, 230), (0, 230, True)),
+    # A capacity of 0 or more than the tag counts is not taken
+    (b'10262260', struct.pack('>HHBH', 276, 153, 1, 0), (102, 230, False)),
+    (b'10262260', struct.pack('>HHBH', 276, 153, 1, 0xffff), (102, 230, False)),
+    # Nor one far fewer, e.g., another field
+    (b'10262260', struct.pack('>HHBH', 276, 153, 1, 16), (102, 230, False))])
+def test_b1_tells_the_labels_left_on_its_roll(b1, fake, monkeypatch, barcode, counts, left):
+    tag = bytes.fromhex('881d7e4fd9970000') + bytes([len(barcode)]) + barcode + b'\x10PZ1G221322004205' + counts
+    monkeypatch.setitem(REPLIES, 0x1a, (0x1b, tag))
+    printer_ = b1.get('/labeldesigner/api/printer_status').get_json()['printers'][0]
+    assert (printer_['labels_left'], printer_['labels_on_roll'], printer_['roll_low']) == left
+    assert printer_['roll_left'] == (f'{left[0]} of {left[1]} labels left' if left[0] else '')
+
+
+def test_d110_m_tells_the_labels_left_on_its_roll(client, fake):
+    # 87 used of a tag of 192 on a roll of 155 labels: 105 of 192 left
+    printer_ = client.get('/labeldesigner/api/printer_status').get_json()['printers'][0]
+    assert (printer_['labels_left'], printer_['labels_on_roll'], printer_['roll_low']) == (85, 155, False)
+
+
+@pytest.mark.parametrize('tag', [b'\x00', bytes(8) + b'\x0801', LEFT_TAG + struct.pack('>HHB', 0, 0, 1),
+                                 LEFT_TAG + struct.pack('>HHBH', 0, 0, 1, 230),
+                                 # Several labels to a page, which the tag may count either way
+                                 _roll(b'052325253'), _roll(b'052325255'), _roll(b'052325253')[:-5] + struct.pack('>HHBH', 552, 5, 1, 460),
+                                 # A roll not known here that tells no capacity, or one that does not fit
+                                 _roll(b'030325120'), _roll(b'030325120')[:-5] + struct.pack('>HHBH', 114, 2, 1, 1)])
+def test_roll_without_its_counts_tells_no_labels_left(client, fake, monkeypatch, tag):
+    # No tag, one laid out otherwise, one that counts nothing, or no guess
+    monkeypatch.setitem(REPLIES, 0x1a, (0x1b, tag))
+    printer_ = client.get('/labeldesigner/api/printer_status').get_json()['printers'][0]
+    assert not {'labels_left', 'labels_on_roll', 'roll_low'} & set(printer_)
+
+
+def test_rolls_of_several_labels_to_a_page_are_known_by_their_entry():
+    # Not by their size, a roll of one label may have it too
+    assert {barcode for barcode, roll in niimbot.ROLLS.items() if roll.pages} == {'052325253', '052325254', '052325255'}
+
+
+def test_labels_printed_count_off_the_labels_left_at_once(b1, fake, monkeypatch):
+    # Until the next status query asks the printer
+    monkeypatch.setitem(REPLIES, 0x1a, (0x1b, LEFT_TAG + struct.pack('>HHBH', 276, 247, 1, 230)))
+    response = b1.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT, 'print_count': '2'})
+    assert outcome(b1, response) == ('printed', '')
+    state = devices.status_cache[devices.lock_key(b1.application.config['PRINTER_PRINTER'])]
+    assert (state['labels_left'], state['roll_low']) == (22, True)
+
+
 def test_b1_tells_a_round_roll(b1, fake, monkeypatch):
     # T50*50ROUND, round labels 50 mm across
     tag = bytes.fromhex('881d137bdf181080') + b'\x09080924002' + b'\x10PZ0G000000000001' + struct.pack('>HHB', 180, 0, 1)
@@ -1213,3 +1283,50 @@ def test_device_id_names_the_b1():
     assert drivers.told_model(B1_DEVICE_ID) == 'Niimbot/B1'
     assert niimbot.DRIVER.model_in('MFG:NIIMBOT;CMD:ESC;MDL: K9;') is None
     assert niimbot.DRIVER.model_in('MFG:Brother;CMD:PT-CBP;MDL:QL-800;') is None
+
+
+@pytest.mark.parametrize('used, hint', [(247, ''), (248, devices.ROLL_LOW), (276, devices.ROLL_EMPTY), (290, devices.ROLL_EMPTY)])
+def test_b1_hints_at_a_roll_almost_or_all_empty(b1, fake, monkeypatch, used, hint):
+    monkeypatch.setitem(REPLIES, 0x1a, (0x1b, LEFT_TAG + struct.pack('>HHBH', 276, used, 1, 230)))
+    assert b1.get('/labeldesigner/api/printer_status').get_json()['printers'][0]['hint'] == hint
+
+
+def test_labels_count_off_as_each_is_printed(b1, fake, monkeypatch):
+    # Also of a job that fails later on
+    monkeypatch.setitem(REPLIES, 0x1a, (0x1b, LEFT_TAG + struct.pack('>HHBH', 276, 247, 1, 230)))
+    printed = []
+
+    def print_label(c, rows, *args):
+        if printed:
+            raise protocol.NotPrinted('the label was not printed')
+        printed.append(rows)
+    monkeypatch.setattr(protocol, 'print_label', print_label)
+    response = b1.post('/labeldesigner/api/print', data={
+        'label_size': 'niimbot50x30', 'print_type': 'text', 'text': TEXT, 'print_count': '3'})
+    assert outcome(b1, response)[0] == 'failed'
+    state = devices.status_cache[devices.lock_key(b1.application.config['PRINTER_PRINTER'])]
+    assert (state['labels_left'], state['roll_low']) == (23, True)
+
+
+@pytest.mark.parametrize('state, hint', [
+    ({'weak_connection': True, 'battery_low': True, 'roll_low': True}, devices.WEAK_WIFI),
+    # An empty roll, then a low battery, then a roll almost empty
+    ({'battery_low': True, 'roll_low': True, 'labels_on_roll': 230, 'labels_left': 0}, devices.ROLL_EMPTY),
+    ({'battery_low': True, 'roll_low': True, 'labels_on_roll': 230, 'labels_left': 20}, devices.BATTERY_LOW),
+    ({'roll_low': True, 'labels_on_roll': 230, 'labels_left': 20}, devices.ROLL_LOW),
+    ({'battery_low': True}, devices.BATTERY_LOW), ({}, ''),
+    # Of one that did not answer what it told before is old, but a weak Wi-Fi
+    ({'status_type': devices.FAILED_STATUS_TYPE, 'battery_low': True, 'roll_low': True}, ''),
+    ({'status_type': devices.FAILED_STATUS_TYPE, 'weak_connection': True}, devices.WEAK_WIFI)])
+def test_a_printer_tells_one_hint_at_most(state, hint):
+    assert devices.hint(state) == hint
+
+
+@pytest.mark.parametrize('state, told', [
+    ({'labels_on_roll': 230, 'labels_left': 77}, '77 of 230 labels left'), ({}, ''),
+    # Of one that did not answer it is old
+    ({'labels_on_roll': 230, 'labels_left': 77, 'status_type': devices.FAILED_STATUS_TYPE}, ''),
+    # An empty roll its hint tells, else the roll does
+    ({'labels_on_roll': 230, 'labels_left': 0}, ''), ({'labels_on_roll': 230, 'labels_left': 0, 'weak_connection': True}, 'No labels left')])
+def test_a_printer_tells_what_is_left_on_its_roll(state, told):
+    assert devices.roll_left(state) == told

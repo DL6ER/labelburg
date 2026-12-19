@@ -156,13 +156,12 @@ function drawPrinters() {
         // A printer that cannot be reached says only that, its tape is unknown
         const gone = p.status_type === 'Error';
         const t = p.tape || {};
-        const asks = !gone && asksLength(p);
+        const asks = !gone && asksLength(p), warning = p.hint;
         const tape = gone || !t.id ? '' : isDemo(p) ? sizeName(t.id) : t.known ? `${sizeName(t.id)} ${t.manual ? 'set by hand' : 'in the printer'}`
             : asks ? `${unsizedRoll(p)}, ${ASK_LENGTH}` : (t.candidates || []).length ? `measures labels ${t.unknown}` : t.unknown ? `reports ${t.unknown} tape` : 'does not say which tape it has';
         return `<button class="prow${on ? ' on' : ''}" type="button" data-p="${esc(k)}" data-path="${esc(p.path || '')}"${gone ? ` title="${esc(st.text)}"` : ''}><span class="d ${esc(st.cls)}"></span>
-            <span class="grow"><b>${esc(printerLabel(p))}</b><small>${esc([p.name ? printerName(p) : '', gone ? 'Cannot be reached' : st.text, tape, gone || asks ? '' : rollOf(p), tape && tapeColors(p), tapeLeft(p), p.battery != null ? `Battery ${p.battery}%` : ''].filter(Boolean).join(', '))}</small>
-                ${p.weak_connection ? '<small class="warn">The Wi-Fi connection seems weak, try moving the printer closer to the Wi-Fi router.</small>' : ''}
-                ${p.battery_low ? '<small class="warn">The battery is low, charge the printer.</small>' : ''}</span>
+            <span class="grow"><b>${esc(printerLabel(p))}</b><small>${esc([p.name ? printerName(p) : '', gone ? 'Cannot be reached' : st.text, tape, gone || asks ? '' : rollOf(p), tape && tapeColors(p), tapeLeft(p), p.roll_left, p.battery != null ? `Battery ${p.battery}%` : ''].filter(Boolean).join(', '))}</small>
+                ${warning ? `<small class="warn">${esc(warning)}</small>` : ''}</span>
             ${on ? icon('check') : ''}</button>`;
     }).join('') || '<p class="muted">No printer answered.</p>';
     box.innerHTML = `<h4>Printers</h4><div class="plist">${list}</div>${S.printerHints.map(h => `<p class="muted small">${esc(h)}</p>`).join('')}

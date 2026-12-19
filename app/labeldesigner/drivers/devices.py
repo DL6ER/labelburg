@@ -56,6 +56,11 @@ FAILED_STATUS_TYPE = 'Error'
 # A printer on the network at the port of raw printing, by its name or IPv4
 # address, or its IPv6 address in brackets, as the drivers take it
 TCP_PATTERNS = (re.compile(r'tcp://[A-Za-z0-9.-]+(:9100)?'), re.compile(r'tcp://\[[0-9A-Fa-f:.]+\](:9100)?'))
+# The hints a printer shows, one at most, see hint()
+WEAK_WIFI = 'The Wi-Fi connection seems weak, try moving the printer closer to the Wi-Fi router.'
+ROLL_EMPTY = 'The roll is empty, put in a new one.'
+ROLL_LOW = 'The roll is almost empty, have a new one ready.'
+BATTERY_LOW = 'The battery is low, charge the printer.'
 
 # The last status of each printer, by lock key
 status_cache = {}
@@ -166,6 +171,33 @@ saving_energy: frozenset = frozenset()
 
 def saves_energy(device: str) -> bool:
     return lock_key(device) in saving_energy
+
+
+def hint(state: dict) -> str:
+    """The one hint of a printer by its state, the first that applies: a
+    weak Wi-Fi, its roll empty, its battery low, its roll almost empty; of
+    one that did not answer only a weak Wi-Fi. Empty for none."""
+    if state.get('weak_connection'):
+        return WEAK_WIFI
+    if state.get('status_type') == FAILED_STATUS_TYPE:
+        return ''
+    if state.get('labels_on_roll') and state.get('labels_left') == 0:
+        return ROLL_EMPTY
+    if state.get('battery_low'):
+        return BATTERY_LOW
+    return ROLL_LOW if state.get('roll_low') else ''
+
+
+def roll_left(state: dict) -> str:
+    """What is left on the roll of a printer as the label designer shows it,
+    e.g., 77 of 230 labels left; empty where not known, of one that did not
+    answer, and of an empty roll that its hint tells."""
+    left, on_roll = state.get('labels_left'), state.get('labels_on_roll')
+    if not on_roll or state.get('status_type') == FAILED_STATUS_TYPE:
+        return ''
+    if left:
+        return f'{left} of {on_roll} labels left'
+    return '' if hint(state) == ROLL_EMPTY else 'No labels left'
 
 
 def status_type(errors: list) -> str:
