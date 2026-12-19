@@ -36,7 +36,7 @@ NAME_WAIT = 5.12
 POWERED, LOW_ENERGY, BR_EDR = 1 << 0, 1 << 9, 1 << 7
 
 # The adapter that heard each device best at the last search that found it,
-# by the device's address
+# or that reached it where none did, by the device's address
 heard_by: dict[str, str] = {}
 # Whether each printer on Bluetooth LE has a random address, by its address,
 # see random_address(); not other devices, many change their random address
@@ -95,15 +95,14 @@ def _address(data: bytes) -> str:
 
 def adapter_for(address: str) -> str:
     """The address of the adapter to reach a device through, any one for a
-    device no search heard."""
+    device no search heard and no connection reached, see reached()."""
     return heard_by.get(address.upper(), socket.BDADDR_ANY)
 
 
 def adapter_reaching(address: str, looked: float = 0.0, wait: float = SEARCH_WAIT) -> str:
-    """adapter_for() a device on Bluetooth LE, searched for first where more
-    than one adapter is on, once until a look at looked. Waits wait seconds at
-    most for a search that runs, whose result may tell it. Notes its kind of
-    address where the search heard it, see note_random()."""
+    """adapter_for() a device on Bluetooth LE, searched for first, once until a
+    look at looked, where several adapters are on and none heard or reached it,
+    waiting at most wait seconds (none at 0) for a search that runs."""
     address = address.upper()
     if _to_search(address, looked) and _adapters(looked) > 1 and _searching.acquire(timeout=wait if wait > 0 else -1, blocking=wait > 0):
         try:
@@ -154,9 +153,15 @@ def missed(address: str, random: bool):
     _random_next[address.upper()] = not random
 
 
+def reached(address: str, adapter: str):
+    """A device reached through adapter: it is reached through it from then
+    on, see adapter_for(), until a search hears it best through another."""
+    heard_by[address.upper()] = adapter
+
+
 def forget(address: str):
-    """A device not reached through the adapter that heard it, e.g. one
-    removed since: it is searched for again."""
+    """A device whose adapter is gone, e.g. a dongle on USB/IP removed
+    since, or removed itself: it is searched for again."""
     heard_by.pop(address.upper(), None)
 
 
@@ -186,6 +191,12 @@ def classic_adapters(looked: float = 0.0) -> list[str]:
     """The addresses of the adapters that are on with classic Bluetooth, in
     the order the kernel takes them in, as _adapters() reads them."""
     return [address for address, settings in _powered(looked).values() if settings & BR_EDR]
+
+
+def le_adapters(looked: float = 0.0) -> list[str]:
+    """The addresses of the adapters that are on with Bluetooth LE, in the
+    order the kernel takes them in, as _adapters() reads them."""
+    return [address for address, settings in _powered(looked).values() if settings & LOW_ENERGY]
 
 
 def forget_adapters():

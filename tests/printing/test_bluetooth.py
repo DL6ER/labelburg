@@ -11,7 +11,7 @@ import types
 import pytest
 
 from app.labeldesigner import bluetooth, printer, routes
-from app.labeldesigner.bluetooth import _adapters as adapters_on, classic_adapters as classic_adapters_on
+from app.labeldesigner.bluetooth import _adapters as adapters_on, classic_adapters as classic_adapters_on, le_adapters as le_adapters_on
 from app.labeldesigner.drivers import devices, niimbot
 from tests.helpers import Arriving, make_client, search_ended
 
@@ -153,6 +153,18 @@ def test_adapters_on_with_classic_bluetooth_are_read_in_the_order_the_kernel_tak
     classic = ON | bluetooth.BR_EDR
     management(controllers=(3, 1, 0, 2, 4), settings={0: classic, 1: classic, 2: bluetooth.BR_EDR, 3: ON, 4: ON})
     assert classic_adapters_on() == [adapter(1), adapter(0)]
+
+
+def test_a_device_reached_through_an_adapter_is_reached_through_it_by_any_spelling():
+    bluetooth.reached('00:00:5e:00:53:01', adapter(1))
+    assert bluetooth.adapter_for('00:00:5E:00:53:01') == adapter(1)
+
+
+def test_adapters_on_with_bluetooth_le_are_read_in_the_order_the_kernel_takes_them(management):
+    # Off, classic Bluetooth only, Bluetooth LE switched off
+    management(controllers=(3, 1, 0, 2, 4), settings={0: ON, 1: ON | bluetooth.BR_EDR, 2: bluetooth.LOW_ENERGY,
+                                                       3: 1 << 0 | bluetooth.BR_EDR, 4: 1 << 0})
+    assert le_adapters_on() == [adapter(1), adapter(0)]
 
 
 def test_adapters_on_with_classic_bluetooth_are_read_again_once_one_is_gone(management, monkeypatch):
