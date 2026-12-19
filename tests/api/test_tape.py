@@ -299,9 +299,9 @@ def test_status_tells_the_label_sizes_each_printer_takes(client, monkeypatch):
     later = ('d1-12-280', 'd1-12-420p', 'd1-12-pc2', 'd1-6-280', 'd1-6-420p', 'd1-9-280', 'd1-9-420p', 'd1-9-pc2')
     every = [s for s in tape.SIZES if tape.TAKEN_BY[s] and not s.startswith(('zpl300-', 'tspl300-', 'dymo203-', 'ipp', 'sheet-'))
              and not s.endswith('-180') and s not in later and s != 'phomemo-m02pro']
-    alike = (('niimbot',), ('td2-', 'td23-', 'td4-'))
+    alike = (('niimbot',), ('td2-', 'td23-', 'td4-'), ('supvan',))
     assert [s for s in unknown['takes'] if not s.startswith(sum(alike, ()))] == [s for s in every if not s.startswith(sum(alike, ()))]
-    # Nor again as the Niimbot label of another printhead or the RD roll of another TD series
+    # Nor again as the Niimbot label of another printhead, the RD roll of another TD series or the Supvan roll of another model
     for kind in alike:
         names = [label_name(tape.SIZES[s]) for s in unknown['takes'] if s.startswith(kind)]
         assert sorted(names) == sorted({label_name(tape.SIZES[s]) for s in every if s.startswith(kind)}), kind
