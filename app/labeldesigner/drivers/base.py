@@ -13,6 +13,10 @@ from dataclasses import dataclass
 
 from . import devices, transports
 
+# How long a printer stays on unused as it is told, in minutes or never, see
+# Driver.switch_off()
+SWITCH_OFF = ('never', '10', '20', '30', '40', '50', '60')
+
 # Printers on USB, also shared over USB/IP, and through usblp
 _USB = re.compile(r'(usb|usbip|file)://|/dev/')
 # The last answer of each printer on Bluetooth and when it was asked, by
@@ -217,13 +221,21 @@ class Driver:
         has two rolls to print on, the one chosen in its settings (side),
         the model it is shown as, see shown_as, empty for none, of one
         without a cutter here, whether it cuts as it is set up itself,
-        whether it prints sheets of labels, an office printer, and whether
-        its cutter is an option, attached as its settings say (cutter)."""
+        whether it prints sheets of labels, an office printer, whether its
+        cutter is an option, attached as its settings say (cutter), and the
+        choices of how long it stays on unused it is told, see switch_off(),
+        SWITCH_OFF or none."""
         return {'qualities': ['fast', 'quality'], 'high_res': False, 'cutter': True, 'manual_cutter': False,
                 'cuts_each': False, 'half_cut': False, 'chain': False, 'feed_waste': False, 'colors': self.colors(model),
                 'never_cut': '', 'leaves_turned': False, 'lead_mm': 0, 'vendor': self.vendor, 'calibration': False,
                 'sensing': False, 'two_rolls': False, 'shown_as': self.shown_as.get(model, ''), 'cut_on_printer': False,
-                'sheets': False, 'cutter_option': False}
+                'sheets': False, 'cutter_option': False, 'switch_off': []}
+
+    def switch_off(self, device: str, model: str, minutes: int | None):
+        """Tell a printer of the model whose capabilities name switch_off to
+        switch itself off after minutes unused, never for None. It keeps
+        that. Raises OSError where it cannot be told."""
+        raise NotImplementedError
 
     def device_refused(self, device: str, model: str) -> str:
         """Why the driver does not print on a printer of the model at device,

@@ -473,3 +473,25 @@ def test_a_tspl_printer_offers_4x6_labels_and_the_roll(designer):
     fields = sent(request.value)
     assert (fields['printer'], fields['model'], fields['label_size']) == ('simulation', 'TSC/TSPL', 'tspl102x152')
     designer.wait_for_selector('#toast:has-text("Printed 1 label")')
+
+
+def test_a_ql_800_is_told_when_to_switch_off_in_its_settings(designer):
+    # The demo printer keeps it, a printer is told it as it is chosen
+    open_settings(designer)
+    switch_off = '[data-card="0"] select[data-k="switch_off"]'
+    assert designer.eval_on_selector_all(f'{switch_off} option', 'os => os.map(o => o.textContent)') == [
+        'As set on the printer', 'Never', 'After 10 min', 'After 20 min', 'After 30 min', 'After 40 min', 'After 50 min', 'After 60 min']
+    assert designer.input_value(switch_off) == ''
+    assert 'How long it stays on when not in use.' in designer.inner_text('[data-card="0"]')
+    with designer.expect_response('**/api/settings') as answer:
+        designer.select_option(switch_off, '30')
+    assert answer.value.ok and answer.value.json()['settings']['switch_off'] == '30'
+    designer.wait_for_selector('[data-card="0"] :text("Then only its button turns it on again.")')
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(switch_off, 'never')
+    designer.wait_for_selector('[data-card="0"] :text("It stays on until switched off.")')
+    # Not on a model that is not told it
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(MODEL, 'QL-1100')
+    designer.wait_for_function("() => labelEditor.S.printers[0].model === 'QL-1100'")
+    assert designer.locator(switch_off).count() == 0 and 'Switch off' not in designer.inner_text('[data-card="0"]')

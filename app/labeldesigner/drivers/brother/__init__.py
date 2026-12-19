@@ -8,11 +8,11 @@ import logging
 import re
 
 from .. import devices, diecut, progress, usbip
-from ..base import Driver, Told
+from ..base import SWITCH_OFF, Driver, Told
 from ..labels import Color, FormFactor
 from . import labels as tables, labels_td, names, network, raster, usb
 from .models import (AUTO_CUTTERS, HALF_CUTTERS, MIN_PRINT_LENGTH, MIN_PTOUCH_PRINT_LENGTH, MODELS, PTOUCH_BESIDES, QL_BESIDES,
-                     QUALITY_SLOWER, RED_SPEED, SHOWN_AS, TD_PRINTERS, TUBE_TOO_LONG, UNNAMED_ON_BLUETOOTH, length_problem,
+                     QUALITY_SLOWER, RED_SPEED, SHOWN_AS, SWITCH_OFF_MODELS, TD_PRINTERS, TUBE_TOO_LONG, UNNAMED_ON_BLUETOOTH, length_problem,
                      longest_label, named, resolution_problem, tube_lines)
 
 logger = logging.getLogger(__name__)
@@ -153,11 +153,31 @@ class BrotherRaster(Driver):
                     high_res=not resolution_problem(model, True), cutter=cutting or each,
                     manual_cutter=not (cutting or each) and not td, cuts_each=each, half_cut=model in HALF_CUTTERS,
                     chain=ptouch and cutting, feed_waste=ptouch, cutter_option=MODELS[model].optional_cutter,
+                    switch_off=list(SWITCH_OFF) if model in SWITCH_OFF_MODELS else [],
                     # The top of a label leaves a QL, P-touch or TD printer first
                     leaves_turned=True, **({'model_shown': SHOWN_AS[model]} if model in SHOWN_AS else {}))
 
     def resolution_problem(self, model, high_res):
         return resolution_problem(model, high_res)
+
+    def switch_off(self, device, model, minutes):
+        # After a reset in raster mode, as Brother's tool sends it
+        told = raster.Raster(model)
+        told.add_invalidate()
+        told.add_initialize()
+        told.add_switch_mode()
+        told.add_switch_off(minutes)
+        data = bytes(told.data)
+        if device.startswith('tcp://'):
+            if problem := network.setting_problem(device, model):
+                raise devices.Refused(problem)
+            network.send(data, device)
+            return
+        _without_bluetooth(device, model)
+        named = self.told(devices.usb_device_id(device))
+        if named and named.model != model:
+            raise devices.Refused(devices.OTHER_MODEL)
+        usb.send_setting(data, device)
 
     def keeps_connection(self, device, model):
         # On Bluetooth over transports.kept_rfcomm(), see RfcommPrinter

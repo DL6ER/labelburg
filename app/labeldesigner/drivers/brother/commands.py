@@ -46,6 +46,12 @@ class Raster:
         if self.spec.mode_setting:
             self.data += self.spec.mode_command
 
+    def add_switch_off(self, minutes: int | None):
+        """When the printer switches itself off unused, kept by it: ESC i U A
+        00 n, n in 10 minutes, 0 never, as Brother's tool sends it (brother_ql
+        issue 50)."""
+        self.data += b'\x1b\x69\x55\x41\x00' + bytes([minutes // 10 if minutes else 0])
+
     def add_invalidate(self):
         """Clear the command buffer."""
         self.data += b'\x00' * self.spec.num_invalidate_bytes
