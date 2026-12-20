@@ -763,8 +763,10 @@ function counterPop(place, c) {
         <p class="muted small" id="cpHint"></p>
         <div class="pop-acts"><span></span>${removeBtn}</div>`);
     const parts = () => {
-        const start = $('#cpStart', el).value.trim().replace(/[^0-9A-Za-z]/g, ''), step = $('#cpStep', el).value.trim();
-        return { start, step, goesOn: $('#cpGoOn', el).checked, key: `${start || '1'}:${/^-?\d+$/.test(step) ? +step : 1}` };
+        const start = $('#cpStart', el).value.trim().replace(/[^0-9A-Za-z]/g, ''), typed = $('#cpStep', el).value.trim();
+        // Without leading zeros, as the server keeps it
+        const step = /^-?\d+$/.test(typed) ? typed.replace(/^(-?)0+(?=\d)/, '$1') : '';
+        return { start, step, goesOn: $('#cpGoOn', el).checked, key: `${start || '1'}:${step || 1}` };
     };
     // Where it goes on, as the server keeps it with the saved label, asked
     // once as it opens
@@ -787,7 +789,7 @@ function counterPop(place, c) {
     }
     const apply = () => {
         const { start, step, goesOn, key } = parts();
-        const s = /^-?\d+$/.test(step) && step !== '1' ? step : '';
+        const s = step !== '1' ? step : '';
         setChip(place, goesOn ? `{{counter:${key}:continue}}` : `{{counter${start || s ? ':' + (start || '1') : ''}${s ? ':' + s : ''}}}`);
         showNext();
     };
