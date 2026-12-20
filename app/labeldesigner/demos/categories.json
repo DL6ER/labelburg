@@ -68,6 +68,10 @@
     "name": "Events and gifts"
   },
   {
+    "id": "christmas",
+    "name": "Christmas"
+  },
+  {
     "id": "school",
     "name": "School and kids"
   },
