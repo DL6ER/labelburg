@@ -173,6 +173,11 @@ def test_the_next_number_is_set_by_hand(client, printed):
     ({'counter': '001:1', 'next': 'A'}, counters.NOT_LIKE_START),
     ({'counter': '001:1', 'next': ''}, 'A counter starts at a number or at letters, e.g., 001 or A'),
     ({'counter': 'x', 'next': '2'}, counters.NO_SUCH_COUNTER),
+    ({'counter': '1:2:3', 'next': '2'}, counters.NO_SUCH_COUNTER),
+    ({'counter': ':1', 'next': '2'}, counters.NO_SUCH_COUNTER),
+    ({'counter': '001:', 'next': '2'}, counters.NO_SUCH_COUNTER),
+    ({'counter': '\u00c4:1', 'next': '2'}, counters.NO_SUCH_COUNTER),
+    ({'counter': 42, 'next': '2'}, counters.NO_SUCH_COUNTER),
     ({'counter': '001:0', 'next': '2'}, 'The step of a counter is a whole number from 1 to 1000000'),
     ({'counter': 'a:1', 'next': 'B'}, counters.NOT_LIKE_START),
 ])

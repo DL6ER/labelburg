@@ -5,12 +5,10 @@ beside the labels; a job takes its numbers before it prints, as {{asn}} does."""
 import json
 import logging
 import os
-import re
 
 from .label import CODE_PRINT_TYPES, COUNTER_TEMPLATE, MAX_COUNTER_START_LENGTH, check_counter, counter_key, counter_value
 
 COUNTERS_FILE = '.counters.json'
-KEY = re.compile(r"([0-9A-Za-z]+):(\d+)")
 NOT_LIKE_START = 'The next number of a counter is written like its start, e.g., 17 for 001'
 NO_SUCH_COUNTER = 'Name the counter by its start and step, e.g., 001:1'
 NOT_IN_LABEL = 'Save the label with this counter first'
@@ -55,10 +53,10 @@ def read(folder: str) -> dict:
 
 def checked_key(key) -> str:
     """key as it names a counter, ValueError for another."""
-    match = KEY.fullmatch(key) if isinstance(key, str) else None
-    if not match:
+    start, _, step = key.partition(':') if isinstance(key, str) else ('', '', '')
+    if not (start.isascii() and start.isalnum() and step.isdecimal()):
         raise ValueError(NO_SUCH_COUNTER)
-    return counter_key(match.group(1), check_counter(*match.groups()))
+    return counter_key(start, check_counter(start, step))
 
 
 def _kind(value: str) -> str:
