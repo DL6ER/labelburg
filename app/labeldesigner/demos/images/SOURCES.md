@@ -6,6 +6,8 @@ The sticker of this project shows its own icon, under the GPLv3 like the rest of
 
 The pictures for kids, vehicles and a unicorn, were made for this project and are under the GPLv3 as well. Each comes in color for the VC-500W and in gray on pure white (`-black`), with darker mid-tones, so that it prints well on black tape.
 
+The Christmas pictures (`christmas-`) were made for this project as well and are under the GPLv3, in color for the VC-500W.
+
 | Image | Original | Author | License |
 |---|---|---|---|
 | `ambulance-black.jpg` | Made for this project | Labelburg | GPLv3 |
@@ -16,6 +18,12 @@ The pictures for kids, vehicles and a unicorn, were made for this project and ar
 | `bulldozer.jpg` | Made for this project | Labelburg | GPLv3 |
 | `bus-black.jpg` | Made for this project | Labelburg | GPLv3 |
 | `bus.jpg` | Made for this project | Labelburg | GPLv3 |
+| `christmas-cookies.jpg` | Made for this project | Labelburg | GPLv3 |
+| `christmas-gifts.jpg` | Made for this project | Labelburg | GPLv3 |
+| `christmas-lantern.jpg` | Made for this project | Labelburg | GPLv3 |
+| `christmas-tree.jpg` | Made for this project | Labelburg | GPLv3 |
+| `christmas-village.jpg` | Made for this project | Labelburg | GPLv3 |
+| `christmas-wreath.jpg` | Made for this project | Labelburg | GPLv3 |
 | `combine-harvester-black.jpg` | Made for this project | Labelburg | GPLv3 |
 | `combine-harvester.jpg` | Made for this project | Labelburg | GPLv3 |
 | `concrete-mixer-black.jpg` | Made for this project | Labelburg | GPLv3 |

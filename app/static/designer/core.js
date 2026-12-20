@@ -247,6 +247,14 @@ export function L(text, size, bold = false, align = 'center', extra = {}) {
     }, extra);
 }
 
+// The line of a label left without any: in the picture it stands out as
+// the lines before it did
+export function freshLine(old = []) {
+    const line = L('', C.defaults.font_size, true);
+    for (const key of ['outline', 'glow']) if (old.some(l => l[key])) line[key] = true;
+    return line;
+}
+
 // The margins of a preset on a label size, top, bottom, left, right, in
 // proportion to its width, as the server gives them
 const MARGIN_PRESETS = ['none', 'tight', 'normal', 'large'];
@@ -303,7 +311,23 @@ export function wrapWhy(d) {
 }
 export const verticalAlign = d => d.vertical_align || 'center';
 export const NO_ROOM = 'Endless labels end where the content ends, there is no room to place it in';
-export const hasRoom = d => !(SIZES[d.label_size] && isEndless(SIZES[d.label_size]) && !runsAlong(d) && !hasFixedLength(d));
+// The text in the picture, on a label of an image and text
+export const canBeInPicture = d => d.print_type === 'image' && !!d.image && d.text.some(l => String(l.text || '').trim());
+export const inPicture = d => d.image_position === 'behind' && canBeInPicture(d);
+// Lines in the picture stand out with an outline and a glow: all that have
+// text, also the empty ones to be typed in
+export const standsOut = d => {
+    const shown = d.text.filter(l => String(l.text || '').trim());
+    return shown.length > 0 && shown.every(l => l.outline || l.glow);
+};
+export function setStandOut(d, on) {
+    for (const l of d.text) {
+        if (on) Object.assign(l, { outline: true, glow: true });
+        else { delete l.outline; delete l.glow; }
+    }
+}
+// The text in the picture has its room there, also on endless tape
+export const hasRoom = d => inPicture(d) || !(SIZES[d.label_size] && isEndless(SIZES[d.label_size]) && !runsAlong(d) && !hasFixedLength(d));
 
 // Labels as the API stores them (text as JSON, booleans as true/false)
 export function normalize(raw) {
@@ -549,6 +573,8 @@ export function formFor(design, copies = 1, forPrint = false, values = null, mar
         text: l.text, size: String(l.size), font: l.font, align: l.align, inverted: !!l.inverted,
         checkbox: !!l.checkbox, color: l.color || 'black', line_spacing: String(l.line_spacing || '100'),
         ...(l.underline ? { underline: true } : {}), ...(l.caps ? { caps: true } : {}),
+        // Kept on the line beside the picture, they stand out only in it
+        ...(l.outline && inPicture(design) ? { outline: true } : {}), ...(l.glow && inPicture(design) ? { glow: true } : {}),
         ...(+l.letter_spacing ? { letter_spacing: +l.letter_spacing } : {})
     }))));
     if (design.image && withImage(design)) {
@@ -1643,6 +1669,8 @@ export function closeLayer(silent) {
     layer.innerHTML = '';
     const cb = onLayerClose;
     onLayerClose = null;
+    // The address names a dialog, e.g. #templates/all, only while it is open
+    if (/^#(templates|fill)/.test(location.hash)) history.replaceState(null, '', '#edit');
     if (cb && !silent) cb();
 }
 // Also the dialogs of sheets of labels, see sheet.js

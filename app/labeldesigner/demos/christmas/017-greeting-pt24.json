@@ -1,0 +1,49 @@
+{
+  "label_size": "pt24",
+  "orientation": "rotated",
+  "sync_font_settings": false,
+  "print_color": "black",
+  "barcode_type": "QR",
+  "qrcode_size": "10",
+  "qrcode_correction": "M",
+  "code_text": "",
+  "image_mode": "black_and_white",
+  "image_fit": true,
+  "image_crop": false,
+  "image_scaling_factor": "100",
+  "image_rotation": "0",
+  "image_bw_threshold": "128",
+  "margin_top": "4",
+  "margin_bottom": "4",
+  "margin_left": "14",
+  "margin_right": "14",
+  "border_thickness": "0",
+  "border_roundness": "0",
+  "border_distance_x": "0",
+  "border_distance_y": "0",
+  "border_color": "black",
+  "print_type": "text",
+  "pdf_pages": "",
+  "shrink_text": true,
+  "title": "Merry Christmas from the family",
+  "language": "en",
+  "text": [
+    {
+      "font": "Liberation Serif,Bold Italic",
+      "size": "100",
+      "inverted": false,
+      "checkbox": false,
+      "align": "center",
+      "line_spacing": "100",
+      "color": "black",
+      "text": "{{mdi:pine-tree}} Merry Christmas from the {{blank:Family}} family {{mdi:pine-tree}}"
+    }
+  ],
+  "label_text": "{{mdi:pine-tree}} Merry Christmas from the {{blank:Family}} family {{mdi:pine-tree}}",
+  "fields": {
+    "Family": {
+      "type": "text",
+      "default": "Smith"
+    }
+  }
+}

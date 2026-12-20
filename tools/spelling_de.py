@@ -13,9 +13,9 @@ DEMOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'app', 'l
 # Correct, but not in the dictionary: technical terms, compound words and
 # abbreviations, also in capitals
 KNOWN = {'ABS', 'AED', 'ASA', 'ASN', 'Brandfördernd', 'Chili', 'Dampflok', 'Defibrillator', 'Filamentspule', 'Grocy', 'Hack', 'Hähnchenbrust',
-         'Hähnchenflügel', 'Hähnchenschenkel', 'Homebox', 'Ibuprofen', 'Inventaretikett', 'Kabeljau', 'Labelburg', 'mg', 'Minze', 'ml', 'Nr',
-         'Olivenöl', 'Oxidationsmittel', 'PA', 'Paperless', 'Patchfeld', 'Pesto', 'PETG', 'PLA', 'Planierraupe', 'Putenbrust', 'Putenhack', 'QR',
-         'Rack', 'Reagenz', 'Regaletikett', 'Rinderhack', 'Rutschgefahr', 'Schweinehack', 'TPU', 'Umweltgefährlich', 'Verbandkasten'}
+         'Hähnchenflügel', 'Hähnchenschenkel', 'Homebox', 'Ibuprofen', 'Inventaretikett', 'Kabeljau', 'Labelburg', 'Makronen', 'mg', 'Minze', 'ml', 'Nr',
+         'Olivenöl', 'Oxidationsmittel', 'PA', 'Paperless', 'Patchfeld', 'Pesto', 'PETG', 'PLA', 'Planierraupe', 'Plätzchendose', 'Preiselbeere', 'Putenbrust', 'Putenhack', 'QR',
+         'Rack', 'Reagenz', 'Regaletikett', 'Rinderhack', 'Rutschgefahr', 'Schweinehack', 'TPU', 'Umweltgefährlich', 'Vanillekipferl', 'Verbandkasten'}
 
 
 def label_words():

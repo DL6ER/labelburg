@@ -428,7 +428,7 @@ def test_image_position_must_be_a_side(tmp_path):
     data = dict(EXAMPLE_FORMDATA, print_type='qrcode_text', code_text='https://example.com', text=TEXT, image_position='top')
     response = client.post('/labeldesigner/api/preview', data=data)
     assert response.status_code == 400
-    assert response.get_json()['message'] == 'image_position must be above, below, left or right'
+    assert response.get_json()['message'] == 'image_position must be above, below, left, right or behind'
 
 
 def test_image_text_gap_null_is_chosen_automatically(tmp_path):

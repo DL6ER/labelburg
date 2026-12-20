@@ -1,11 +1,11 @@
 from .enums import LabelContent, LabelOrientation, LabelType
-from . import codes, icons
+from . import bidi, codes, icons
 from .cable_flag import flag_box, flag_size, flag_strip
 from app.fonts import EMOJI_FONT_PATH, font_info, has_glyphs
 from .dates import LANGUAGES as DATE_LANGUAGES, format_date
 import os
 import uuid
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageChops, ImageOps, features
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageChops, ImageOps, features
 import logging
 from barcode.errors import BarcodeError
 import calendar
@@ -45,8 +45,14 @@ MAX_FILLED_RATIO = 16
 # Fitted, the short side of a wide 2D code fills the tape, along wide tape it
 # makes a label of up to a meter. Longer than this, in mm, it is said so.
 LONG_CODE_LABEL = 200
-# Where an image or code can be next to the text
-IMAGE_POSITIONS = ('above', 'below', 'left', 'right')
+# Where an image or code can be next to the text, or behind it: the text in
+# the picture
+IMAGE_POSITIONS = ('above', 'below', 'left', 'right', 'behind')
+# The distance of the text in a picture from its edges, of its shorter side
+PICTURE_INSET = 0.06
+# The outline and the glow around the letters of a line, of its size
+OUTLINE_WIDTH = 0.06
+GLOW_RADIUS = 0.12
 # The parts of a label that can be placed in any order, side by side as the
 # text reads (row) or one below the other (column)
 PARTS = ('image', 'code', 'text')
@@ -71,11 +77,27 @@ PRINTABLE = string.ascii_letters + string.digits + string.punctuation
 # A line of text is drawn from the top of its start, middle or end
 TEXT_ANCHORS = {'left': 'lt', 'center': 'mt', 'right': 'rt'}
 # The zero width joiner, variation selectors and tags of emoji sequences.
-# Where Pillow has Raqm, it shapes the sequences and hides them. Without it
+# A font laid out with Raqm shapes the sequences and hides them. Without it
 # they are left out: some fonts draw them, e.g. Liberation Sans a bar, and a
 # font without them its missing glyph.
 RAQM = features.check('raqm')
 INVISIBLE = frozenset(map(chr, (0x200D, *range(0xFE00, 0xFE10), *range(0xE0020, 0xE0080), *range(0xE0100, 0xE01F0))))
+# Lines with right-to-left text or of SHAPED scripts are laid out with
+# Raqm, the others without: it would move the letters of all text a little,
+# e.g. with its kerning
+BIDI = RAQM and bidi.available()
+# Scripts whose letters are shaped together, e.g. joined like Arabic or
+# combined like Devanagari
+SHAPED = ((0x0600, 0x08FF), (0x0900, 0x0DFF), (0x0E00, 0x0FFF), (0x1000, 0x109F), (0x1700, 0x18AF), (0x1900, 0x1AAF),
+          (0x1B00, 0x1C4F), (0xA800, 0xABFF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF), (0x10D00, 0x10D3F), (0x11000, 0x11FFF),
+          (0x1E900, 0x1E95F))
+# The cursive scripts, whose letters join: Arabic, Syriac, N'Ko, Mandaic,
+# Mongolian, Phags-pa, Hanifi Rohingya and Adlam. As CSS does it, letter
+# spacing leaves their words whole.
+CURSIVE = ((0x0600, 0x07BF), (0x07C0, 0x07FF), (0x0840, 0x085F), (0x0860, 0x08FF), (0x1800, 0x18AF), (0xA840, 0xA87F),
+           (0xFB50, 0xFDFF), (0xFE70, 0xFEFF), (0x10D00, 0x10D3F), (0x1E900, 0x1E95F))
+# The zero width non-joiner, which stays in a word, e.g. in Persian
+ZWNJ = '\u200c'
 # Paragraph separators, which Raqm refuses to lay out
 PARAGRAPH_SEPARATORS = re.compile('[\n\r\x1c-\x1e\x85\u2029]')
 
@@ -131,7 +153,7 @@ def check_image_position(value) -> str | None:
     given (left out or empty), ValueError for another."""
     value = value or None
     if value is not None and value not in IMAGE_POSITIONS:
-        raise ValueError("image_position must be above, below, left or right")
+        raise ValueError("image_position must be above, below, left, right or behind")
     return value
 
 
@@ -181,6 +203,39 @@ def check_letter_spacing(value) -> float:
     if not MIN_LETTER_SPACING <= spacing <= MAX_LETTER_SPACING:
         raise ValueError(LETTER_SPACING_REFUSED)
     return spacing
+
+
+# Bounded, the texts come from the requests
+@functools.lru_cache(maxsize=256)
+def _line_direction(text: str) -> str | None:
+    """'rtl' or 'ltr' for text laid out with Raqm, see _direction()."""
+    return bidi.direction(text) or ('ltr' if any(_within(char, SHAPED) for char in text) else None)
+
+
+def _raqm(font) -> bool:
+    return getattr(font, 'layout_engine', None) == ImageFont.Layout.RAQM
+
+
+def _within(char: str, ranges) -> bool:
+    return any(first <= ord(char) <= last for first, last in ranges)
+
+
+def _cursive(char: str) -> bool:
+    """Whether char is a letter or mark of a CURSIVE script, or a ZWNJ."""
+    return char == ZWNJ or _within(char, CURSIVE) and unicodedata.category(char)[0] in 'LM'
+
+
+def _spaced(text: str) -> list[str]:
+    """text in the pieces letter spacing puts room between: its graphemes,
+    a consonant after a virama with the one before it and the letters of a
+    word in a CURSIVE script together, which would lose their shapes."""
+    pieces: list[str] = []
+    for piece in _graphemes(text):
+        if pieces and (unicodedata.combining(pieces[-1][-1]) == 9 or _cursive(piece[0]) and _cursive(pieces[-1][-1])):
+            pieces[-1] += piece
+        else:
+            pieces.append(piece)
+    return pieces
 
 
 def _graphemes(text: str) -> list[str]:
@@ -275,7 +330,7 @@ MAX_COUNTER_START_LENGTH = 12
 MAX_COUNTER_STEP = 1000000
 # {{counter[:<start>[:<step>]][:continue]}}: with continue, a counter of a
 # saved label goes on from its last print, see counters.py
-COUNTER_TEMPLATE = re.compile(r"\{\{counter(?::(?!continue\}\})([0-9A-Za-z]+)(?::(-?\d+))?)?(:continue)?\}\}")
+COUNTER_TEMPLATE = re.compile(r"\{\{counter(?::(?!continue\}\})([0-9A-Za-z]+)(?::(-?[0-9]+))?)?(:continue)?\}\}")
 # The print types that draw a code
 CODE_PRINT_TYPES = ('qrcode', 'qrcode_text', 'image_qrcode_text')
 
@@ -292,7 +347,7 @@ def counter_value(start: str, step: int, index: int) -> str:
     if start.isdigit():
         return str(int(start) + step * index).zfill(len(start))
     if not (start.isascii() and start.isalpha()):
-        raise ValueError(f"A counter starts at a number or at letters, e.g., 001 or A, not {start}")
+        raise ValueError(f"A counter starts at a number or at letters, e.g., 001 or A, not {_begun(start)}")
     # Letters as a number: A is 1, Z 26, AA 27
     number = 0
     for letter in start.upper():
@@ -310,12 +365,19 @@ def check_counter(start: str, step: str) -> int:
     that is neither digits nor letters of one case, or one too long, and a
     step that is no whole number from 1 to MAX_COUNTER_STEP."""
     if not re.fullmatch(r"[0-9]+|[A-Z]+|[a-z]+", start):
-        raise ValueError(f"A counter starts at a number or at letters, e.g., 001 or A, not {start}")
+        raise ValueError(f"A counter starts at a number or at letters, e.g., 001 or A, not {_begun(start)}")
     if len(start) > MAX_COUNTER_START_LENGTH:
         raise ValueError(f"A counter starts at {MAX_COUNTER_START_LENGTH} digits or letters at most")
-    if not step.isdigit() or not 1 <= int(step) <= MAX_COUNTER_STEP:
-        raise ValueError(f"The step of a counter is a whole number from 1 to {MAX_COUNTER_STEP}, not {step}")
-    return int(step)
+    # Without its leading zeros, as int() takes no thousands of digits
+    digits = step.lstrip('0') if step.isascii() and step.isdigit() else ''
+    if not digits or len(digits) > len(str(MAX_COUNTER_STEP)) or int(digits) > MAX_COUNTER_STEP:
+        raise ValueError(f"The step of a counter is a whole number from 1 to {MAX_COUNTER_STEP}, not {_begun(step)}")
+    return int(digits)
+
+
+def _begun(value: str) -> str:
+    """The start of a long value a refusal names, as the log keeps it."""
+    return value if len(value) <= 20 else value[:20] + '...'
 
 
 # A date moved from today, e.g., +5d (days), -1w (weeks), +6m (months) or +1y
@@ -544,6 +606,7 @@ class SimpleLabel:
         # See lengthen()
         self._min_length = 0
         self._layouts: dict = {}
+        self._picture_box = None
         self._text_key = ''
         self._text_scale = 1.0
         # The orientation was chosen to fit an image best, not by the
@@ -677,6 +740,7 @@ class SimpleLabel:
             # Only the templates and wrapping set them, not the request
             line.pop('unmarked', None)
             line.pop('todo_continued', None)
+            line.pop('direction', None)
             # Which line given it is, also once wrapped or broken into
             # several, see _place_lines()
             line['line_index'] = index
@@ -1016,11 +1080,12 @@ class SimpleLabel:
 
         # Initialize dimensions
         width, height = self._width, self._height
-        margin_left, margin_right, margin_top, margin_bottom = self._label_margin
 
+        # The text in the picture: the image as large as alone on the label
+        behind = self._in_picture() and img is not None and self.has_lines()
         # The parts of a side of the label that the image or code may take
         # when fitted, next to the text and a code on the other side of it
-        parts = 1 + self.has_lines() + (code is not None)
+        parts = 1 if behind else 1 + self.has_lines() + (code is not None)
         # Without text the image and the code share that side and keep their
         # distance in it, automatic as at the size of the code fitted alone
         between = 0
@@ -1029,9 +1094,6 @@ class SimpleLabel:
             between = self.auto_image_text_gap if self._image_text_gap is None else self._image_text_gap
         if img is not None:
             img, self._image_scale = self._sized_image(img, width, height, parts, between)
-            img_width, img_height = img.size
-        else:
-            img_width, img_height = (0, 0)
         # The code next to an image keeps its size where it is not fitted:
         # the crop, rotation and scale are those of the image
         if code is not None:
@@ -1044,6 +1106,124 @@ class SimpleLabel:
             self._layouts = self._shared_layouts if self._shared_layouts is not None else {}
             # The text is part of the key: copies differ e.g. by a counter
             self._text_key = json.dumps(self.text, sort_keys=True, default=str)
+        if behind:
+            layout = self._lay_out_in_picture(img, with_text)
+        else:
+            layout = self._lay_out_beside(img, code, with_text, width, height)
+        (width, height), bboxes, textsize, text_offset, image_offset, code_offset, no_room, crowded = layout
+        what = self._main_part()
+        grows_wide, grows_high = self._grows()
+
+        # Ensure height and width are at least 1 to avoid generating valishing
+        # preview images for empty inputs. PIL cannot store images with 0
+        # width/height dimensions
+        width = max(int(width), 1)
+        height = max(int(height), 1)
+
+        # Content beyond the label is cut off, which is easy to miss in the
+        # preview
+        self.warnings = list(self._given_warnings)
+        if self._code_of_marks:
+            self.warnings.append('The code is empty until its blanks are filled in.')
+        # What is placed next to the text, by name
+        items = [(name, item, offset) for name, item, offset in ((what, img, image_offset), ('code', code, code_offset)) if item is not None]
+        boxes = [(name, (x, y, x + item.width, y + item.height)) for name, item, (x, y) in items]
+        if bboxes:
+            x, y = text_offset
+            text_box = (x + textsize[0], y + textsize[1], x + textsize[2], y + textsize[3])
+            if no_room:
+                self.warnings.append(no_room)
+            elif text_box[0] < 0 or text_box[1] < 0 or text_box[2] > width or text_box[3] > height:
+                self.warnings.append('The text does not fit on the label, part of it is cut off.')
+            elif crowded:
+                self.warnings.append(crowded)
+        for name, box in boxes:
+            if box[0] < 0 or box[1] < 0 or box[2] > width or box[3] > height:
+                self.warnings.append(f'The {name} does not fit on the label, part of it is cut off.')
+        if len(boxes) == 2 and self._overlaps(boxes[0][1], boxes[1][1]):
+            self.warnings.append('The code does not fit next to the image, it overlaps it.')
+        if self._image_fit and self.barcode_type in codes.WIDE and self._draws_code() and (grows_wide or grows_high):
+            length = round((width if grows_wide else height) / self._dpi * 25.4)
+            if length > LONG_CODE_LABEL:
+                self.warnings.append(long_code_warning(length))
+        # A code alone or with text is the image of the label, scaled as one
+        scale = self._code_scale if self._with_code else self._image_scale
+        bar = self.barcode_type not in codes.NAMES
+        if self._draws_code() and not self._code_of_marks and codes.too_small(self._code_dot * scale, self._dpi, bar):
+            if bar and self._with_code:
+                self.warnings.append(SMALL_BARCODE_NEXT_TO_IMAGE)
+            else:
+                self.warnings.append(SMALL_CODE if self._image_fit else SMALL_SIZED_CODE)
+
+        logger.debug(f"Image resolution: {width} x {height} px")
+        check_image_size(width, height)
+        # A cable flag is the label twice and the part around the cable
+        if self._flag_wrap:
+            check_image_size(*flag_size((width, height), self._flag_wrap, self._label_orientation == LabelOrientation.ROTATED))
+        # Calculate border rectangle (inside the image, respecting thickness)
+        rect = [self._border_distance[0],
+                self._border_distance[1],
+                width - self._border_distance[0] - 1,
+                height - self._border_distance[1] - 1]
+        # Validity checks on rect:
+        # - x1 >= x0
+        # - y1 >= y0
+        if self._border_thickness > 0 and (rect[2] < rect[0] or rect[3] < rect[1]):
+            raise ValueError("Invalid border rectangle")
+        if not drawn:
+            return None
+        imgResult = Image.new('RGB', (width, height), 'white')
+
+        if img is not None:
+            imgResult.paste(img, image_offset)
+        if code is not None:
+            imgResult.paste(code, code_offset)
+
+        self._line_boxes = {}
+        if with_text:
+            if self._picture_box:
+                # Under all the text, so that no glow covers a line above it
+                self._draw_text(imgResult, bboxes, text_offset, halos=True)
+            self._draw_text(imgResult, bboxes, text_offset)
+
+        # Draw border if thickness > 0
+        if self._border_thickness > 0:
+            draw = ImageDraw.Draw(imgResult)
+            # Draw (rounded) rectangle
+            draw.rounded_rectangle(rect, radius=self._border_roundness, outline=self._border_color, width=self._border_thickness)
+        # Left and right swapped as the text reads, the preview shows it so
+        if self._mirror:
+            imgResult = ImageOps.mirror(imgResult)
+        self.parts = self._parts([(name, self._printed_box(item, offset)) for name, item, offset in items], imgResult.size)
+        return imgResult
+
+    def _lay_out_in_picture(self, img, with_text: bool) -> tuple:
+        """The text in the picture img, see _picture_layout(): the size of the
+        label, the lines and the box of the text, where the text, the image
+        and the code start, and what does not fit, the text at any size or
+        as it is."""
+        bboxes, textsize = self._text_in_picture(*img.size) if with_text else ([], (0, 0, 0, 0))
+        inset = self.image_text_gap = self._inset(*img.size)
+        room = img.width - 2 * inset, img.height - 2 * inset
+        fits = self._fits_room(textsize, *room)
+        no_room = bool(bboxes) and (self._shrink_text or self._fill_text) and self.has_text() and not fits
+        size, image_offset, text_offset = self._picture_layout(img.size, textsize)
+        self.parts_order, self.parts_direction, self.image_side = [], None, 'behind'
+        # Outlines and glows stand out in the picture only, within it
+        self._picture_box = (*image_offset, image_offset[0] + img.width, image_offset[1] + img.height)
+        return (size, bboxes, textsize, text_offset, image_offset, (0, 0),
+                'The text does not fit in the picture at any size.' if no_room else None,
+                'The text does not fit in the picture.' if bboxes and not fits else None)
+
+    def _lay_out_beside(self, img, code, with_text: bool, width, height) -> tuple:
+        """The image or code and the text one after the other on a label of
+        width and height, see _arrangement(): the size of the label, the
+        lines and the box of the text, where the text, the image and the code
+        start, and what does not fit, see _lay_out_in_picture()."""
+        margin_left, margin_right, margin_top, margin_bottom = self._label_margin
+        img_width, img_height = img.size if img is not None else (0, 0)
+        self._picture_box = None
+        if with_text:
             self._wrap_width = self._wrap_room(width, height, img_width, img_height, self._gap(img_width, img_height))
             bboxes, textsize = self._measure()
             if self._shrink_text or self._fill_text:
@@ -1056,10 +1236,11 @@ class SimpleLabel:
         # both, and between an image and a code without text
         gap = self._gap(img_width, img_height) if bboxes or code is not None else 0
         self.image_text_gap = gap
+        text_room = self._text_space(width, height, img_width, img_height, gap)
         # Text made as small as it gets that still does not fit has no room,
         # e.g. below a code that takes the whole height of a die-cut label
         no_room = (bool(bboxes) and (self._shrink_text or self._fill_text) and self.has_text()
-                   and not self._fits_room(textsize, *self._text_space(width, height, img_width, img_height, gap)))
+                   and not self._fits_room(textsize, *text_room))
 
         # The parts one after the other in their order (see _arrangement()):
         # those before the text from the start margin on, those after it
@@ -1148,87 +1329,16 @@ class SimpleLabel:
 
         text_offset = horizontal_offset_text, vertical_offset_text
         image_offset, code_offset = offsets.get(what, (0, 0)), offsets.get('code', (0, 0))
-
-        # Ensure height and width are at least 1 to avoid generating valishing
-        # preview images for empty inputs. PIL cannot store images with 0
-        # width/height dimensions
-        width = max(int(width), 1)
-        height = max(int(height), 1)
-
-        # Content beyond the label is cut off, which is easy to miss in the
-        # preview
-        self.warnings = list(self._given_warnings)
-        if self._code_of_marks:
-            self.warnings.append('The code is empty until its blanks are filled in.')
-        # What is placed next to the text, by name
-        items = [(name, item, offset) for name, item, offset in ((what, img, image_offset), ('code', code, code_offset)) if item is not None]
-        boxes = [(name, (x, y, x + item.width, y + item.height)) for name, item, (x, y) in items]
+        crowded = None
         if bboxes:
             x, y = text_offset
             text_box = (x + textsize[0], y + textsize[1], x + textsize[2], y + textsize[3])
-            overlapped = next((name for name, box in boxes if self._overlaps(text_box, box)), None)
-            if no_room:
-                self.warnings.append('The text does not fit on the label at any size.')
-            elif text_box[0] < 0 or text_box[1] < 0 or text_box[2] > width or text_box[3] > height:
-                self.warnings.append('The text does not fit on the label, part of it is cut off.')
-            elif overlapped:
-                self.warnings.append(f'The text does not fit next to the {overlapped}, it overlaps it.')
-        for name, box in boxes:
-            if box[0] < 0 or box[1] < 0 or box[2] > width or box[3] > height:
-                self.warnings.append(f'The {name} does not fit on the label, part of it is cut off.')
-        if len(boxes) == 2 and self._overlaps(boxes[0][1], boxes[1][1]):
-            self.warnings.append('The code does not fit next to the image, it overlaps it.')
-        if self._image_fit and self.barcode_type in codes.WIDE and self._draws_code() and (grows_wide or grows_high):
-            length = round((width if grows_wide else height) / self._dpi * 25.4)
-            if length > LONG_CODE_LABEL:
-                self.warnings.append(long_code_warning(length))
-        # A code alone or with text is the image of the label, scaled as one
-        scale = self._code_scale if self._with_code else self._image_scale
-        bar = self.barcode_type not in codes.NAMES
-        if self._draws_code() and not self._code_of_marks and codes.too_small(self._code_dot * scale, self._dpi, bar):
-            if bar and self._with_code:
-                self.warnings.append(SMALL_BARCODE_NEXT_TO_IMAGE)
-            else:
-                self.warnings.append(SMALL_CODE if self._image_fit else SMALL_SIZED_CODE)
-
-        logger.debug(f"Image resolution: {width} x {height} px")
-        check_image_size(width, height)
-        # A cable flag is the label twice and the part around the cable
-        if self._flag_wrap:
-            check_image_size(*flag_size((width, height), self._flag_wrap, self._label_orientation == LabelOrientation.ROTATED))
-        # Calculate border rectangle (inside the image, respecting thickness)
-        rect = [self._border_distance[0],
-                self._border_distance[1],
-                width - self._border_distance[0] - 1,
-                height - self._border_distance[1] - 1]
-        # Validity checks on rect:
-        # - x1 >= x0
-        # - y1 >= y0
-        if self._border_thickness > 0 and (rect[2] < rect[0] or rect[3] < rect[1]):
-            raise ValueError("Invalid border rectangle")
-        if not drawn:
-            return None
-        imgResult = Image.new('RGB', (width, height), 'white')
-
-        if img is not None:
-            imgResult.paste(img, image_offset)
-        if code is not None:
-            imgResult.paste(code, code_offset)
-
-        self._line_boxes = {}
-        if with_text:
-            self._draw_text(imgResult, bboxes, text_offset)
-
-        # Draw border if thickness > 0
-        if self._border_thickness > 0:
-            draw = ImageDraw.Draw(imgResult)
-            # Draw (rounded) rectangle
-            draw.rounded_rectangle(rect, radius=self._border_roundness, outline=self._border_color, width=self._border_thickness)
-        # Left and right swapped as the text reads, the preview shows it so
-        if self._mirror:
-            imgResult = ImageOps.mirror(imgResult)
-        self.parts = self._parts([(name, self._printed_box(item, offset)) for name, item, offset in items], imgResult.size)
-        return imgResult
+            beside_text = ((what, img, image_offset), ('code', code, code_offset))
+            overlapped = next((name for name, item, (ix, iy) in beside_text
+                               if item is not None and self._overlaps(text_box, (ix, iy, ix + item.width, iy + item.height))), None)
+            crowded = f'The text does not fit next to the {overlapped}, it overlaps it.' if overlapped else None
+        return ((width, height), bboxes, textsize, text_offset, image_offset, code_offset,
+                'The text does not fit on the label at any size.' if no_room else None, crowded)
 
     def _parts(self, boxes: list, size: tuple) -> list[dict]:
         """Where the lines and the image or code (boxes, by name) are on the
@@ -1415,9 +1525,10 @@ class SimpleLabel:
         self._code_dot = self._qr_size
         return _code_image(self.barcode_type, text, codes.correction(self.barcode_type, self.qr_correction), self._qr_size, names.get(self._fore_color, self._fore_color))
 
-    def _draw_text(self, img, bboxes, text_offset=(0, 0)):
+    def _draw_text(self, img, bboxes, text_offset=(0, 0), halos=False):
         """
         Returns a list of bounding boxes for each line, so each line can use a different font.
+        With halos, only the outlines and glows of the lines are drawn.
         """
         do_draw = img is not None
         if not do_draw:
@@ -1448,7 +1559,10 @@ class SimpleLabel:
             spacing = int(self._line_size(line)*((int(line['line_spacing']) - 100) / 100)) if 'line_spacing' in line else 0
 
             # Get font
-            font = self._get_font(line['path'], self._line_size(line), measuring=not do_draw)
+            direction = self._direction(line)
+            # Right to left, the checkbox is right of the text
+            rtl = direction == 'rtl'
+            font = self._get_font(line['path'], self._line_size(line), measuring=not do_draw, raqm=direction is not None)
             letter_spacing = self._letter_spacing(line)
 
             align = line.get('align', 'center')
@@ -1470,8 +1584,8 @@ class SimpleLabel:
             if do_draw:
                 # What the line draws is what changes around its room
                 region = self._line_region(img, bboxes, i, text_offset, left, right)
-                before = img.crop(region)
-            if do_draw and INVERT_LINE:
+                before = None if halos else img.crop(region)
+            if do_draw and INVERT_LINE and not halos:
                 # Draw a filled rectangle
                 if anchor == "lt":
                     min_bbox_x = text_offset[0] + left
@@ -1498,10 +1612,10 @@ class SimpleLabel:
                 # large enough for it (labels along the tape are only as long
                 # as their text).
                 checkbox_space = self._checkbox_space(line) if indented else 0
-                bbox = self._draw_line(draw, (checkbox_space, y), line['text'], font, "lt", align=align, measuring=not do_draw,
-                                       letter_spacing=letter_spacing)
+                bbox = self._draw_line(draw, (0 if rtl else checkbox_space, y), line['text'], font, "lt", align=align, measuring=not do_draw,
+                                       letter_spacing=letter_spacing, direction=direction)
                 if indented:
-                    bbox = (0, bbox[1], bbox[2], bbox[3])
+                    bbox = (bbox[0], bbox[1], bbox[2] + checkbox_space, bbox[3]) if rtl else (0, bbox[1], bbox[2], bbox[3])
 
                 # Ensure consistent line heights for each line except the last
                 # one (where it is not needed)
@@ -1556,20 +1670,35 @@ class SimpleLabel:
                 # Draw checkbox if needed, in the room left for it in front of
                 # the text
                 if indented:
-                    if align == "left":
+                    if align == "left" and not rtl:
                         x += self._checkbox_space(line)
                     elif align == "center":
-                        x += self._checkbox_space(line) / 2
+                        x += self._checkbox_space(line) / (-2 if rtl else 2)
+                    elif align == "right" and rtl:
+                        x -= self._checkbox_space(line)
+                if halos:
+                    if not INVERT_LINE and (line.get('outline') or line.get('glow')):
+                        # The to-do box and the underline stand out with the letters
+                        bars = [self._checkbox_at(draw, line, font, (x, y), anchor, align, letter_spacing, direction)] if checkbox else []
+                        underline = self._underline(draw, line, font, y)
+
+                        def letters(mask, dx, dy, stroke):
+                            pen = ImageDraw.Draw(mask)
+                            box = self._draw_line(pen, (x - dx, y - dy), line['text'], font, anchor, fill=255, align=align, spacing=spacing,
+                                                  letter_spacing=letter_spacing, direction=direction, stroke=stroke)
+                            under = [(box[0] + dx, underline[0], box[2] - 1 + dx, underline[1] - 1)] if underline else []
+                            for x0, y0, x1, y1 in bars + under:
+                                pen.rectangle((x0 - dx - stroke, y0 - dy - stroke, x1 - dx + stroke, y1 - dy + stroke), fill=255)
+                        self._halo(img, line, color, region, letters)
+                    continue
                 if checkbox:
                     checkbox_box_dimensions = 8 * self._line_size(line) // 10
-                    bbox = self._draw_line(draw, (x - 1.2 * checkbox_box_dimensions, y), line['text'], font, anchor, align=align, measuring=not do_draw,
-                                           letter_spacing=letter_spacing)
-                    box_dimensions = bbox[0], y, bbox[0] + checkbox_box_dimensions, y + checkbox_box_dimensions
+                    box_dimensions = self._checkbox_at(draw, line, font, (x, y), anchor, align, letter_spacing, direction)
                     draw.rounded_rectangle(box_dimensions, radius=5, outline=color, width=max(1, checkbox_box_dimensions//10), fill=(255,255,255))
                     extents.append((box_dimensions[0], box_dimensions[2] + 1))
 
                 drawn = self._draw_line(draw, (x, y), line['text'], font, anchor, fill=color, align=align, spacing=spacing,
-                                        letter_spacing=letter_spacing)
+                                        letter_spacing=letter_spacing, direction=direction)
                 extents.append((drawn[0], drawn[2]))
                 underline = self._underline(draw, line, font, y)
                 if underline:
@@ -1612,6 +1741,17 @@ class SimpleLabel:
             known = self._line_boxes.get(line['line_index'], box)
             self._line_boxes[line['line_index']] = (min(known[0], box[0]), min(known[1], box[1]), max(known[2], box[2]), max(known[3], box[3]))
 
+    def _checkbox_at(self, draw, line, font, xy, anchor, align, letter_spacing, direction) -> tuple:
+        """The box of the to-do box of line, before its text drawn at xy:
+        left of it, right of right-to-left text."""
+        size = 8 * self._line_size(line) // 10
+        shift = 1.2 * size
+        rtl = direction == 'rtl'
+        bbox = self._draw_line(draw, (xy[0] + shift if rtl else xy[0] - shift, xy[1]), line['text'], font, anchor, align=align,
+                               letter_spacing=letter_spacing, direction=direction)
+        start = bbox[2] - size if rtl else bbox[0]
+        return start, xy[1], start + size, xy[1] + size
+
     def _line_region(self, img, bboxes, i, text_offset, left, right) -> tuple:
         """Where line i of the text placed at text_offset draws on img: its
         room and the width of the text, from left to right, a size around
@@ -1636,12 +1776,13 @@ class SimpleLabel:
         A longer word is broken where the text keeps its size; shrunk or
         filled, the text is made smaller until it fits."""
         text = str(line.get('text', ''))
-        font = self._get_font(line['path'], self._line_size(line), measuring=True)
+        direction = self._direction(line)
+        font = self._get_font(line['path'], self._line_size(line), measuring=True, raqm=direction is not None)
         # A to-do box takes room in front of the text
         room = self._wrap_width - (self._checkbox_space(line) if line.get('checkbox') else 0)
 
         def fits(piece):
-            box = self._draw_line(draw, (0, 0), piece, font, "lt", measuring=True, letter_spacing=self._letter_spacing(line))
+            box = self._draw_line(draw, (0, 0), piece, font, "lt", measuring=True, letter_spacing=self._letter_spacing(line), direction=direction)
             return box[2] - min(box[0], 0) <= room
 
         if room < 1 or fits(text):
@@ -1663,6 +1804,9 @@ class SimpleLabel:
         # The printed text belongs to the line as written, for a code that
         # takes it
         first = {key: value for key, value in line.items() if key != 'unmarked'}
+        # Each part keeps the direction of the line as written
+        if direction:
+            first['direction'] = direction
         rest = dict(first, checkbox=False, todo_continued=bool(line.get('checkbox')))
         return [dict(first if i == 0 else rest, text=piece) for i, piece in enumerate(pieces)]
 
@@ -1685,24 +1829,32 @@ class SimpleLabel:
             clusters = clusters[low:]
         return parts + [''.join(clusters)]
 
-    def _draw_line(self, draw, xy, text, font, anchor, fill=None, measuring=False, letter_spacing=0.0, **kwargs):
+    def _draw_line(self, draw, xy, text, font, anchor, fill=None, measuring=False, letter_spacing=0.0, direction=None, stroke=0, **kwargs):
         """The bounding box of a line of text at xy, also drawn in fill if
         given. Icons ({{mdi:<name>}}) and symbols are drawn with their fonts,
         characters the font has no glyph for, e.g. emoji, with the first
         fallback font that has them, all on the same baseline. With
         letter_spacing, in dots, each character is drawn on its own with that
-        much room between them; letters kerned in a word lose that."""
+        much room between them; letters kerned in a word lose that. A line
+        laid out with Raqm has its direction, see _direction(). stroke draws
+        the letters that many dots bolder, for an outline."""
         runs = self._runs(text, font)
         if len(runs) == 1 and runs[0][1] is None:
             text = runs[0][0]
         spaced = letter_spacing and len(text) > 1
         if not spaced and len(runs) == 1 and runs[0][1] is None:
+            direction = direction if _raqm(font) else None
             if fill is not None:
-                draw.text(xy, text, fill, font=font, anchor=anchor, **kwargs)
-            return draw.textbbox(xy, text, font=font, anchor=anchor, align=kwargs.get('align', 'left'))
-        pieces = [(piece, path) for run, path in runs for piece in _graphemes(run)] if spaced else runs
-        runs = [(piece, self._run_font(path, font, measuring) if path else font) for piece, path in pieces]
-        measured = [self._measured_piece(run, run_font) for run, run_font in runs]
+                draw.text(xy, text, fill, font=font, anchor=anchor, direction=direction, stroke_width=stroke, **kwargs)
+            return draw.textbbox(xy, text, font=font, anchor=anchor, align=kwargs.get('align', 'left'), direction=direction)
+        pieces = tuple((piece, path) for run, path in runs for piece in _spaced(run)) if spaced else runs
+        # From left to right as drawn, each piece in its own direction
+        pieces = bidi.visual(pieces, direction) if direction else [(piece, path, None) for piece, path in pieces]
+        runs = []
+        for piece, path, way in pieces:
+            run_font = self._run_font(path, font, measuring) if path else font
+            runs.append((piece, run_font, way if _raqm(run_font) else None))
+        measured = [self._measured_piece(run, run_font, way) for run, run_font, way in runs]
         width = sum(length for length, _ in measured) + letter_spacing * (len(runs) - 1)
         # Anchors are "lt", "mt" or "rt": left, middle or right, top of the text font
         x = xy[0] - {'l': 0, 'm': width / 2, 'r': width}[anchor[0]]
@@ -1710,20 +1862,44 @@ class SimpleLabel:
         # icons or characters of other fonts of an "H"
         baseline = xy[1] + self._baseline(draw, text, font)
         boxes = []
-        for (run, run_font), (length, box) in zip(runs, measured):
+        for (run, run_font, way), (length, box) in zip(runs, measured):
             if fill is not None:
-                draw.text((x, baseline), run, fill, font=run_font, anchor='ls')
+                draw.text((x, baseline), run, fill, font=run_font, anchor='ls', direction=way, stroke_width=stroke)
             boxes.append((box[0] + x, box[1] + baseline, box[2] + x, box[3] + baseline))
             x += length + letter_spacing
         return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
 
-    def _measured_piece(self, piece: str, font) -> tuple:
+    def _halo(self, img, line, color, region, letters) -> None:
+        """The outline and the glow of a line around its letters in region,
+        within the picture, so that it stands out on it: white around dark
+        text, black around light text. letters(mask, x, y, stroke) draws them
+        into a mask that starts at x, y."""
+        size = self._line_size(line)
+        outline = max(1, round(OUTLINE_WIDTH * size)) if line.get('outline') else 0
+        glow = max(2, round(GLOW_RADIUS * size)) if line.get('glow') else 0
+        picture = self._picture_box
+        x0, y0 = max(region[0], picture[0]), max(region[1], picture[1])
+        width, height = min(region[2], picture[2]) - x0, min(region[3], picture[3]) - y0
+        if width < 1 or height < 1:
+            return
+        mask = Image.new('L', (width, height), 0)
+        letters(mask, x0, y0, outline)
+        if glow:
+            # Strong close to the letters, fading out
+            soft = Image.new('L', mask.size, 0)
+            letters(soft, x0, y0, outline + glow // 2)
+            mask = ImageChops.lighter(mask, soft.filter(ImageFilter.GaussianBlur(glow)).point(lambda v: min(255, 2 * v)))
+        # Rounded to the three digits of the weights
+        light = round(sum(w * c for w, c in zip(LUMA, color)), 3) >= 128
+        img.paste((0, 0, 0) if light else (255, 255, 255), (x0, y0, x0 + width, y0 + height), mask)
+
+    def _measured_piece(self, piece: str, font, direction=None) -> tuple:
         """The advance of piece in font and its box drawn on the baseline at
         0, kept for the label: a line with letter spacing is measured by its
         characters, many times while it is wrapped and fitted."""
-        key = (piece, font)
+        key = (piece, font, direction)
         if key not in self._pieces:
-            self._pieces[key] = font.getlength(piece), font.getbbox(piece, anchor='ls')
+            self._pieces[key] = font.getlength(piece, direction=direction), font.getbbox(piece, anchor='ls', direction=direction)
         return self._pieces[key]
 
     def _baseline(self, draw, text, font) -> int:
@@ -1740,13 +1916,22 @@ class SimpleLabel:
         path = getattr(font, 'path', None)
         if not isinstance(path, str):
             return ((text, None),)
-        return tuple((run, None if font_path == path else font_path) for run, font_path in _font_runs(text, path, self._fallback_fonts))
+        raqm = _raqm(font)
+        runs = tuple((run, None if font_path == path else font_path) for run, font_path in _font_runs(text, path, self._fallback_fonts, raqm))
+        if raqm and PARAGRAPH_SEPARATORS.search(text):
+            # Raqm refuses to lay them out, the font draws them without it, see _run_font()
+            runs = tuple((piece, path if font_path is None and PARAGRAPH_SEPARATORS.match(piece) else font_path)
+                         for run, font_path in runs for piece in re.split(f'({PARAGRAPH_SEPARATORS.pattern}+)', run) if piece)
+        return runs
 
     def _run_font(self, path, font, measuring) -> ImageFont.FreeTypeFont:
         """The font of a run of a line in font: the icon and symbol fonts
-        like the fonts of lines, fallback fonts with the weight of font."""
-        if path not in self._fallback_fonts:
+        like the fonts of lines, also laid out as font is, fallback fonts
+        with the weight of font."""
+        if path == font.path:
             return self._get_font(path, font.size, measuring=measuring)
+        if path not in self._fallback_fonts:
+            return self._get_font(path, font.size, measuring=measuring, raqm=_raqm(font))
         return self._get_font(path, font.size, measuring=measuring, weight=_weight(font.path) if path == EMOJI_FONT_PATH else 400)
 
     def _underline(self, draw, line, font, y) -> tuple | None:
@@ -1757,7 +1942,7 @@ class SimpleLabel:
             return None
         # Characters that take no room, e.g. a zero-width space, leave no
         # width for a bar
-        box = self._draw_line(draw, (0, 0), line['text'], font, 'lt', measuring=True)
+        box = self._draw_line(draw, (0, 0), line['text'], font, 'lt', measuring=True, direction=self._direction(line))
         if box[2] <= box[0]:
             return None
         size = self._line_size(line)
@@ -1767,6 +1952,15 @@ class SimpleLabel:
     def _line_size(self, line) -> int:
         """Font size of a line, made smaller when the text is shrunk to fit."""
         return max(1, int(int(line['size']) * self._text_scale))
+
+    def _direction(self, line) -> str | None:
+        """'rtl' or 'ltr', the direction of a line laid out with Raqm: with
+        right-to-left text, e.g. Arabic, as its first letter sets it, also
+        for the parts it wrapped into, or of a SHAPED script. None for the
+        other lines, which are drawn without Raqm."""
+        if not BIDI:
+            return None
+        return line.get('direction') or _line_direction(str(line.get('text', '')))
 
     def _letter_spacing(self, line) -> float:
         """The room added between the characters of a line in dots, in
@@ -1831,12 +2025,57 @@ class SimpleLabel:
         """Where the image or code is next to the text: as given, else
         above it on labels across the tape and left of it along the tape.
         Without text it is where it is without a choice."""
-        if self._image_position and with_text:
+        # Behind the text only where it is in the picture
+        if self._image_position and with_text and self._image_position != 'behind':
             return self._image_position
         # An image with a code is left of the text, the code right of it
         if self._with_code:
             return 'left'
         return 'above' if self._label_orientation == LabelOrientation.STANDARD else 'left'
+
+    def _in_picture(self) -> bool:
+        """Whether the text is in the picture, behind it: on image labels
+        without a code, on others image_position behind is left out."""
+        return self._image_position == 'behind' and self._label_content in IMAGE_CONTENTS and not self._with_code
+
+    def _inset(self, img_width: int, img_height: int) -> int:
+        """The distance of the text in the picture from its edges, a part of
+        its shorter side: image_text_gap is the distance beside it."""
+        return round(PICTURE_INSET * min(img_width, img_height))
+
+    def _text_in_picture(self, img_width: int, img_height: int):
+        """The lines laid out in the picture within its inset, shrunk to fit
+        or as large as fit there as set."""
+        inset = self._inset(img_width, img_height)
+        room = max(img_width - 2 * inset, 1), max(img_height - 2 * inset, 1)
+        self._wrap_width = room[0] if self._text_wrap else None
+        if self._fill_text:
+            return self._fill_room(*room)
+        bboxes, textsize = self._measure()
+        if self._shrink_text:
+            return self._shrink_text_to_fit(bboxes, textsize, *room)
+        return bboxes, textsize
+
+    def _picture_layout(self, img_size: tuple, textsize: tuple) -> tuple:
+        """The size of a label with the text in its picture of img_size,
+        and where the picture and the text start: the picture in the middle
+        between the margins, the text across it in the middle, at the top,
+        middle or bottom of the picture as vertical_align places it, also on
+        endless tape."""
+        margin_left, margin_right, margin_top, margin_bottom = self._label_margin
+        img_width, img_height = img_size
+        width, height = self._width, self._height
+        grows_wide, grows_high = self._grows()
+        if grows_wide:
+            width = img_width + margin_left + margin_right
+        if grows_high:
+            height = img_height + margin_top + margin_bottom
+        x, y = self._middle(width, img_width, margin_left, margin_right), self._middle(height, img_height, margin_top, margin_bottom)
+        inset = self._inset(img_width, img_height)
+        text_width, text_height = self._text_width(textsize), textsize[3] - textsize[1]
+        left = x + inset + max((img_width - 2 * inset - text_width) // 2, 0) - min(textsize[0], 0)
+        top = {'top': y + inset, 'bottom': y + img_height - inset - text_height}.get(self._vertical_align, self._middle(img_height, text_height, 0, 0) + y)
+        return (width, height), (x, y), (left, top - textsize[1])
 
     def _main_part(self) -> str:
         """The name of the image or code the label is made of: the code of a
@@ -2103,14 +2342,16 @@ class SimpleLabel:
         max_width = max(bbox[0][2] for bbox in bboxes)
         return (min(bbox[0][0] for bbox in bboxes), bboxes[0][0][1], max_width, bboxes[-1][0][3])
 
-    def _get_font(self, font_path: str, size: int, measuring: bool = False, weight: int | None = None) -> ImageFont.FreeTypeFont:
+    def _get_font(self, font_path: str, size: int, measuring: bool = False, weight: int | None = None,
+                  raqm: bool = False) -> ImageFont.FreeTypeFont:
         """Get a font object, using cache for performance. Sizes measured to
         fit the text have a cache of their own. With a weight a fallback
-        font, see _open_fallback_font()."""
+        font, see _open_fallback_font(). With raqm laid out with Raqm, see
+        _direction()."""
         try:
             if weight is not None:
                 return (_load_measured_fallback_font if measuring else _load_fallback_font)(font_path, int(size), weight)
-            return (_load_measured_font if measuring else _load_font)(font_path, int(size))
+            return (_load_measured_font if measuring else _load_font)(font_path, int(size), raqm)
         except Exception as e:
             logger.error(f"Failed to load font '{font_path}' with size {size}: {e}")
             return ImageFont.load_default()
@@ -2167,12 +2408,12 @@ def _barcode_image(barcode_class, barcode_type: str, value: str, color: Tuple[in
 
 # Bounded, requests can ask for any number of sizes
 @functools.lru_cache(maxsize=256)
-def _load_font(font_path: str, size: int) -> ImageFont.FreeTypeFont:
-    return _open_font(font_path, size)
+def _load_font(font_path: str, size: int, raqm: bool = False) -> ImageFont.FreeTypeFont:
+    return _open_font(font_path, size, raqm)
 
 
-def _open_font(font_path: str, size: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(font_path, size)
+def _open_font(font_path: str, size: int, raqm: bool = False) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(font_path, size, layout_engine=ImageFont.Layout.RAQM if raqm else ImageFont.Layout.BASIC)
 
 
 # The sizes tried while text is fitted to the label, so that they do not
@@ -2227,19 +2468,22 @@ def _clusters(text: str) -> list[str]:
 # Bounded, the texts come from the requests. While text is fitted to the
 # label, the same lines are measured many times.
 @functools.lru_cache(maxsize=256)
-def _font_runs(text: str, path: str, fallbacks: tuple[str, ...]) -> tuple:
+def _font_runs(text: str, path: str, fallbacks: tuple[str, ...], raqm: bool = False) -> tuple:
     """text in runs of the characters each font draws, each with the path of
     its font: icons and symbols with theirs, characters the font at path has
     no glyph for with the first of fallbacks that has them all, the rest
-    with the font at path."""
-    if not icons.has_icon(text) and has_glyphs(path, text) and (RAQM or INVISIBLE.isdisjoint(text)):
+    with the font at path. raqm tells whether the font at path, and the
+    icon fonts with it, are laid out with Raqm, the fallback fonts are
+    where Pillow has it."""
+    if not icons.has_icon(text) and has_glyphs(path, text) and (raqm or INVISIBLE.isdisjoint(text)):
         return ((text, path),)
     runs = []
     for cluster in _clusters(text):
         visible = ''.join(char for char in cluster if char not in INVISIBLE)
         candidates = (path,) if PARAGRAPH_SEPARATORS.search(cluster) else (path, *fallbacks)
         font = icons.font_of(cluster[0]) or next((font for font in candidates if has_glyphs(font, visible)), path)
-        cluster = ''.join(char for char in cluster if char not in INVISIBLE or RAQM and has_glyphs(font, char))
+        shaped = raqm if font == path or font not in fallbacks else RAQM
+        cluster = ''.join(char for char in cluster if char not in INVISIBLE or shaped and has_glyphs(font, char))
         if runs and runs[-1][1] == font:
             runs[-1] = (runs[-1][0] + cluster, font)
         elif cluster:

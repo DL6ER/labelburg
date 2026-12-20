@@ -32,7 +32,7 @@ from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICT
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
 from .dates import LANGUAGES as DATE_LANGUAGES
-from .label import BLANK_TEMPLATE, CODE_PRINT_TYPES, IMAGE_CONTENTS, check_counter, MAX_TEXT_LENGTH, SimpleLabel, LabelContent, LabelOrientation, LabelType, TextTooLong, check_blank_choice, check_blank_choices, check_image_position, check_image_size, check_letter_spacing, check_parts_direction, check_parts_order, check_vertical_align, datetime_codes, parse_color, shift_date, DATE_OFFSET
+from .label import BLANK_TEMPLATE, CODE_PRINT_TYPES, IMAGE_CONTENTS, MAX_TEXT_LENGTH, SimpleLabel, LabelContent, LabelOrientation, LabelType, TextTooLong, check_blank_choice, check_blank_choices, check_image_position, check_image_size, check_letter_spacing, check_parts_direction, check_parts_order, check_vertical_align, datetime_codes, parse_color, shift_date, DATE_OFFSET
 from .label_names import (LABELS, MODELS, PRINTED_COLORS, check_cut, label_dpi, label_length_problem, label_name, label_of, label_palette,
                           label_saturation, label_size_problem, length_limits, saturates,
                           MARGIN_SIDES, configured_margins)
@@ -705,6 +705,8 @@ class _Taken:
     def take(self, data: dict, needed=()) -> dict | None:
         """The starts for data, ValueError(counters.GONE) where the saved label
         no longer has a counter needed."""
+        # One that is none takes no numbers of the others
+        counters.check(data)
         wanted = counters.keys(data)
         if self.name and wanted:
             def take(kept, used):
@@ -782,8 +784,7 @@ def repo_save():
                 del data['tags']
         _image_text_gap(data.get('image_text_gap'))
         _text_fit(data)
-        for key in counters.keys({**data, 'text': data.get('fontSettingsPerLine', data.get('text', []))}):
-            check_counter(*key.rsplit(':', 1))
+        counters.check({**data, 'text': data.get('fontSettingsPerLine', data.get('text', []))})
         cut = _cutting(data.get)[0]
         _flag(data, 'text_wrap')
         _flag(data, 'mirror')

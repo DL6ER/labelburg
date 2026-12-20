@@ -52,7 +52,7 @@ def blank_is(page, blank, value):
 
 
 def open_saved(page, title):
-    page.click('#templates')
+    page.click('#tabs [data-tab="templates"]')
     pick_saved(page, title)
 
 
@@ -78,7 +78,7 @@ def test_the_templates_keep_their_width_for_every_group_and_tape(designer):  # n
             designer.select_option('[data-card="0"] select[data-k="label_size"]', size)
             back_to_the_editor(designer)
         designer.wait_for_function('t => labelEditor.S.tape === t', arg=size)
-        designer.click('#templates')
+        designer.click('#tabs [data-tab="templates"]')
         widths |= {shown_width(designer, group) for group in ('all', 'workshop', 'kitchen', 'office', 'saved')}
         designer.click('.dialog [data-close]')
     assert widths == {1060}
@@ -117,7 +117,7 @@ def test_fill_in_and_print_without_leaving_the_gallery(editor):  # noqa: F811
 
 
 def test_the_text_typed_goes_into_the_templates(editor):  # noqa: F811
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.fill('#tplText', 'Chili')
     editor.wait_for_selector('.tpl-nav [data-cat="typed"].on')
     editor.wait_for_selector('.thumb:has-text("Big and simple")')
@@ -129,7 +129,7 @@ def test_the_text_typed_goes_into_the_templates(editor):  # noqa: F811
 
 
 def test_ctrl_enter_in_the_text_prints_the_first_look(editor):  # noqa: F811
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.fill('#tplText', 'Tomato soup')
     editor.wait_for_selector('.thumb:has-text("Big and simple")')
     with editor.expect_request('**/api/print') as request:
@@ -154,7 +154,7 @@ def open_paused(page):
     and the clock of the page standing: the templates are drawn for the text
     typed only once the test lets time pass."""
     with page.expect_response('**/api/repository/list') as saved, page.expect_response('**/api/history?*') as printed:
-        page.click('#templates')
+        page.click('#tabs [data-tab="templates"]')
     saved.value.finished()
     printed.value.finished()
     page.clock.install()
@@ -186,7 +186,7 @@ def test_templates_closed_while_a_label_loads(editor):  # noqa: F811
     file = editor.evaluate('() => labelEditor.S.edit.origin.id')
     held = []
     editor.route('**/api/repository/load?*', lambda route: held.append(route))
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     pick_saved(editor, name, loaded=False)
     editor.wait_for_selector('#tplDetail:has-text("Loading...")')
     # Asked of the server, not taken from what was loaded before
@@ -849,7 +849,7 @@ def test_labels_printed_here_are_a_group_of_templates(editor, server):  # noqa: 
     print_jar(editor, 'Peas', copies=2)
     editor.click('#newLabel')
     editor.click('#newDiscard')
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.wait_for_selector('.tpl-nav [data-cat="printed"]:has-text("Printed")')
     editor.click('.tpl-nav [data-cat="printed"]')
     editor.click('.tpl-grid .thumb:has-text("Peas")')
@@ -875,14 +875,14 @@ def test_values_typed_for_a_label_printed_before_leave_it_as_printed(editor, ser
     print_jar(editor, 'Peas', copies=2)
     editor.click('#newLabel')
     editor.click('#newDiscard')
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.click('.tpl-nav [data-cat="printed"]')
     editor.click('.tpl-grid .thumb:has-text("Peas")')
     editor.fill('#tplFields [data-blank="What"]', 'Soup')
     editor.keyboard.press('Escape')
     editor.wait_for_selector('.tpl', state='detached')
     assert editor.evaluate('() => labelEditor.S.history[0].values') == {'What': 'Peas'}
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.click('.tpl-nav [data-cat="printed"]')
     editor.click('.tpl-grid .thumb:has-text("Peas")')
     editor.wait_for_selector('#tplFields [data-blank="What"]')
@@ -902,7 +902,7 @@ def test_a_label_printed_with_the_day_asks_in_the_templates_unless_its_date_is_s
     editor.wait_for_selector('#toast:has-text("Printed 1 label")')
     # Printed on another day, its date comes out otherwise today
     printed_days_ago(editor.evaluate('() => labelEditor.S.history[0].job'), 1)
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.click('.tpl-nav [data-cat="printed"]')
     editor.wait_for_function("() => location.hash === '#templates/printed'")
     editor.click('.tpl-grid .thumb >> nth=0')
@@ -936,7 +936,7 @@ def test_a_picture_of_another_program_printed_again_takes_copies(editor, server)
     clear_printed(server)
     with urlopen(server + '/labeldesigner/api/homebox', png(200, 100)) as r:
         assert json.load(r)['success']
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.click('.tpl-nav [data-cat="printed"]')
     editor.click('.tpl-grid .thumb >> nth=0')
     editor.wait_for_selector('#tplCopies')
@@ -1009,7 +1009,7 @@ def test_enter_held_down_prints_once(editor, where):  # noqa: F811
         editor.fill('#tplFields [data-blank="What"]', 'Beans')
         editor.focus('#tplFields [data-blank="What"]')
     elif where == 'typed text':
-        editor.click('#templates')
+        editor.click('#tabs [data-tab="templates"]')
         editor.fill('#tplText', 'Chili')
         editor.wait_for_selector('.thumb:has-text("Big and simple")')
         editor.focus('#tplText')

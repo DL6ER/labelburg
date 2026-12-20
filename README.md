@@ -64,7 +64,7 @@ Their labels and connections: [Printers](docs/printers.md).
 
 - **Text, codes and pictures:** any font, QR codes and barcodes, photos and PDFs, 7400 icons and emoji.
 - **Filled in when printing:** a name to type in, counters like "Box 1 of 6", today's date or a best-before date [in your language](docs/languages.md).
-- **Ready-made labels:** about 740 in English and German, e.g., addresses, safety signs, name badges and pictures for kids.
+- **Ready-made labels:** about 790 in English and German, e.g., addresses, safety signs, name badges, pictures for kids and Christmas.
 - **Printing:** copies, "Print a list" for one label per line, cutting, a print queue, and every label printed can be printed again.
 - **Everywhere:** on phones too, installed like an app, in dark mode.
 - **Several printers:** on USB, the network or Bluetooth, most found by themselves, the others added in the Settings.

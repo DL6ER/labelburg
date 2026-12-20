@@ -426,7 +426,7 @@ def test_every_label_shown_of_color_tape_is_shown_as_printed(media, server):
     media.fill('#saveName', 'Photo as printed')
     media.click('#saveGo')
     media.wait_for_function("() => labelEditor.S.saved.some(s => s.title === 'Photo as printed')")
-    media.click('#templates')
+    media.click('#tabs [data-tab="templates"]')
     media.click('.tpl-nav [data-cat="saved"]')
     assert filters(media, '.tpl-grid .thumb img[data-label-size="vc25"]') == [printed]
     media.click('.tpl-nav [data-cat="printed"]')
