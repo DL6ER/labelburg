@@ -489,6 +489,24 @@ def test_a_count_for_files_removed_meanwhile_is_dropped(media):
     media.unroute(PREVIEW, answer)
 
 
+def test_a_drop_zone_of_its_own_keeps_its_drop_effect(media):
+    media.click('#tabs [data-tab="settings"]')
+    media.wait_for_function("() => document.body.dataset.view === 'settings'")
+    assert media.evaluate("""() => {
+        const zone = document.body.appendChild(document.createElement('div'));
+        zone.addEventListener('dragover', e => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+        const data = new DataTransfer();
+        data.items.add(new File(['x'], 'other.png', { type: 'image/png' }));
+        // Outside a real drag the browser keeps none, this one keeps what it is told
+        let effect = 'none';
+        Object.defineProperty(data, 'dropEffect', { get: () => effect, set: v => { effect = v; } });
+        const e = new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true });
+        zone.dispatchEvent(e);
+        zone.remove();
+        return e.dataTransfer.dropEffect;
+    }""") == 'copy'
+
+
 def test_a_failed_preview_keeps_the_file_shown_for_the_next_removal(media):
     changed(media, lambda: media.set_input_files('#imageFile', files=[
         {'name': f'{name}.png', 'mimeType': 'image/png', 'buffer': png(width, 100)} for name, width in [('one', 200), ('two', 100), ('three', 300)]]))

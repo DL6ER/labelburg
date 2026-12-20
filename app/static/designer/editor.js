@@ -9,7 +9,7 @@ import {
     fieldType, blankChoices, startOf,
     valuesNow, choicesMissing, printJob, entryName, printedActions, savedOf, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
-    loadSaved, roomFrom, isSheet, withTotal, cutsOneStrip, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount, editorShown
+    loadSaved, roomFrom, isSheet, withTotal, cutsOneStrip, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount, editorShown, formField
 } from './core.js';
 import { paperLine, openSheet, sheetShown, chosenSheet, sheetHooks } from './sheet.js';
 import { mountField, renderField, markLine, focusLine, closePop } from './field.js';
@@ -44,6 +44,7 @@ export function setEdit(edit) {
     hist.redo = [];
     hist.last = null;
     histImages.clear();
+    renamed.clear();
     ui.pick = null;
     ui.full = null;
     ui.failed = false;
@@ -84,9 +85,16 @@ function showLabel({ title, design, origin, values }) {
 
 const hist = { undo: [], redo: [], last: null };
 const histImages = new Map();
-// Images are kept by their key; one of them under another name, e.g. a copy, keeps its name
+// Images are kept by their key. One of them under another name, e.g. a
+// copy, comes back with its name, as the same object each time.
 const refOf = im => ({ ref: imageKey(im), name: im.name });
-const named = (im, r) => im && r.name && im.name !== r.name ? Object.assign({}, im, { name: r.name }) : im;
+const renamed = new Map();
+function named(im, r) {
+    if (!im || !r.name || im.name === r.name) return im;
+    const id = `${r.ref}\n${r.name}`;
+    if (!renamed.has(id)) renamed.set(id, Object.assign({}, im, { name: r.name }));
+    return renamed.get(id);
+}
 function snapshot(E) {
     const keep = im => { histImages.set(imageKey(im), im); return refOf(im); };
     const d = Object.assign({}, E.design);
@@ -451,7 +459,7 @@ addEventListener('keydown', e => {
     if (!['Delete', 'Backspace'].includes(e.key) || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     const remove = ui.pick && hooks.remove[ui.pick.part], at = document.activeElement;
     if (!remove || !labelFree()) return;
-    if (/^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName) || at.isContentEditable) return;
+    if (formField(at) || at.isContentEditable) return;
     e.preventDefault();
     remove();
 });

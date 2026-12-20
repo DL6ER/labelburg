@@ -16,6 +16,7 @@ from app.labeldesigner import printer_settings
 from tests.browser.helpers import DROPPED, PASTED, clear_printed, opened, png
 from tests.browser.test_editor import type_label, wait_for_preview
 from tests.browser.test_gallery import open_saved, save_new
+from tests.browser.test_media import RECORD, fail_previews_of, pdf
 from tests.browser.test_settings import designer, open_settings, printers_are, status_of  # noqa: F401
 
 OFFICE = {'path': 'simulation', 'model': 'Other/Office', 'name': 'Office'}
@@ -197,6 +198,32 @@ def test_the_dialog_keeps_the_label_behind_it_as_it_is(designer, server, app):  
     designer.keyboard.press('Escape')
     designer.wait_for_selector('#sheetLayer', state='hidden')
     assert designer.evaluate('() => labelEditor.editorUI.pick.part') == 'image'
+
+
+def told_per_copy(page, count):
+    """A preview went out telling the server this many labels each copy prints."""
+    page.wait_for_function("n => sentForms.some(f => f.path === '/preview' && f.fields.labels_per_copy === String(n))", arg=count)
+
+
+def test_a_pdf_counted_tells_the_labels_of_each_copy(designer, server, app):  # noqa: F811
+    office(designer, server, app, label_size='sheet-l7160')
+    designer.evaluate(RECORD)
+    designer.set_input_files('#imageFile', files=[
+        {'name': 'photo.png', 'mimeType': 'image/png', 'buffer': png()},
+        {'name': 'doc.pdf', 'mimeType': 'application/pdf', 'buffer': pdf((200, 100))}])
+    told_per_copy(designer, 2)
+
+
+def test_a_pdf_whose_count_failed_is_told_as_one_page(designer, server, app):  # noqa: F811
+    office(designer, server, app, label_size='sheet-l7160')
+    designer.evaluate(RECORD)
+    done = fail_previews_of(designer, 'x.pdf')
+    designer.set_input_files('#imageFile', files=[
+        {'name': 'a.png', 'mimeType': 'image/png', 'buffer': png(200, 100)},
+        {'name': 'b.png', 'mimeType': 'image/png', 'buffer': png(100, 100)},
+        {'name': 'x.pdf', 'mimeType': 'application/pdf', 'buffer': pdf((200, 100))}])
+    told_per_copy(designer, 3)
+    done()
 
 
 def test_plain_paper_is_kept_for_the_printer(designer, server, app):  # noqa: F811

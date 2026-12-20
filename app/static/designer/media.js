@@ -12,7 +12,7 @@ import { swatchHTML, openColors } from './colors.js';
 let ed = null;
 // The file or PDF page shown (unit), the units of the label, and what the
 // last preview told: the order of the parts, the distance to the text
-const M = { edit: null, unit: 0, units: [], unitsFor: [], pagesFor: '', order: '', direction: '', toldFor: null, gap: 0, highRes: false, counts: new Map() };
+const M = { edit: null, unit: 0, units: [], unitsFor: [], sig: '', order: '', direction: '', toldFor: null, gap: 0, highRes: false, counts: new Map(), failed: new Set() };
 
 // --- Kinds of code ----------------------------------------------------------------
 
@@ -178,7 +178,7 @@ function removeFile(i) {
     const next = now && now.file !== i ? now
         : M.units.slice(at + 1).find(u => u.file !== i) || M.units.slice(0, Math.max(0, at)).reverse().find(u => u.file !== i);
     placeUnits(M.units.filter(u => u.file !== i).map(u => ({ ...u, file: shift(u.file) })),
-        files.filter((_, k) => k !== i).map(imageKey), S.edit.design.pdf_pages || '', next && { file: shift(next.file), page: next.page });
+        files.filter((_, k) => k !== i).map(imageKey), S.edit.design.pdf_pages, next && { file: shift(next.file), page: next.page });
     ed.apply(x => {
         const left = labelFiles(x).filter((_, k) => k !== i);
         x.image = left[0];
@@ -233,20 +233,20 @@ function pagesOf(d, f) {
     const k = imageKey(f);
     if (!M.counts.has(k)) {
         const p = preview(Object.assign({}, d, { image: f, more_images: undefined, pdf_pages: '' }), {})
-            .then(r => { M.counts.set(k, r.pageCount || 1); return r.pageCount || 1; }, () => { M.counts.delete(k); return 1; });
+            .then(r => { M.counts.set(k, r.pageCount || 1); M.failed.delete(k); return r.pageCount || 1; }, () => { M.counts.delete(k); M.failed.add(k); return 1; });
         M.counts.set(k, p);
     }
     return M.counts.get(k);
 }
 
 // Each file is a unit, each page of a PDF that prints too. A PDF whose
-// pages are not counted, e.g. as the count failed, is one page until then.
+// pages are not counted yet is one page until then, as is one whose count failed.
 function knownUnits(d) {
     const units = [];
     for (const [i, f] of labelFiles(d).entries()) {
-        const key = imageKey(f), count = M.counts.get(key), guess = typeof count !== 'number';
+        const key = imageKey(f), count = M.counts.get(key), counted = typeof count === 'number', guess = !counted && !M.failed.has(key);
         if (!isPdf(f)) { units.push({ file: i, key, page: null, name: f.name }); continue; }
-        const pages = selectedPages(d.pdf_pages, guess ? 1 : count) || [null];
+        const pages = selectedPages(d.pdf_pages, counted ? count : 1) || [null];
         pages.forEach((page, k) => units.push({ file: i, key, page, first: k === 0, name: f.name, guess }));
     }
     return units;
@@ -259,6 +259,9 @@ async function unitsOf(d) {
 // The labels each copy of a label prints
 export const perCopyOf = async d => (await unitsOf(d)).length;
 
+const keysOf = d => labelFiles(d).map(imageKey);
+// What units are for: the files, by key, and the PDF pages
+const unitsSig = (keys, pages) => `${keys.join(' ')}\n${pages || ''}`;
 // New units for the files of these keys and these PDF pages. The file and
 // page of target stay shown, else its file, else the first unit.
 function placeUnits(units, keys, pages, target) {
@@ -266,7 +269,7 @@ function placeUnits(units, keys, pages, target) {
     if (at < 0 && target) at = units.findIndex(u => u.file === target.file);
     M.units = units;
     M.unitsFor = keys;
-    M.pagesFor = pages;
+    M.sig = unitsSig(keys, pages);
     M.unit = Math.max(0, at);
 }
 // Where file i of the keys from is among to: the file of the same key,
@@ -283,13 +286,15 @@ function unitList() {
     const E = S.edit;
     if (M.edit !== E) { M.edit = E; placeUnits([], [], '', null); }
     if (!E) return M.units;
-    const d = E.design, keys = labelFiles(d).map(imageKey), pages = d.pdf_pages || '', same = keys.join(' ') === M.unitsFor.join(' ');
-    if (!same || pages !== M.pagesFor) {
-        const was = M.units[Math.min(M.unit, M.units.length - 1)];
-        placeUnits(knownUnits(d), keys, pages, was && { file: same ? was.file : sameFile(M.unitsFor, keys, was.file), page: was.page });
+    const d = E.design, keys = keysOf(d);
+    if (unitsSig(keys, d.pdf_pages) !== M.sig) {
+        const was = M.units[Math.min(M.unit, M.units.length - 1)], same = keys.join(' ') === M.unitsFor.join(' ');
+        placeUnits(knownUnits(d), keys, d.pdf_pages, was && { file: same ? was.file : sameFile(M.unitsFor, keys, was.file), page: was.page });
     }
     return M.units;
 }
+// The labels each copy prints, not told while a PDF is not counted yet
+const perCopy = () => { const units = unitList(); return units.some(u => u.guess) ? 0 : units.length; };
 function unitNow() {
     const units = unitList();
     return units[Math.min(M.unit, units.length - 1)] || null;
@@ -309,17 +314,16 @@ function shown(d) {
 const countUnits = latest(async () => {
     const E = S.edit;
     if (!E) return;
-    const sig = d => `${labelFiles(d).map(imageKey).join(' ')} ${d.pdf_pages || ''}`, was = sig(E.design);
-    const units = await unitsOf(E.design);
+    const keys = keysOf(E.design), pages = E.design.pdf_pages, units = await unitsOf(E.design);
     // Counted for files or pages the label no longer has, e.g. a file removed meanwhile
-    if (S.edit !== E || sig(E.design) !== was) return;
-    const before = unitNow(), counted = M.units.length;
-    placeUnits(units, labelFiles(E.design).map(imageKey), E.design.pdf_pages || '', before && { file: before.file, page: before.page });
+    if (S.edit !== E || unitsSig(keysOf(E.design), E.design.pdf_pages) !== unitsSig(keys, pages)) return;
+    const before = unitNow(), counted = M.units.length, told = perCopy();
+    placeUnits(units, keys, pages, before && { file: before.file, page: before.page });
     const now = unitNow(), look = u => whole(u) ? '' : `${u.file} ${u.page}`;
     drawStepper();
     if (look(before) !== look(now)) { ed.markBusy(); ed.redraw(); }
-    // The note on the last page of a roll with several labels counts them all
-    else if (units.length !== counted) ed.redraw();
+    // The notes on the last page of a roll or on a sheet count all labels of a copy
+    else if (units.length !== counted || perCopy() !== told) ed.redraw();
 });
 
 function step(by) {
@@ -813,8 +817,7 @@ export function mountMedia(editor) {
     hooks.addImage = addImage;
     hooks.files = readImages;
     hooks.shown = shown;
-    // Not told while a PDF is not counted
-    hooks.perCopy = () => { const units = unitList(); return units.some(u => u.guess) ? 0 : units.length; };
+    hooks.perCopy = perCopy;
     hooks.previewed = previewed;
     const input = document.createElement('input');
     Object.assign(input, { type: 'file', id: 'imageFile', accept: 'image/*,application/pdf', multiple: true, hidden: true });
@@ -825,9 +828,10 @@ export function mountMedia(editor) {
         const files = Array.from(e.clipboardData ? e.clipboardData.files : []).filter(isImageFile);
         if (files.length) { e.preventDefault(); readImages(files); }
     });
-    // Where the editor takes no file, e.g. over a dialog, the browser does not open it either
+    // Where the editor and no drop zone of its own take a file, e.g. over a
+    // dialog, the browser does not open it either
     document.addEventListener('dragover', e => {
-        if (!withFiles(e)) return;
+        if (e.defaultPrevented || !withFiles(e)) return;
         e.preventDefault();
         if (editorShown()) dropping(true); else e.dataTransfer.dropEffect = 'none';
     });

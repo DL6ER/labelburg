@@ -793,6 +793,13 @@ def test_same_images_keep_their_names_for_the_next_visit_and_undo(editor):  # no
     editor.click('#undo')
     editor.wait_for_function("() => labelEditor.S.edit.design.image_rotation === '0'")
     assert editor.evaluate(names) == ['one.png', 'copy.png']
+    # The same images each time, not copies to be keyed again
+    editor.evaluate('() => { window.kept = [labelEditor.S.edit.design.image, ...labelEditor.S.edit.design.more_images]; }')
+    editor.click('#redo')
+    editor.wait_for_function("() => labelEditor.S.edit.design.image_rotation === '90'")
+    editor.click('#undo')
+    editor.wait_for_function("() => labelEditor.S.edit.design.image_rotation === '0'")
+    assert editor.evaluate('() => [labelEditor.S.edit.design.image, ...labelEditor.S.edit.design.more_images].map((im, i) => im === window.kept[i])') == [True, True]
 
 
 def test_the_steps_of_a_label_with_an_image_keep_the_image_once(editor):  # noqa: F811
