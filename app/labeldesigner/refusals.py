@@ -113,7 +113,7 @@ MESSAGES = (
     NO_CALIBRATION,
     NO_LABEL_CALIBRATION,
     OFFSET_LIMIT,
-    'image_position must be above, below, left or right',
+    'image_position must be above, below, left, right or behind',
     PARTS_ORDER_REFUSED,
     PARTS_TWICE_REFUSED,
     PARTS_DIRECTION_REFUSED,

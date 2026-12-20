@@ -427,7 +427,7 @@ def test_label_with_invalid_blanks_or_their_settings_is_not_saved(tmp_path, valu
     ({'shrink_text': [1]}, 'shrink_text must be 0 or 1'),
     ({'image_text_gap': 12.5}, 'image_text_gap must be a whole number of dots or empty'),
     ({'image_text_gap': -4}, 'image_text_gap must not be negative'),
-    ({'image_position': 'top'}, 'image_position must be above, below, left or right'),
+    ({'image_position': 'top'}, 'image_position must be above, below, left, right or behind'),
     ({'text_fit': 'large'}, 'text_fit must be none, shrink or fill'),
     ({'text_wrap': 'yes'}, 'text_wrap must be 0 or 1'),
     ({'mirror': 'yes'}, 'mirror must be 0 or 1'),

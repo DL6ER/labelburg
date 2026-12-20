@@ -4,7 +4,7 @@
 // labels can have them, shows as a chip too.
 
 import {
-    $, $$, esc, icon, clone, S, C, L, plainFont, templateOf, blanksOf, fieldType, blankChoices, choicesOf, blankStart, startOf,
+    $, $$, esc, icon, clone, S, C, L, freshLine, plainFont, templateOf, blanksOf, fieldType, blankChoices, choicesOf, blankStart, startOf,
     BLANK_KINDS, guessKind, isVariable, dateFormat, dateCodeExamples, DATE_OFFSET_RE, loadSymbols, loadIcons, loadSymbolSets, findIcons, SYMBOL_SETS, today,
     openLayer, API, toast, UNREACHABLE, savedOf, postJSON, COUNTER_TEMPLATE
 } from './core.js';
@@ -276,14 +276,14 @@ function readBack() {
             if (last) last.text += text; else stray += text;
             continue;
         }
-        const from = d.text[+i] || lines[lines.length - 1] || d.text[0] || L('', C.defaults.font_size, true);
+        const from = d.text[+i] || lines[lines.length - 1] || d.text[0] || freshLine();
         const line = used.has(from) ? clone(from) : from;
         used.add(from);
         line.text = (lines.length ? '' : stray) + text;
         lines.push(line);
     }
-    if (!lines.length && stray) lines.push(Object.assign(d.text[0] || L('', C.defaults.font_size, true), { text: stray }));
-    d.text = lines.length ? lines : [L('', C.defaults.font_size, true)];
+    if (!lines.length && stray) lines.push(Object.assign(d.text[0] || freshLine(), { text: stray }));
+    d.text = lines.length ? lines : [freshLine(d.text)];
     renderField(at);
     return true;
 }
@@ -293,10 +293,12 @@ function setLineTokens(i, tokens) {
 }
 
 // A new line after line i: at the end of a line it starts smaller and
-// regular; a line split keeps its style
+// regular, standing out in the picture as the line before; a line split
+// keeps its style
 function newLineAfter(i, tokens, split) {
     const d = design(), was = d.text[i];
     const line = split ? clone(was) : L('', Math.max(20, Math.round(+was.size * .6)), false, was.align, { font: plainFont(was.font), line_spacing: was.line_spacing });
+    if (!split) for (const key of ['outline', 'glow']) if (was[key]) line[key] = true;
     line.text = textOf(tokens);
     d.text.splice(i + 1, 0, line);
 }

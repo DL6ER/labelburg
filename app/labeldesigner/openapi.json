@@ -281,20 +281,21 @@
                 }
               },
               "X-Label-Image-Text-Gap": {
-                "description": "Distance between the image or code and the text in dots, for labels with both. The given `image_text_gap` or the one chosen without it.",
+                "description": "Distance between the image or code and the text in dots, for labels with both. The given `image_text_gap` or the one chosen without it, for the text in the picture its distance from the edges.",
                 "schema": {
                   "type": "integer"
                 }
               },
               "X-Label-Image-Position": {
-                "description": "Where the image or code is next to the text, for labels with both: `above`, `below`, `left` or `right`, as given in `image_position`, as `parts_order` places it or chosen without them.",
+                "description": "Where the image or code is next to the text, for labels with both: `above`, `below`, `left` or `right`, `behind` for the text in the picture, as given in `image_position`, as `parts_order` places it or chosen without them.",
                 "schema": {
                   "type": "string",
                   "enum": [
                     "above",
                     "below",
                     "left",
-                    "right"
+                    "right",
+                    "behind"
                   ]
                 }
               },
@@ -5642,6 +5643,16 @@
             "default": false,
             "description": "The text of the line underlined, in the color of the line."
           },
+          "outline": {
+            "type": "boolean",
+            "default": false,
+            "description": "An outline around the letters of text in a picture (`image_position` `behind`), white around dark text and black around light text, so that it stands out. Not on `inverted` lines."
+          },
+          "glow": {
+            "type": "boolean",
+            "default": false,
+            "description": "A soft glow around the letters, in the color of `outline`, also together with it."
+          },
           "caps": {
             "type": "boolean",
             "default": false,
@@ -5742,7 +5753,7 @@
           "image_text_gap": {
             "type": "integer",
             "minimum": 0,
-            "description": "Distance between the image or code and the text in dots, for labels with both, with `image_qrcode_text` on both sides of the text (between image and code without text). Empty or left out chooses two fifths of the largest text size, for a 2D code at least two of its modules."
+            "description": "Distance between the image or code and the text in dots, for labels with both, with `image_qrcode_text` on both sides of the text (between image and code without text). Not for the text in the picture (`image_position` `behind`). Empty or left out chooses two fifths of the largest text size, for a 2D code at least two of its modules."
           },
           "image_position": {
             "type": "string",
@@ -5750,9 +5761,10 @@
               "above",
               "below",
               "left",
-              "right"
+              "right",
+              "behind"
             ],
-            "description": "Where the image or code is next to the text, for labels with both. Left out or empty: above it across the tape, left of it along the tape (`orientation` `rotated`). With `image_qrcode_text` the image is there, left of the text if left out, and the code on the other side. An endless label grows along the tape to hold both. Fitted to the label (`image_fit`), it takes at most half of the label along the side of the text, the text the rest, where the label does not grow with the text, with `image_qrcode_text` the image and the code a third each. Where it is follows the lines of text as written, also those of blanks left empty."
+            "description": "Where the image or code is next to the text, for labels with both, or `behind` it: the text in the picture of an `image` label, fitted into it at 6% of its shorter side from its edges and placed in it by `vertical_align`, also on endless tape. The picture is as large as without text and in the middle between the margins, `image_text_gap`, `parts_order` and `parts_direction` are left out. On labels with a code `behind` is left out as well. Left out or empty: above it across the tape, left of it along the tape (`orientation` `rotated`). With `image_qrcode_text` the image is there, left of the text if left out, and the code on the other side. An endless label grows along the tape to hold both. Fitted to the label (`image_fit`), it takes at most half of the label along the side of the text, the text the rest, where the label does not grow with the text, with `image_qrcode_text` the image and the code a third each. Where it is follows the lines of text as written, also those of blanks left empty."
           },
           "parts_order": {
             "type": "string",
@@ -5776,7 +5788,7 @@
               "bottom"
             ],
             "default": "center",
-            "description": "Where the content (text, code or image) is between the top and bottom margins of a label that has room to spare: die-cut labels, endless tape with `orientation` `rotated`, across the tape, and endless labels of a `label_length`. Top and bottom are as the text reads. An endless label across the tape without a `label_length` grows with its content and has its content in the middle. Left out or empty: `center`."
+            "description": "Where the content (text, code or image) is between the top and bottom margins of a label that has room to spare: die-cut labels, endless tape with `orientation` `rotated`, across the tape, and endless labels of a `label_length`. Top and bottom are as the text reads. An endless label across the tape without a `label_length` grows with its content and has its content in the middle. With `image_position` `behind` it places the text in the picture, on any label, and the picture stays in the middle. Left out or empty: `center`."
           },
           "print_type": {
             "type": "string",

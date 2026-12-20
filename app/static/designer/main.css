@@ -288,6 +288,11 @@ small, .small { font-size: 12px; }
 .pagecuts pattern line { stroke: #c9cdd2; stroke-width: 2; }
 .pagecuts rect { fill: none; stroke: #9aa1a9; stroke-width: 1; stroke-dasharray: 3 3; }
 .pk { position: absolute; border: 0; background: transparent; border-radius: 4px; padding: 0; }
+/* Text in the picture is picked over it, and dragged up or down */
+.pk[data-part="line"] { z-index: 1; }
+.pk.drag { cursor: grab; touch-action: none; }
+.pk.drag.lifted { cursor: grabbing; }
+.pk.drag.lifted .ants { display: block; }
 /* What is picked: a dashed line a few dots off the part, drawn by the
    browser, its dashes moving smoothly, so that it never reads as something
    printed. It is the focus too, no ring is drawn over it. */
@@ -342,6 +347,8 @@ input.anum::placeholder { color: var(--select); opacity: 1; font-weight: 600; }
 /* The order of image, code and text: chips to drag, a swap between two */
 .order { display: inline-flex; align-items: center; gap: 4px; }
 .order[hidden] { display: none; }
+/* The place of the text in the picture stays with its label */
+.otext { display: inline-flex; align-items: center; gap: 4px; }
 .olabel { font-size: 12px; color: var(--muted); padding-left: 2px; }
 .ochips { display: inline-flex; align-items: center; }
 .ochip { display: inline-flex; align-items: center; gap: 3px; height: 28px; padding: 0 10px 0 5px; border: 1px solid var(--line-2); border-radius: 99px; background: var(--surface);
