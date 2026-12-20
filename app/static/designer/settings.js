@@ -168,7 +168,7 @@ function qualityHTML(p) {
     const set = kept(p).quality || 'quality', on = opts.some(([q]) => q === set) ? set : 'quality';
     if (opts.length === 1) return `<div class="set-stack"><span class="set-val">Quality</span><small class="muted">This printer prints in one quality only.</small></div>`;
     const about = caps.colors === 'color' ? 'Fast is a few seconds quicker, colors come out lighter.'
-        : 'Fast is quicker, the print a little less sharp.' + (dense ? ' Dense prints twice the lines along the label, slower and often darker.' : '');
+        : dense ? 'Fast is quicker, Dense darker and slower.' : 'Fast is quicker, a little less sharp.';
     return `<div class="set-stack">${seg('quality', opts, on, 'Quality')}<small class="muted">${esc(about)} The same for all printers.</small></div>`;
 }
 

@@ -34,17 +34,17 @@ ASKED_OVER_IPP = tuple(dict.fromkeys((*IDENTITY, *other.OFFERED, *other.LABEL_SI
 FIELDS = ('MFG', 'MDL', 'CMD', 'CLS', 'DES')
 
 NOT_AN_ADDRESS = 'Give the address of the printer, e.g., 192.168.1.50'
-BLUETOOTH = 'Printers on Bluetooth cannot be added here, name them in PRINTERS'
+BLUETOOTH = 'Printers on Bluetooth cannot be added here'
 PRINT_PORT = 'Printers take jobs on this port, give the port of USB/IP, 3240 unless it was changed'
 RAW_PORT = ipp.RAW_PORT
-OFF = 'Adding printers is switched off on this server (ADD_PRINTERS)'
-ONLY_LOCAL = 'Only printers in your local network can be added (ADD_PRINTERS)'
+OFF = 'Adding printers is switched off on this server'
+ONLY_LOCAL = 'Only printers in your local network can be added'
 NEVER = 'No printer can be added at this address'
 UNKNOWN_NAME = 'No device has this name, check the address'
 NO_ANSWER = 'Nothing answers at this address'
 NOT_SHARED = 'The device at this address shares no printer'
 SHARED_BUSY = 'The printer is used by another computer'
-NO_PRINTER = 'No label printer this server knows answers at this address, name others in PRINTERS'
+NO_PRINTER = 'No label printer this server knows answers at this address'
 NO_IPP = 'No printer answers at this address, check the path, e.g., /ipp/print'
 QUEUES = 'Give the address of one printer, e.g., ipp://<host>:631/printers/<name>'
 NAME_REFUSED = 'A name has up to 40 letters and digits, also spaces, dots, hyphens and underscores between them'
@@ -65,9 +65,9 @@ MESSAGES = (NOT_AN_ADDRESS, BLUETOOTH, PRINT_PORT, RAW_PORT, OFF, ONLY_LOCAL, NE
 _REFUSALS = {'off': OFF, 'outside': ONLY_LOCAL, 'never': NEVER, 'unknown': UNKNOWN_NAME}
 # What the Settings tell of each mode
 ALLOWS = {
-    'local': 'Only printers in your local network can be added (ADD_PRINTERS).',
-    'any': 'Printers in your network and elsewhere on the internet can be added (ADD_PRINTERS).',
-    'off': 'Adding printers is switched off on this server, printers added before are not used (ADD_PRINTERS).',
+    'local': 'Only printers in your local network can be added.',
+    'any': 'Printers in your network and elsewhere on the internet can be added.',
+    'off': 'Adding printers is switched off on this server, printers added before are not used.',
 }
 
 

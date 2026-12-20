@@ -26,7 +26,7 @@ NAT64 = ipaddress.ip_network('64:ff9b::/96')
 METADATA = tuple(ipaddress.ip_address(address) for address in (
     '169.254.169.254', '169.254.170.2', '100.100.100.200', 'fd00:ec2::254'))
 
-NOT_ALLOWED = 'The address of the printer is not allowed on this server (ADD_PRINTERS)'
+NOT_ALLOWED = 'The address of the printer is not allowed on this server'
 # A connection tries this many addresses, the first of each family first:
 # a name may resolve to dozens, each would hold the thread for its timeout
 MAX_ADDRESSES = 2
