@@ -389,7 +389,7 @@ def test_advanced_changes_reach_the_preview(editor):
 
 
 def test_open_a_saved_label(editor):
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.click('.tpl-nav [data-cat="saved"]')
     # Its thumbnail was its preview, the editor shows it without asking again
     editor.click('.thumb:has-text("TODO List")')

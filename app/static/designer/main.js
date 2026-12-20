@@ -28,14 +28,20 @@ views.scan = (el, name) => renderScan(el, name);
 // --- Routing ---------------------------------------------------------------------
 
 const viewOf = () => (location.hash.replace(/^#/, '').split(/[/?]/)[0]) || 'edit';
+// Templates is a dialog over the editor, its tab is on while it is open
+function markTabs() {
+    const tab = viewOf() === 'settings' ? 'settings' : $('#layer:not([hidden]) .tpl') ? 'templates' : 'edit';
+    $$('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
+}
 // The scan station listens to the keys only while it is shown
 let station = null;
 function route() {
+    // Read first: the dialog open goes, and with it a dialog named in the address
+    const view = viewOf(), [path, query] = location.hash.replace(/^#/, '').split('?');
     closeLayer(true);
     closePop();
     if (station) { station.stop(); station = null; }
-    const view = viewOf();
-    $$('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === (view === 'settings' ? 'settings' : 'edit')));
+    markTabs();
     // On the phone the gear is the way to the settings and back
     $('#gear').classList.toggle('on', view === 'settings');
     $('#gear').href = view === 'settings' ? '#edit' : '#settings';
@@ -47,7 +53,6 @@ function route() {
         return;
     }
     // #templates/<group>, #fill/<name>?Blank=value and #scan/<name>
-    const [path, query] = location.hash.replace(/^#/, '').split('?');
     const arg = path.split('/').slice(1).join('/');
     let decoded = arg;
     try { decoded = decodeURIComponent(arg); } catch (e) { }
@@ -457,6 +462,13 @@ function bindTop() {
     hooks.templates = () => openTemplates();
     mountGallery({ openEditor });
     addEventListener('hashchange', route);
+    // Opened in place, as from the search: the address and history stay as they are
+    $('#tabs [data-tab="templates"]').onclick = e => {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        inEditor(openTemplates);
+    };
+    new MutationObserver(markTabs).observe($('#layer'), { childList: true, attributes: true, attributeFilter: ['hidden'] });
 }
 
 // The label designer works without the internet: a link to a page there,
