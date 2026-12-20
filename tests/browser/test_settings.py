@@ -182,6 +182,9 @@ def test_the_tape_is_set_only_where_the_printer_does_not_report_it(designer, ser
     assert 'does not report its tape' in unreported.inner_text()
     # The QL-1100 has no "Dense", half cuts or chain printing
     assert unreported.locator('[data-k="quality"]').all_inner_texts() == ['Fast', 'Quality']
+    quality = '.set-stack:has([data-k="quality"]) small'
+    assert reported.locator(quality).inner_text() == 'Fast is quicker, Dense darker and slower. The same for all printers.'
+    assert unreported.locator(quality).inner_text() == 'Fast is quicker, a little less sharp. The same for all printers.'
     assert unreported.locator('[data-k="half_cut"], [data-k="chain"]').count() == 0
     with designer.expect_response('**/api/settings') as answer:
         designer.select_option('[data-card="1"] select[data-k="label_size"]', '29')

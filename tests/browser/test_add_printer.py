@@ -35,8 +35,8 @@ def test_a_shared_printer_is_added_printed_on_and_removed(designer, app, shared,
     address = 'usbip://127.0.0.1'
     open_settings(designer)
     designer.wait_for_selector('#setAdd:not([hidden]) #addAddress')
-    assert adding.ALLOWS['local'] in designer.inner_text('#setAdd')
-    assert '://' not in designer.inner_text('#setAdd')
+    shown = designer.inner_text('#setAdd')
+    assert adding.ALLOWS['local'] in shown and '://' not in shown and 'ADD_PRINTERS' not in shown
     assert designer.get_attribute('#addAddress', 'placeholder') == 'e.g. 192.168.1.50'
     designer.click('#addAddress')
     designer.keyboard.type('127.0.0.1')

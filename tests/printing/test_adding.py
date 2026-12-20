@@ -1,16 +1,19 @@
 """What answers at the address of a printer to be added in the Settings,
 asked without sending anything to the port it prints on before it is known
 as a printer of a model this server prints on."""
+import re
 import socket
 import threading
 import time
 
 import pytest
 
+from app import ENV_OVERRIDES
 from app.labeldesigner import adding, ipp
 from app.labeldesigner.drivers import ipp as other, reach, told_model, usbip
 from app.labeldesigner.drivers.brother import network
 from app.labeldesigner.drivers.vc500w import protocol as vc500w
+from config import Config
 from tests.helpers import within
 from tests.printing.test_ipp import attribute, fake_printer, fixture, response  # noqa: F401
 from tests.printing.test_other_printer import FakePrinter, printer_attributes
@@ -322,6 +325,15 @@ def test_addresses_the_mode_refuses_are_not_asked(names, host, resolved, mode, r
         adding.identify(f'usbip://printer.test:{host.port}', mode)
     assert str(refused.value) == refusal
     assert host.connections == []
+
+
+def test_texts_of_adding_name_no_setting():
+    # Settings are for whoever runs the server, docs/setup.md explains them. The
+    # refusals of addresses a request names keep them for API and MCP readers.
+    api_only = (adding.NAMED_OFF, adding.NAMED_OUTSIDE, adding.NAMED_NEVER)
+    settings = {name for name in vars(Config) if name.isupper()} | set(ENV_OVERRIDES)
+    texts = [text for text in (*adding.MESSAGES, *adding.ALLOWS.values(), reach.NOT_ALLOWED) if text not in api_only]
+    assert not [text for text in texts if settings & set(re.findall(r'[A-Z][A-Z0-9_]+', text))]
 
 
 def test_any_takes_a_name_that_resolves_outside_too(names, host):  # noqa: F811
