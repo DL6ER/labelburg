@@ -14,7 +14,7 @@ from app.labeldesigner.drivers.brother import DRIVER, labels_td, network, usb
 from app.labeldesigner.drivers.brother.commands import Raster
 from app.labeldesigner.drivers.brother.raster import convert
 from app.labeldesigner.label_names import label_printers, length_limits
-from tests.helpers import EXAMPLE_FORMDATA, make_client, outcome, without_status
+from tests.helpers import EXAMPLE_FORMDATA, make_client, outcome, route_table, without_status
 from app.labeldesigner import ipp
 from tests.printing.test_ipp import attribute, response, state
 from tests.printing.test_snmp import agent, fake_printer, query  # noqa: F401
@@ -1210,6 +1210,28 @@ def test_a_printer_on_two_interfaces_is_found_by_its_mac_address(monkeypatch, tm
                    '192.0.2.6 0x1 0x0 00:00:00:00:00:00 * eth0\n')
     # Of an entry not complete the kernel knows no address
     assert devices.hardware_addresses() == {'192.0.2.5': {f'{network.MAC_ADDRESS_PREFIXES[0]}:00:00:01', '02:00:00:00:00:01'}}
+
+
+def test_an_address_the_kernel_sends_through_a_gateway_is_not_on_the_local_network(monkeypatch, tmp_path):
+    # E.g. the one of the local link a printer had before DHCP, which stays in the ARP table
+    arp = tmp_path / 'arp'
+    monkeypatch.setattr(devices, 'ARP_TABLE', str(arp))
+    rows = [('169.254.7.7', 'eth0'), ('192.168.1.94', 'eth0'), ('192.168.1.95', 'wlan0'), ('192.168.1.200', 'eth0'),
+            ('192.168.1.201', 'eth0'), ('10.1.2.3', 'eth0'), ('172.16.0.5', 'wg0')]
+    arp.write_text('IP address HW type Flags HW address Mask Device\n'
+                   + ''.join(f'{address} 0x1 0x2 00:80:77:00:00:{i:02x} * {device}\n' for i, (address, device) in enumerate(rows)))
+    # The most specific route of the lowest metric counts, on the interface of the entry
+    monkeypatch.setattr(devices, 'ROUTE_TABLE', route_table(
+        tmp_path, ('eth0', '0.0.0.0', '192.168.1.1', '0.0.0.0', 100), ('wlan0', '192.168.1.0', '0.0.0.0', '255.255.255.0', 600),
+        ('eth0', '192.168.1.0', '0.0.0.0', '255.255.255.0', 100), ('eth0', '192.168.1.192', '192.168.1.1', '255.255.255.192', 100),
+        ('eth0', '192.168.1.201', '0.0.0.0', '255.255.255.255', 100), ('eth0', '10.0.0.0', '0.0.0.0', '255.0.0.0', 600),
+        ('eth0', '10.0.0.0', '192.168.1.1', '255.0.0.0', 100)))
+    assert sorted(devices.hardware_addresses()) == ['172.16.0.5', '192.168.1.201', '192.168.1.94', '192.168.1.95']
+    # Where no route of the main table leads, another table may, and without a routing table all stay
+    monkeypatch.setattr(devices, 'ROUTE_TABLE', route_table(tmp_path, ('eth0', '192.168.2.0', '0.0.0.0', '255.255.255.0', 100)))
+    assert len(devices.hardware_addresses()) == len(rows)
+    monkeypatch.setattr(devices, 'ROUTE_TABLE', str(tmp_path / 'none'))
+    assert len(devices.hardware_addresses()) == len(rows)
 
 
 def test_a_printer_forgotten_is_not_known_by_a_device(monkeypatch, tmp_path):

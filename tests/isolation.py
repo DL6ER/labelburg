@@ -16,6 +16,7 @@ def isolate(patch, folder: str):
     # nor discovered.
     # Tests of USB detection fake the devices they need.
     patch(devices, 'ARP_TABLE', os.devnull)
+    patch(devices, 'ROUTE_TABLE', os.devnull)
     # Nor its printers on /dev/usb
     patch(printer, 'USB_PRINTER_DEVICES', [])
     # Nor are the device IDs of its USB printers read

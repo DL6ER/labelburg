@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import socket
+import struct
 import threading
 import time
 from typing import Union
@@ -90,6 +91,23 @@ def make_client(tmp_path, empty_repo: bool = False, model: Union[str, None] = No
 
 
 TEXT = json.dumps([{'font': 'DejaVu Sans,Book', 'text': 'Test', 'size': '40', 'align': 'center'}])
+
+
+def route_table(folder, *routes):
+    """A file of the IPv4 routes as /proc/net/route tells them, each one as
+    (interface, destination, gateway, mask, metric), up, through the gateway
+    unless it is 0.0.0.0, to a host where the mask is 255.255.255.255."""
+    def hexed(address):
+        return format(struct.unpack('=I', socket.inet_aton(address))[0], '08X')
+
+    def flags(gateway, mask):
+        return 0x1 | (0x2 if gateway != '0.0.0.0' else 0) | (0x4 if mask == '255.255.255.255' else 0)
+    table = os.path.join(folder, 'route')
+    with open(table, 'w') as file:
+        file.write('Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n' + ''.join(
+            f'{interface}\t{hexed(destination)}\t{hexed(gateway)}\t{flags(gateway, mask):04X}\t0\t0\t{metric}\t{hexed(mask)}\t0\t0\t0\n'
+            for interface, destination, gateway, mask, metric in routes))
+    return table
 
 
 def photo_like(size=(300, 200)) -> Image.Image:
