@@ -13,8 +13,23 @@ from dataclasses import dataclass
 
 from . import devices, transports
 
+# How long a printer stays on unused as it is told, in minutes or never, see
+# Driver.switch_off()
+SWITCH_OFF = ('never', '10', '20', '30', '40', '50', '60')
+# Of a printer that answers it holds another than it was told, and of one
+# that may hold it or not
+SWITCH_OFF_NOT_TAKEN = 'The printer did not take when to switch off'
+SWITCH_OFF_UNSURE = 'The printer may not have taken when to switch off, choose it again'
+
 # Printers on USB, also shared over USB/IP, and through usblp
 _USB = re.compile(r'(usb|usbip|file)://|/dev/')
+
+
+def on_usb(device: str) -> bool:
+    """Whether a printer is on USB, also shared over USB/IP."""
+    return bool(_USB.match(device or ''))
+
+
 # The last answer of each printer on Bluetooth and when it was asked, by
 # devices.lock_key(), see Driver.bluetooth_status()
 _last_answers: dict[str, tuple[float, dict]] = {}
@@ -217,13 +232,27 @@ class Driver:
         has two rolls to print on, the one chosen in its settings (side),
         the model it is shown as, see shown_as, empty for none, of one
         without a cutter here, whether it cuts as it is set up itself,
-        whether it prints sheets of labels, an office printer, and whether
-        its cutter is an option, attached as its settings say (cutter)."""
+        whether it prints sheets of labels, an office printer, whether its
+        cutter is an option, attached as its settings say (cutter), the
+        choices of SWITCH_OFF of how long it stays on unused it is told, see
+        switch_off(), none where it is not, and what keeps it on all the
+        same: wifi or network (also Bluetooth), empty for nothing
+        (stays_on_while)."""
         return {'qualities': ['fast', 'quality'], 'high_res': False, 'cutter': True, 'manual_cutter': False,
                 'cuts_each': False, 'half_cut': False, 'chain': False, 'feed_waste': False, 'colors': self.colors(model),
                 'never_cut': '', 'leaves_turned': False, 'lead_mm': 0, 'vendor': self.vendor, 'calibration': False,
                 'sensing': False, 'two_rolls': False, 'shown_as': self.shown_as.get(model, ''), 'cut_on_printer': False,
-                'sheets': False, 'cutter_option': False}
+                'sheets': False, 'cutter_option': False, 'switch_off': [], 'stays_on_while': ''}
+
+    def switch_off(self, device: str, model: str, minutes: int | None):
+        """Tell a printer of the model whose capabilities name switch_off to
+        switch itself off after minutes unused, never for None, one of its
+        choices. It keeps that. Raises OSError where it cannot be told,
+        devices.Refused with SWITCH_OFF_NOT_TAKEN where it answers it holds
+        another, with SWITCH_OFF_UNSURE where it may hold it or not,
+        ValueError where its answer cannot be read or it is not told on its
+        connection."""
+        raise NotImplementedError
 
     def device_refused(self, device: str, model: str) -> str:
         """Why the driver does not print on a printer of the model at device,
@@ -282,7 +311,7 @@ class Driver:
         network takes the network, one on Bluetooth otherwise the radio."""
         if (device or '').startswith('bt://'):
             return self.keeps_connection(device, model) and not devices.saves_energy(device)
-        return bool(_USB.match(device or ''))
+        return on_usb(device)
 
     def resolution_problem(self, model: str, high_res: bool) -> str:
         """Why the model cannot print at the resolution, or an empty string."""

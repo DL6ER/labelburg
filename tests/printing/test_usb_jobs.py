@@ -251,6 +251,18 @@ def test_every_label_of_a_job_is_confirmed_as_reported(clock, monkeypatch, messa
     assert clock.now - start == pytest.approx(sum(delay for delay, _ in messages), abs=0.1)
 
 
+def test_a_late_answer_to_a_setting_is_none_of_the_job(clock, monkeypatch):
+    # e.g. when to switch off, asked before and not answered in time: no label confirmed by it
+    late = bytearray(status(0xF0))
+    late[30] = 3
+    messages = [(delay, bytes.fromhex(message)) for delay, message in QL800_ONE_LABEL]
+    fake = FakePrinter(clock, messages[:2] + [(0, bytes(late))] + messages[2:])
+    monkeypatch.setitem(usb._setting_unanswered, devices.lock_key('file:///dev/usb/lp0'), clock.now)
+    info = send(monkeypatch, fake, [80])
+    assert (info['did_print'], info['confirmed'], info['printer_state']['status_type']) == (True, 1, 'Phase change')
+    assert devices.lock_key('file:///dev/usb/lp0') not in usb._setting_unanswered
+
+
 def test_labels_reported_while_the_job_is_written(clock, monkeypatch):
     # A QL-700 confirmed 2 of 12 labels, the messages of the others came while
     # the job was written and were never read

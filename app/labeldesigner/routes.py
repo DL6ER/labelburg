@@ -27,8 +27,9 @@ from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from . import drivers
 from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, transports, usbip
 from .drivers.devices import flock_within, look_again
-from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICTURE_NOT_MADE, Drawn, PrinterQueue, clear_demo_pictures, configured_printers, cut_shortest, demo_picture, device_state,
-                      demo_epoch, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer, unknown_printers)
+from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, NOT_SWITCHED_LOGGED, PICTURE_GONE, PICTURE_NOT_MADE, SWITCHED_NOT_KEPT, Drawn, PrinterQueue, clear_demo_pictures, configured_printers, cut_shortest, demo_picture, device_state,
+                      demo_epoch, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer,
+                      switch_off as tell_switch_off, unknown_printers)
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
 from .dates import LANGUAGES as DATE_LANGUAGES
@@ -334,6 +335,9 @@ except ImportError:
 # Labels are put in place one after the other, so that a new one is not
 # saved under a name that another request has just taken
 _SAVING = threading.Lock()
+# One change of when a printer switches off at a time, told and kept alike,
+# by its lock key, see _one_switch_off()
+_switching: dict[str, threading.Lock] = {}
 # Seconds to wait for another request putting labels in place, e.g. one held
 # up on a slow network share
 SAVE_LOCK_TIMEOUT = 10
@@ -2934,18 +2938,44 @@ def printer_settings_route():
             return jsonify(_settings_told(_settings_read(), device, model))
         # Checked against the model the prints use
         device, model = _resolved_printer(*requested)
-        changes = printer_settings.checked(values, model, is_simulation(device), drivers.for_model(model).keeps_connection(device, model))
+        changes = printer_settings.checked(values, model, is_simulation(device),
+                                           drivers.for_model(model).keeps_connection(device, model), _own_caps(device, model, {}))
         repo = _get_repo_dir()
-        with _saving(repo):
-            # As of the settings read here, see _settings_read()
-            saves = _saves
-            data = printer_settings.changed(_kept_settings(changing=True), device, changes)
-            if printer_settings.DEMO_MODEL in changes:
-                model = _demo_model(data)
-                data = printer_settings.fitted(data, device, model, current_app.config['LABEL_DEFAULT_SIZE'])
-            _write_atomically(os.path.join(repo, printer_settings.FILE),
-                              json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
-            _note_saving_energy(data)
+        switch_off = changes.get('switch_off')
+        with _one_switch_off(device, switch_off) as turn:
+            if not turn:
+                return _fail(BRIEFLY_BUSY, 503)
+            if switch_off:
+                # Refused untold where it could not be kept, e.g. one printer too many
+                printer_settings.changed(_kept_settings(changing=True), device, changes)
+            # Told first, outside the lock of the saves, which the printer may
+            # hold up; it keeps it, the others are kept whatever it answers
+            problem = tell_switch_off(device, model, switch_off) if switch_off else ''
+            told = switch_off and not problem and not is_simulation(device)
+            if problem:
+                changes.pop('switch_off')
+            try:
+                if changes:
+                    with _saving(repo):
+                        # As of the settings read here, see _settings_read()
+                        saves = _saves
+                        data = printer_settings.changed(_kept_settings(changing=True), device, changes)
+                        if printer_settings.DEMO_MODEL in changes:
+                            model = _demo_model(data)
+                            data = printer_settings.fitted(data, device, model, current_app.config['LABEL_DEFAULT_SIZE'])
+                        _write_atomically(os.path.join(repo, printer_settings.FILE),
+                                          json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
+                        _note_saving_energy(data)
+            except (LabelsBusy, printer_settings.Broken, OSError, ValueError) as e:
+                if not told:
+                    raise
+                current_app.logger.warning('%s took when to switch off, but the settings were not saved: %s', device, e)
+                return _fail(SWITCHED_NOT_KEPT, 500)
+        if problem:
+            kept = {'settings': _settings_told((data, saves), device, model)} if changes else {}
+            # A text that is not listed is no invalid input
+            message = refusals.message(RuntimeError(problem), NOT_SWITCHED_LOGGED)
+            return make_response(jsonify({'success': False, 'message': message, **kept}), 503 if problem in (BUSY, BRIEFLY_BUSY) else 502)
     except LabelsBusy:
         return _busy()
     except printer_settings.Broken:
@@ -2965,6 +2995,25 @@ def printer_settings_route():
     # The demo printer of another model prints as it, on the labels it takes
     shown = {'model': model, 'takes': tape.takes(model)} if printer_settings.DEMO_MODEL in changes else {}
     return jsonify({'success': True, 'settings': settings, 'tape': tape.describe(loaded), **shown, **_calibration_kind(model, loaded.id)})
+
+
+@contextlib.contextmanager
+def _one_switch_off(device: str, switch_off: str | None):
+    """Whether it is the turn of a change of when the printer at device
+    switches off, one at a time in this process, the one worker of the server
+    (docker-entrypoint.sh), the printer then keeps what is kept here; any
+    other change at once. Not where another takes longer than
+    SAVE_LOCK_TIMEOUT."""
+    if not switch_off:
+        yield True
+        return
+    lock = _switching.setdefault(devices.lock_key(device), threading.Lock())
+    turn = lock.acquire(timeout=SAVE_LOCK_TIMEOUT)
+    try:
+        yield turn
+    finally:
+        if turn:
+            lock.release()
 
 
 def _label_settings() -> dict:

@@ -9,7 +9,25 @@ import struct
 import packbits
 from PIL import Image
 
-from .models import HALF_CUTTERS, MODELS, TD_PRINTERS
+from .models import HALF_CUTTERS, MODELS, TD_PRINTERS, TOLD_ALONE, TWO_TIMERS
+
+# Brother's Printer Setting Tool sends a setting it writes or asks for between
+# these: ESC @ and ESC i a 01 (raster mode) before, ESC i a FF after, following
+# ESC ~ S where it wrote one
+SETTING_START = b'\x1b\x40\x1b\x69\x61\x01'
+SET_END = b'\x1b\x7e\x53\x1b\x69\x61\xff'
+ASKED_END = b'\x1b\x69\x61\xff'
+
+
+def switch_off_commands(model: str, value: int) -> tuple[bytes, bytes | None]:
+    """How a printer of the model is told to switch itself off after value
+    times 10 minutes unused, 0 never, and asked for it, as Brother's Printer
+    Setting Tool does: ESC i U A 00 value and ESC i U A 01, each with 00 for
+    the timer of the AC adapter after the 00 or 01 where it has two, see
+    TWO_TIMERS. One of TOLD_ALONE is not asked, see usb.send_setting()."""
+    timer = b'\x00' if model in TWO_TIMERS else b''
+    ask = None if model in TOLD_ALONE else b'\x1b\x69\x55\x41\x01' + timer
+    return b'\x1b\x69\x55\x41\x00' + timer + bytes([value]), ask
 
 
 class RasterError(Exception):

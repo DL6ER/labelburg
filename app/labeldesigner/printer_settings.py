@@ -16,6 +16,7 @@ import re
 
 from .dates import LANGUAGES as DATE_LANGUAGES
 from .drivers import MODELS, devices, for_model
+from .drivers.base import SWITCH_OFF
 from .drivers.devices import device_id_fields, lock_key, usb_device_id
 from .drivers.diecut import SENSINGS
 from .label_names import check_cut, check_label_size
@@ -26,7 +27,7 @@ FILE = '.printers.json'
 # The same for every printer
 COMMON = ('quality',)
 # Of each printer
-OWN = ('label_size', 'cut', 'half_cut', 'chain', 'leaves_first', 'sensing', 'side', 'save_energy', 'cut_lines', 'cutter')
+OWN = ('label_size', 'cut', 'half_cut', 'chain', 'leaves_first', 'sensing', 'side', 'save_energy', 'cut_lines', 'cutter', 'switch_off')
 QUALITIES = ('quality', 'high', 'fast')
 CUTS = ('each', 'last', 'none')
 ENDS = ('top', 'bottom')
@@ -45,7 +46,8 @@ DEMO = 'simulation'
 
 SETTINGS_MESSAGE = ('settings are label_size, cut (each, last or none), half_cut, chain and cut_lines (0 or 1), '
                     'leaves_first (top or bottom), sensing (gap, mark or endless), side (left or right), save_energy '
-                    '(0 or 1, where the connection is kept) and cutter (1 attached or 0) of a printer, demo_model (a '
+                    f'(0 or 1, where the connection is kept), cutter (1 attached or 0) and switch_off ({", ".join(SWITCH_OFF[:-1])} '
+                    f'or {SWITCH_OFF[-1]} minutes unused, set in the printer) of a printer, demo_model (a '
                     'supported model) of the demo printer simulation, and quality (quality, high or fast), an empty value '
                     'removes one')
 # Of a printer that is not told how it finds its labels, see Driver.capabilities()
@@ -54,6 +56,10 @@ NO_SENSING = 'This printer finds the start of each label by itself'
 NO_SIDES = 'This printer has one roll'
 # Of a printer whose cutter is no option, see Driver.capabilities()
 NO_CUTTER_OPTION = 'This printer has no cutter to attach'
+# Of a printer that is not told when to switch off, see Driver.switch_off()
+NO_SWITCH_OFF = 'This printer is not told when to switch itself off'
+# Of one that switches itself off after 60 minutes at most
+NO_NEVER = 'This printer cannot be told to stay on'
 # Of an office printer, which prints a sheet as it lies
 NO_ENDS = 'An office printer prints each sheet as it lies'
 TOO_MANY_PRINTERS = f'Settings are kept for at most {MAX_PRINTERS} printers'
@@ -219,6 +225,8 @@ def _settings(data: dict, printer: str, model: str | None) -> dict:
         settings.pop('side', None)
     if settings.get('cutter') not in ('0', '1') or caps is not None and not caps.get('cutter_option'):
         settings.pop('cutter', None)
+    if settings.get('switch_off') not in (SWITCH_OFF if caps is None else caps.get('switch_off', ())):
+        settings.pop('switch_off', None)
     if caps is not None and caps.get('sheets'):
         settings.pop('leaves_first', None)
     kept = own.get(CONTINUE_AT) if isinstance(own, dict) else None
@@ -240,10 +248,13 @@ def saving_energy(data: dict) -> frozenset:
                      if device.lower().startswith('bt://'))
 
 
-def checked(changes: dict, model: str, demo: bool = False, keeps_connection: bool = False) -> dict:
+def checked(changes: dict, model: str, demo: bool = False, keeps_connection: bool = False,
+            own_caps: dict | None = None) -> dict:
     """The changes as kept, ValueError for one the printer model cannot take.
     The demo printer takes a model too, the others are checked for it. Only
-    a printer whose connection is kept saves energy."""
+    a printer whose connection is kept saves energy. own_caps: what the
+    printer told of itself beyond its model, e.g. that it is not told when to
+    switch off on its connection, see Driver.device_capabilities()."""
     named = COMMON + OWN + ((DEMO_MODEL,) if demo else ())
     if not changes or any(name not in named or not isinstance(value, str) for name, value in changes.items()):
         raise ValueError(SETTINGS_MESSAGE)
@@ -286,6 +297,14 @@ def checked(changes: dict, model: str, demo: bool = False, keeps_connection: boo
                 raise ValueError(SETTINGS_MESSAGE)
             if not cutter_option(model):
                 raise ValueError(NO_CUTTER_OPTION)
+        elif name == 'switch_off':
+            offered = {**_caps(model), **(own_caps or {})}.get('switch_off')
+            if value not in SWITCH_OFF:
+                raise ValueError(SETTINGS_MESSAGE)
+            if not offered:
+                raise ValueError(NO_SWITCH_OFF)
+            if value not in offered:
+                raise ValueError(NO_NEVER if value == 'never' else SETTINGS_MESSAGE)
         elif value not in QUALITIES:
             raise ValueError(SETTINGS_MESSAGE)
     return changes
@@ -353,7 +372,8 @@ def fitted(data: dict, device: str, model: str, default_size: str) -> dict:
     it or its paper, else the one it is assumed to have, see
     tape.assumed_size(). A cutting the model cannot do is left out, as how
     the printer finds its labels where the model is not told, a roll where
-    it has one, and which end leaves first of an office printer."""
+    it has one, when it switches off where it is not told, and which end
+    leaves first of an office printer."""
     printer = _key(data, device)
     own = data['printers'].get(printer)
     own = dict(own) if isinstance(own, dict) else {}
@@ -367,6 +387,8 @@ def fitted(data: dict, device: str, model: str, default_size: str) -> dict:
         own.pop('side', None)
     if not caps.get('cutter_option'):
         own.pop('cutter', None)
+    if own.get('switch_off') not in caps.get('switch_off', ()):
+        own.pop('switch_off', None)
     if caps.get('sheets'):
         own.pop('leaves_first', None)
     data['printers'][printer] = own
@@ -378,10 +400,10 @@ def for_printing(kept: dict, model: str, values: dict) -> dict:
     in kept, its settings as of_printer() gives them: 600 dpi and fast
     printing only where the model prints them. How the printer finds its
     labels, its roll and its cutter go to the job, see PrinterQueue.sensing,
-    side and cutter."""
+    side and cutter; when it switches off is set in the printer."""
     def named(name):
         return any(values.get(k) not in (None, '') for k in NAMED_BY.get(name, (name,)))
-    taken = {name: kept[name] for name in OWN if name in kept and name not in ('sensing', 'side', 'cutter') and not named(name)}
+    taken = {name: kept[name] for name in OWN if name in kept and name not in ('sensing', 'side', 'cutter', 'switch_off') and not named(name)}
     if 'quality' in kept and not named('quality'):
         caps = for_model(model).capabilities(model)
         taken['high_res'] = '1' if kept['quality'] == 'high' and caps['high_res'] else '0'

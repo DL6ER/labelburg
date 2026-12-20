@@ -8,12 +8,14 @@ import logging
 import re
 
 from .. import devices, diecut, progress, usbip
-from ..base import Driver, Told
+from ..base import SWITCH_OFF, SWITCH_OFF_NOT_TAKEN, SWITCH_OFF_UNSURE, Driver, Told, on_usb
 from ..labels import Color, FormFactor
 from . import labels as tables, labels_td, names, network, raster, usb
+from .commands import switch_off_commands
 from .models import (AUTO_CUTTERS, HALF_CUTTERS, MIN_PRINT_LENGTH, MIN_PTOUCH_PRINT_LENGTH, MODELS, PTOUCH_BESIDES, QL_BESIDES,
-                     QUALITY_SLOWER, RED_SPEED, SHOWN_AS, TD_PRINTERS, TUBE_TOO_LONG, UNNAMED_ON_BLUETOOTH, length_problem,
+                     QUALITY_SLOWER, RED_SPEED, SHOWN_AS, SWITCH_OFF_MODELS, TD_PRINTERS, TUBE_TOO_LONG, TWO_TIMERS, UNNAMED_ON_BLUETOOTH, length_problem,
                      longest_label, named, resolution_problem, tube_lines)
+from .status import reported_texts
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,21 @@ def _without_bluetooth(device: str, model: str):
     contacting it, as a device file that is not there."""
     if device.startswith('bt://') and not getattr(MODELS.get(model), 'bluetooth', False):
         raise FileNotFoundError(errno.ENOENT, 'No such file or directory', device)
+
+
+def _told_switch_off(device: str, model: str) -> bool:
+    """Whether a printer is told when to switch off: of SWITCH_OFF_MODELS on
+    USB, also shared over USB/IP; on a network or Bluetooth it stays on all
+    the same."""
+    return model in SWITCH_OFF_MODELS and on_usb(device)
+
+
+def _switch_off(model: str) -> list[str]:
+    """How long a printer of the model is told to stay on unused, of
+    SWITCH_OFF: not never where it has two timers, see TWO_TIMERS."""
+    if model not in SWITCH_OFF_MODELS:
+        return []
+    return [choice for choice in SWITCH_OFF if choice != 'never' or model not in TWO_TIMERS]
 
 
 def _named(state: dict, model: str) -> dict:
@@ -58,7 +75,7 @@ class BrotherRaster(Driver):
     bluetooth_names = {re.escape(model) + r'\d*': model for model, spec in MODELS.items()
                        if spec.bluetooth and model not in UNNAMED_ON_BLUETOOTH}
     bluetooth_kind = 'classic'
-    refusals = (*(length_problem(model) for model in MODELS), TUBE_TOO_LONG)
+    refusals = (*(length_problem(model) for model in MODELS), TUBE_TOO_LONG, *reported_texts())
 
     def model_of(self, device, device_id=None):
         if not isinstance(device, str):
@@ -153,11 +170,31 @@ class BrotherRaster(Driver):
                     high_res=not resolution_problem(model, True), cutter=cutting or each,
                     manual_cutter=not (cutting or each) and not td, cuts_each=each, half_cut=model in HALF_CUTTERS,
                     chain=ptouch and cutting, feed_waste=ptouch, cutter_option=MODELS[model].optional_cutter,
+                    switch_off=_switch_off(model),
+                    stays_on_while=SWITCH_OFF_MODELS.get(model, ''),
                     # The top of a label leaves a QL, P-touch or TD printer first
                     leaves_turned=True, **({'model_shown': SHOWN_AS[model]} if model in SHOWN_AS else {}))
 
     def resolution_problem(self, model, high_res):
         return resolution_problem(model, high_res)
+
+    def switch_off(self, device, model, minutes):
+        choice = str(minutes) if minutes else 'never'
+        if not _told_switch_off(device, model) or choice not in _switch_off(model):
+            raise ValueError(f'{device} is not told to switch off: {choice}')
+        value = minutes // 10 if minutes else 0
+        # Its status names the model; asked back, where it answers it holds what it was told
+        try:
+            held = usb.send_setting(*switch_off_commands(model, value), value, device, model)
+        except usb.Unsure as e:
+            logger.warning('%s may hold when to switch off or not: %s', device, e)
+            raise devices.Refused(SWITCH_OFF_UNSURE) from e
+        if held not in (None, value):
+            raise devices.Refused(SWITCH_OFF_NOT_TAKEN)
+
+    def device_capabilities(self, device, model):
+        # Not on a network or Bluetooth, see _told_switch_off(); the demo printer as one on USB
+        return {'switch_off': []} if model in SWITCH_OFF_MODELS and not (on_usb(device) or devices.is_demo(device)) else {}
 
     def keeps_connection(self, device, model):
         # On Bluetooth over transports.kept_rfcomm(), see RfcommPrinter

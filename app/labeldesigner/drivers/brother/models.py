@@ -197,6 +197,16 @@ HALF_CUTTERS = ('PT-E550W', 'PT-P750W', 'PT-P900', 'PT-P900W', 'PT-P950NW', 'PT-
 # They cut after each label: ptouch-print's chain command, which is to "Skip
 # final feed of label and any automatic cut", is not sent.
 AUTO_CUTTERS = ('PT-D610BT', 'PT-E560BT')
+# Told how long they stay on unused, with what keeps each on all the same: on
+# Wi-Fi, a network or Bluetooth "Auto Power Off is disabled" (User's Guide of
+# the QL-810W and QL-820NWB)
+SWITCH_OFF_MODELS = {'QL-700': '', 'QL-800': '', 'QL-810W': 'wifi', 'QL-820NWB': 'network'}
+# Of a timer each for the AC adapter and the battery, that of the AC adapter
+# told; they take 10 to 60 minutes, a QL-810W ignores never
+TWO_TIMERS = ('QL-810W', 'QL-820NWB')
+# Told a setting alone and not asked, as users sent it (brother_ql issue 50):
+# Brother's Printer Setting Tool 1.3.5 has no QL-700
+TOLD_ALONE = ('QL-700',)
 # Not found on Bluetooth by name, Brother's guides name none
 UNNAMED_ON_BLUETOOTH = ('PT-E310BT', 'PT-E560BT')
 
