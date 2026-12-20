@@ -4,7 +4,7 @@
 // used from anywhere by its link, tagged or removed.
 
 import {
-    $, $$, esc, icon, clone, debounce, toast, storeQuiet, S, C, L, sizeName, placed, fitsTape, allTags, hasTag, tagsOf,
+    $, $$, esc, icon, clone, debounce, toast, storeQuiet, S, C, L, sizeName, placed, fitsTape, toldSizes, lineOf, allTags, hasTag, tagsOf,
     savedItem, demoItem, itemDesign, thumbUrl, drawThumb, preview, defaults, blanksOf, fieldType, blankChoices, valuesNow,
     printJob, entryName, saveLabel, loadSaved, postJSON, post, openLayer, closeLayer, templateOf, dateFormat, baseDesign, setWide, originOf, savedNow,
     sheetNote, untold, loadPrinted, keptSub, printKeptAgain, announceKept, keptLabel, IMAGE_GONE, blankRequest, isPaper, takesSheets, maxCopies, onTape,
@@ -26,11 +26,20 @@ function savedWhen(mtime) {
     if (d.toDateString() === now.toDateString()) return 'today, ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     return d.toLocaleDateString([], d.getFullYear() === now.getFullYear() ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' });
 }
-export function savedSub(it) {
+function savedSub(it, told) {
     const s = S.saved.find(x => x.name === it.id);
     const when = s ? savedWhen(s.mtime) : '';
-    const what = placed(it.size) ? 'Made for ' + sizeName(it.size) : it.tags && it.tags.length ? it.tags.join(', ') : 'Saved label';
+    const what = lineOf(told(it), (it.tags || []).join(', ')) || 'Saved label';
     return what + (when ? ', saved ' + when : '');
+}
+// What is under the title of an item shown with others, told its size (see
+// toldSizes()); where groups are mixed a template keeps its group
+export function underTitle(it, told, mixed) {
+    if (it.kind === 'saved') return savedSub(it, told);
+    // The size never joins the message of a job that did not print
+    if (it.kind === 'printed') return ['failed', 'unknown'].includes(it.entry.state) ? it.sub : lineOf(told(it), it.sub);
+    if (it.kind === 'demo' && !mixed) return told(it) || it.sub || '';
+    return lineOf(it.sub, told(it));
 }
 
 // --- The typed text ------------------------------------------------------------
@@ -183,11 +192,11 @@ function gridItems() {
         items = (G.cat === 'all' ? demos : demos.filter(d => d.cat === G.cat)).map(demoItem);
         if (G.fitsOnly) items = items.filter(i => fitsTape(i.size)).concat(items.filter(i => !fitsTape(i.size)));
     }
-    return items.slice(0, 240);
+    return items;
 }
 
 // The labels printed, newest first, as Settings list them
-const printedItems = () => (G.printed || []).map(h => ({ kind: 'printed', id: h.id, title: h.title, sub: keptSub(h), entry: h }));
+const printedItems = () => (G.printed || []).map(h => ({ kind: 'printed', id: h.id, title: h.title, sub: keptSub(h), entry: h, size: h.label_size }));
 
 // Saved labels and those with the text typed are drawn here, ready-made
 // ones as typed and printed ones come from the server
@@ -200,11 +209,13 @@ function drawGrid() {
     const grid = $('#tplGrid');
     if (!grid) return;
     if ($('#tplNav [data-cat="typed"]') ? !G.typedCat : G.typedCat) { drawTemplates(); return; }
-    const items = shownItems = gridItems(), typed = typedLines().length > 0;
+    // Sizes told over all the group, also those after the cards shown
+    const all = gridItems(), items = shownItems = all.slice(0, 240), typed = typedLines().length > 0, told = toldSizes(all);
+    const mixed = G.typedCat || G.cat === 'all';
     const shot = (it, i) => it.kind === 'printed' ? (it.entry.preview ? previewImg(it.entry.preview, it.entry.label_size, ' loading="lazy" alt=""') : '')
         : it.kind === 'demo' && !typed ? previewImg(thumbUrl(it), it.size, ' loading="lazy" alt=""') : `<img alt="" data-thumb="${esc(i)}">`;
     grid.innerHTML = items.length ? items.map((it, i) => `<button type="button" class="thumb${G.sel && keyOf(G.sel) === keyOf(it) ? ' sel' : ''}" data-i="${esc(i)}"><span class="bed">${shot(it, i)}</span>
-        <b>${esc(it.title)}</b><small>${esc(it.kind === 'saved' ? savedSub(it) : placed(it.size) ? 'Made for ' + sizeName(it.size) : it.sub || '')}</small></button>`).join('')
+        <b>${esc(it.title)}</b><small>${esc(underTitle(it, told, mixed))}</small></button>`).join('')
         : `<p class="muted pad">${G.typedCat ? 'No template matches the text.' : G.cat === 'saved' ? 'Labels you save show up here.' : G.cat === 'printed' ? 'Labels you print show up here.' : 'No labels here.'}</p>`;
     grid.scrollTop = 0;
     $$('[data-thumb]', grid).forEach(img => { const it = items[+img.dataset.thumb]; drawThumb(img, it, typed ? typedThumb(it) : undefined); });
