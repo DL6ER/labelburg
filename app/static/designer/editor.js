@@ -9,7 +9,7 @@ import {
     fieldType, blankChoices, startOf,
     valuesNow, choicesMissing, printJob, entryName, printedActions, savedOf, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
-    loadSaved, roomFrom, isSheet, withTotal, cutsOneStrip, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount
+    loadSaved, roomFrom, isSheet, withTotal, cutsOneStrip, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount, layerOpen
 } from './core.js';
 import { paperLine, openSheet, sheetShown, chosenSheet, sheetHooks } from './sheet.js';
 import { mountField, renderField, markLine, focusLine, closePop } from './field.js';
@@ -18,9 +18,9 @@ import { swatchHTML, openColors, closeColors } from './colors.js';
 import { fontButton, openFontMenu, closeFontMenu, refreshFontMenu, hasItalic, familyLine, weightLine, widthLine, boldLine, italicLine } from './fontmenu.js';
 
 // Later parts of the editor register here: the toolbars of a code and an
-// image, adding them, files dropped or pasted on the page, the file or page
+// image, adding and removing them, files dropped or pasted on the page, the file or page
 // of several the preview shows (shown) and what a preview told (previewed)
-export const hooks = { toolbars: {}, addImage: null, addCode: null, files: null, shown: null, previewed: null };
+export const hooks = { toolbars: {}, remove: {}, addImage: null, addCode: null, files: null, shown: null, previewed: null };
 
 const ui = { pick: null, adv: false, last: null, full: null, grow: null, failed: false };
 export const editorUI = ui;
@@ -440,6 +440,15 @@ addEventListener('keydown', e => {
     if (sel.rangeCount && $('#field').contains(sel.anchorNode)) { sel.removeAllRanges(); $('#field').blur(); }
     unpick();
 }, true);
+// Delete or Backspace takes the picked image or code away, never typing
+addEventListener('keydown', e => {
+    if (!['Delete', 'Backspace'].includes(e.key) || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    const remove = ui.pick && hooks.remove[ui.pick.part], at = document.activeElement;
+    if (!remove || !$('#stage') || document.body.dataset.view !== 'edit' || layerOpen() || $('.menu, .chip-pop')) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName) || at.isContentEditable || at.closest('#adv')) return;
+    e.preventDefault();
+    remove();
+});
 
 function pick(p, fromLabel) {
     ui.pick = p;

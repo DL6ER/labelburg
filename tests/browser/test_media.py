@@ -233,6 +233,80 @@ def test_several_images_dropped_or_pasted(media, way):
     assert media.inner_text('#addImage') == '2 images'
 
 
+@pytest.mark.parametrize('key', ['Delete', 'Backspace'])
+def test_the_delete_key_removes_the_picked_image_or_code(media, key):
+    back = key == 'Backspace'
+    type_label(media, 'Box 7')
+    changed(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'photo.png', 'mimeType': 'image/png', 'buffer': png()}]))
+    # In the text, the key takes away a letter only
+    media.click('#picks .pk[data-part="line"][data-i="0"]')
+    media.keyboard.press('End' if back else 'Home')
+    changed(media, lambda: media.keyboard.press(key))
+    assert (design(media, 'print_type'), design(media, 'text')[0]['text']) == ('image', 'Box ' if back else 'ox 7')
+    # Nor while Advanced has the focus
+    media.click('#picks .pk[data-part="image"]')
+    media.wait_for_selector('#ltb [data-imode]')
+    media.click('#advBtn')
+    media.wait_for_selector('#adv:not([hidden])')
+    media.focus('#adv [data-close-adv]')
+    assert media.evaluate('() => labelEditor.editorUI.pick.part') == 'image'
+    media.keyboard.press(key)
+    assert design(media, 'print_type') == 'image'
+    media.click('#adv [data-close-adv]')
+    media.wait_for_selector('#adv', state='hidden')
+    media.click('#picks .pk[data-part="image"]')
+    media.wait_for_selector('#ltb [data-imode]')
+    request, _ = changed(media, lambda: media.keyboard.press(key))
+    assert (request['print_type'], design(media, 'image')) == ('text', None)
+    assert media.inner_text('#addImage') == 'Image'
+    media.click('#undo')
+    media.wait_for_function("() => labelEditor.S.edit.design.print_type === 'image'")
+    wait_for_preview(media)
+    # The code too, but not while its content is typed
+    changed(media, lambda: media.click('#addCode'))
+    media.keyboard.type('AB')
+    media.wait_for_function("() => labelEditor.S.edit.design.code_text === 'AB'")
+    wait_for_preview(media)
+    media.keyboard.press('End' if back else 'Home')
+    media.keyboard.press(key)
+    media.wait_for_function('t => labelEditor.S.edit.design.code_text === t', arg='A' if back else 'B')
+    wait_for_preview(media)
+    assert design(media, 'print_type') == 'image_qrcode_text'
+    media.click('#picks .pk[data-part="code"]')
+    media.wait_for_selector('#ltb [data-kind]')
+    request, _ = changed(media, lambda: media.keyboard.press(key))
+    assert request['print_type'] == 'image'
+    assert media.inner_text('#addCode') == 'Code'
+    # A part picked that is gone already changes nothing
+    media.evaluate("() => { labelEditor.editorUI.pick = { part: 'code' }; document.activeElement.blur(); }")
+    media.keyboard.press(key)
+    assert media.evaluate("() => [labelEditor.editorUI.pick.part, document.querySelector('#labelbox').classList.contains('busy')]") == ['code', False]
+
+
+def file_names(page) -> list:
+    return page.evaluate('() => [labelEditor.S.edit.design.image, ...(labelEditor.S.edit.design.more_images || [])].map(f => f.name)')
+
+
+def test_the_delete_key_removes_only_the_image_shown(media):
+    changed(media, lambda: media.set_input_files('#imageFile', files=[
+        {'name': name, 'mimeType': 'image/png', 'buffer': png(width, 100)} for name, width in [('one.png', 200), ('two.png', 100), ('three.png', 300)]]))
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 3")')
+    changed(media, lambda: media.click('#ltb [data-unit="1"]'))
+    media.click('#picks .pk[data-part="image"]')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("2 of 3")')
+    media.keyboard.press('Delete')
+    assert file_names(media) == ['one.png', 'three.png']
+    # Still picked, the next press takes the one shown then
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 2")')
+    wait_for_preview(media)
+    media.keyboard.press('Delete')
+    assert file_names(media) == ['three.png']
+    wait_for_preview(media)
+    media.wait_for_selector('#ltb [data-imode]')
+    request, _ = changed(media, lambda: media.keyboard.press('Delete'))
+    assert (request['print_type'], design(media, 'image')) == ('text', None)
+
+
 def test_a_light_image_offers_stronger_contrast(media):
     # The server tells so for light images on color tape
     def faint(route):

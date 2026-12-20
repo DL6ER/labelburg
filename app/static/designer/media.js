@@ -733,6 +733,9 @@ export function mountMedia(editor) {
     const { hooks } = ed;
     hooks.toolbars.code = codeBar;
     hooks.toolbars.image = imageBar;
+    hooks.remove.code = () => withCode(S.edit.design) && removeCode();
+    // Of several files the one shown
+    hooks.remove.image = () => withImage(S.edit.design) && removeFile(unitNow() ? unitNow().file : 0);
     hooks.addCode = addCode;
     hooks.addImage = addImage;
     hooks.files = readImages;
