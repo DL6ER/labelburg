@@ -234,7 +234,7 @@ def test_several_images_dropped_or_pasted(media, way):
 
 
 @pytest.mark.parametrize('key', ['Delete', 'Backspace'])
-def test_the_delete_key_removes_the_picked_image_or_code(media, key):
+def test_the_delete_key_keeps_its_meaning_while_typing(media, key):
     back = key == 'Backspace'
     type_label(media, 'Box 7')
     changed(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'photo.png', 'mimeType': 'image/png', 'buffer': png()}]))
@@ -243,26 +243,19 @@ def test_the_delete_key_removes_the_picked_image_or_code(media, key):
     media.keyboard.press('End' if back else 'Home')
     changed(media, lambda: media.keyboard.press(key))
     assert (design(media, 'print_type'), design(media, 'text')[0]['text']) == ('image', 'Box ' if back else 'ox 7')
-    # Nor while Advanced has the focus
+    # Nor while Advanced is open, the focus in it or nowhere
     media.click('#picks .pk[data-part="image"]')
     media.wait_for_selector('#ltb [data-imode]')
     media.click('#advBtn')
     media.wait_for_selector('#adv:not([hidden])')
-    media.focus('#adv [data-close-adv]')
     assert media.evaluate('() => labelEditor.editorUI.pick.part') == 'image'
-    media.keyboard.press(key)
-    assert design(media, 'print_type') == 'image'
+    for focus in ["document.querySelector('#adv [data-close-adv]').focus()", 'document.activeElement.blur()']:
+        media.evaluate(f'() => {focus}')
+        media.keyboard.press(key)
+        assert design(media, 'print_type') == 'image'
     media.click('#adv [data-close-adv]')
     media.wait_for_selector('#adv', state='hidden')
-    media.click('#picks .pk[data-part="image"]')
-    media.wait_for_selector('#ltb [data-imode]')
-    request, _ = changed(media, lambda: media.keyboard.press(key))
-    assert (request['print_type'], design(media, 'image')) == ('text', None)
-    assert media.inner_text('#addImage') == 'Image'
-    media.click('#undo')
-    media.wait_for_function("() => labelEditor.S.edit.design.print_type === 'image'")
-    wait_for_preview(media)
-    # The code too, but not while its content is typed
+    # Nor while the content of a code is typed
     changed(media, lambda: media.click('#addCode'))
     media.keyboard.type('AB')
     media.wait_for_function("() => labelEditor.S.edit.design.code_text === 'AB'")
@@ -272,6 +265,21 @@ def test_the_delete_key_removes_the_picked_image_or_code(media, key):
     media.wait_for_function('t => labelEditor.S.edit.design.code_text === t', arg='A' if back else 'B')
     wait_for_preview(media)
     assert design(media, 'print_type') == 'image_qrcode_text'
+
+
+@pytest.mark.parametrize('key', ['Delete', 'Backspace'])
+def test_the_delete_key_removes_the_picked_image_or_code(media, key):
+    type_label(media, 'Box 7')
+    changed(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'photo.png', 'mimeType': 'image/png', 'buffer': png()}]))
+    media.click('#picks .pk[data-part="image"]')
+    media.wait_for_selector('#ltb [data-imode]')
+    request, _ = changed(media, lambda: media.keyboard.press(key))
+    assert (request['print_type'], design(media, 'image')) == ('text', None)
+    assert media.inner_text('#addImage') == 'Image'
+    media.click('#undo')
+    media.wait_for_function("() => labelEditor.S.edit.design.print_type === 'image'")
+    wait_for_preview(media)
+    changed(media, lambda: media.click('#addCode'))
     media.click('#picks .pk[data-part="code"]')
     media.wait_for_selector('#ltb [data-kind]')
     request, _ = changed(media, lambda: media.keyboard.press(key))
@@ -287,24 +295,48 @@ def file_names(page) -> list:
     return page.evaluate('() => [labelEditor.S.edit.design.image, ...(labelEditor.S.edit.design.more_images || [])].map(f => f.name)')
 
 
-def test_the_delete_key_removes_only_the_image_shown(media):
+@pytest.mark.parametrize('way', ['key', 'menu'])
+def test_removing_the_image_takes_only_the_one_shown(media, way):
+    def remove():
+        if way == 'key':
+            media.keyboard.press('Delete')
+            return
+        media.click('#ltb [data-more]')
+        media.click('.media-menu [data-iremove]')
+        assert not media.query_selector('.media-menu')
     changed(media, lambda: media.set_input_files('#imageFile', files=[
         {'name': name, 'mimeType': 'image/png', 'buffer': png(width, 100)} for name, width in [('one.png', 200), ('two.png', 100), ('three.png', 300)]]))
     media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 3")')
     changed(media, lambda: media.click('#ltb [data-unit="1"]'))
     media.click('#picks .pk[data-part="image"]')
     media.wait_for_selector('#ltb [data-unitof]:text-is("2 of 3")')
-    media.keyboard.press('Delete')
+    remove()
     assert file_names(media) == ['one.png', 'three.png']
-    # Still picked, the next press takes the one shown then
+    # Still picked, the next one takes the one shown then
     media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 2")')
     wait_for_preview(media)
-    media.keyboard.press('Delete')
+    remove()
     assert file_names(media) == ['three.png']
     wait_for_preview(media)
     media.wait_for_selector('#ltb [data-imode]')
-    request, _ = changed(media, lambda: media.keyboard.press('Delete'))
+    request, _ = changed(media, remove)
     assert (request['print_type'], design(media, 'image')) == ('text', None)
+
+
+def test_the_image_shown_is_removed_while_the_files_are_counted_again(media):
+    changed(media, lambda: media.set_input_files('#imageFile', files=[
+        {'name': f'{name}.png', 'mimeType': 'image/png', 'buffer': png(width, 100)} for name, width in [('one', 200), ('two', 100), ('three', 300), ('four', 150)]]))
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 4")')
+    changed(media, lambda: media.click('#ltb [data-unit="-1"]'))
+    media.wait_for_selector('#ltb [data-unitof]:text-is("4 of 4")')
+    media.click('#ltb [data-more]')
+    # Until the preview answers, the files left are not counted
+    release = holding(media, lambda: media.click('.media-menu [data-unfile="0"]'))
+    media.click('.media-menu [data-unfile="0"]')
+    media.click('.media-menu [data-iremove]')
+    assert file_names(media) == ['three.png']
+    release()
+    wait_for_preview(media)
 
 
 def test_a_light_image_offers_stronger_contrast(media):

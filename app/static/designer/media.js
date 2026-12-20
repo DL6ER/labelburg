@@ -169,9 +169,16 @@ async function readImages(list) {
     ed.pick({ part: 'image' });
 }
 
+// The unit on screen, also while the files are counted again after a removal
+function keptNow() {
+    const now = unitNow();
+    if (now || !M.keep) return now;
+    const file = labelFiles(S.edit.design).findIndex(f => imageKey(f) === M.keep.key);
+    return file < 0 ? null : { file, ...M.keep };
+}
 // The file shown stays shown when another one is removed
 function removeFile(i) {
-    const files = labelFiles(S.edit.design), now = unitNow();
+    const files = labelFiles(S.edit.design), now = keptNow();
     if (files.length < 2) { removeImage(); return; }
     M.keep = now && now.file !== i ? { key: now.key, page: now.page } : null;
     startUnits();
@@ -180,6 +187,12 @@ function removeFile(i) {
         x.image = left[0];
         if (left.length > 1) x.more_images = left.slice(1); else delete x.more_images;
     });
+}
+// Of several files the one shown
+function removeShown() {
+    const now = keptNow();
+    closeMenu();
+    removeFile(now ? now.file : 0);
 }
 // New files are shown from the first one on
 function startUnits() {
@@ -695,7 +708,7 @@ function imageMenu(el) {
     if (all) all.onclick = () => fromMenu(x => { x.pdf_pages = 'all'; });
     $$('[data-unfile]', el).forEach(b => b.onclick = () => { removeFile(+b.dataset.unfile); drawMenu(); });
     $('[data-choose]', el).onclick = chooseFiles;
-    $('[data-iremove]', el).onclick = removeImage;
+    $('[data-iremove]', el).onclick = removeShown;
 }
 
 // --- What a preview told -----------------------------------------------------------------------
@@ -734,8 +747,7 @@ export function mountMedia(editor) {
     hooks.toolbars.code = codeBar;
     hooks.toolbars.image = imageBar;
     hooks.remove.code = () => withCode(S.edit.design) && removeCode();
-    // Of several files the one shown
-    hooks.remove.image = () => withImage(S.edit.design) && removeFile(unitNow() ? unitNow().file : 0);
+    hooks.remove.image = () => withImage(S.edit.design) && removeShown();
     hooks.addCode = addCode;
     hooks.addImage = addImage;
     hooks.files = readImages;

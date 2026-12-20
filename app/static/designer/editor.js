@@ -444,8 +444,8 @@ addEventListener('keydown', e => {
 addEventListener('keydown', e => {
     if (!['Delete', 'Backspace'].includes(e.key) || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     const remove = ui.pick && hooks.remove[ui.pick.part], at = document.activeElement;
-    if (!remove || !$('#stage') || document.body.dataset.view !== 'edit' || layerOpen() || $('.menu, .chip-pop')) return;
-    if (/^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName) || at.isContentEditable || at.closest('#adv')) return;
+    if (!remove || !$('#stage') || document.body.dataset.view !== 'edit' || layerOpen() || !$('#adv').hidden || $('.menu, .chip-pop')) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName) || at.isContentEditable) return;
     e.preventDefault();
     remove();
 });
