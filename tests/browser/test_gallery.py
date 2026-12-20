@@ -7,7 +7,7 @@ import os
 import random
 import time
 from urllib.parse import parse_qs, urlparse
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import pytest
 from PIL import Image
@@ -28,11 +28,32 @@ def save_new(page, name, *lines):
     page.wait_for_selector('.dialog', state='detached')
 
 
+def thumb(title):
+    """The thumbnail of the label of exactly that title."""
+    return f'.thumb:has(b:text-is("{title}"))'
+
+
+def wait_loaded(page, title):
+    """Waits for the label of that title to be shown in the Templates, loaded."""
+    page.wait_for_selector(f'#tplDetail:has(h3:text-is("{title}")) #tplPrint')
+
+
+def pick_saved(page, title, loaded=True):
+    """The saved label chosen in the Templates, by default once it is loaded."""
+    page.click('.tpl-nav [data-cat="saved"]')
+    page.click(thumb(title))
+    if loaded:
+        wait_loaded(page, title)
+
+
+def blank_is(page, blank, value):
+    """Waits for the field of the blank to show value, also while it is not drawn yet."""
+    page.wait_for_function("([b, v]) => document.querySelector(`#tplFields :is(input, select)[data-blank=\"${CSS.escape(b)}\"]`)?.value === v", arg=[blank, value])
+
+
 def open_saved(page, title):
     page.click('#templates')
-    page.click('.tpl-nav [data-cat="saved"]')
-    page.click(f'.thumb:has-text("{title}")')
-    page.wait_for_selector('#tplPrint')
+    pick_saved(page, title)
 
 
 def shown_width(page, group):
@@ -87,7 +108,7 @@ def test_fill_in_and_print_without_leaving_the_gallery(editor):  # noqa: F811
     # Its message offers no picture, none is kept
     assert 'picture' not in fields
     # Still in the gallery, the blank empty for the next one
-    editor.wait_for_function("() => document.querySelector('#tplFields [data-blank=\"What\"]').value === ''")
+    blank_is(editor, 'What', '')
     assert editor.locator('.tpl').is_visible()
     # Opened in the editor from there
     editor.click('#tplOpen')
@@ -146,9 +167,8 @@ def test_templates_closed_before_the_text_goes_into_the_label_shown(editor):  # 
     name = f'Gallery spices {time.time_ns()}'
     save_new(editor, name, 'Spices')
     open_paused(editor)
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
-    editor.wait_for_selector('#tplPrint:text-is("Print")')
+    pick_saved(editor, name)
+    assert editor.inner_text('#tplPrint') == 'Print'
     editor.fill('#tplText', 'Box [Number]')
     editor.keyboard.press('Escape')
     editor.wait_for_selector('.tpl', state='detached')
@@ -167,8 +187,7 @@ def test_templates_closed_while_a_label_loads(editor):  # noqa: F811
     held = []
     editor.route('**/api/repository/load?*', lambda route: held.append(route))
     editor.click('#templates')
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
+    pick_saved(editor, name, loaded=False)
     editor.wait_for_selector('#tplDetail:has-text("Loading...")')
     # Asked of the server, not taken from what was loaded before
     assert any(parse_qs(urlparse(route.request.url).query)['name'] == [file] for route in held)
@@ -185,9 +204,8 @@ def test_a_blank_the_text_brings_in_keeps_what_was_set_in_it(editor):  # noqa: F
     name = f'Gallery spices {time.time_ns()}'
     save_new(editor, name, 'Spices')
     open_paused(editor)
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
-    editor.wait_for_selector('#tplPrint:text-is("Print")')
+    pick_saved(editor, name)
+    assert editor.inner_text('#tplPrint') == 'Print'
     editor.fill('#tplText', 'Box [Number]')
     editor.clock.run_for(300)
     editor.fill('#tplFields input[data-blank="Number"]', '7')
@@ -223,7 +241,7 @@ def filled_from_the_address(page, what):
     save_new(page, name, 'Jar [What]')
     file = page.evaluate('() => labelEditor.S.edit.origin.id')
     page.evaluate('([f, w]) => { location.hash = `#fill/${encodeURIComponent(f)}?What=${encodeURIComponent(w)}`; }', [file, what])
-    page.wait_for_function("w => { const f = document.querySelector('#tplFields input[data-blank=\"What\"]'); return f && f.value === w; }", arg=what)
+    blank_is(page, 'What', what)
     page.clock.install()
     pause(page)
 
@@ -239,13 +257,13 @@ def test_blanks_given_by_the_address_stay_as_the_text_changes(editor):  # noqa: 
 def test_a_blank_emptied_after_printing_does_not_get_its_value_back(editor):  # noqa: F811
     filled_from_the_address(editor, 'Chili')
     editor.click('#tplPrint')
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === ''")
+    blank_is(editor, 'What', '')
     editor.fill('#tplText', 'Pepper')
     editor.clock.run_for(300)
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Pepper'")
+    blank_is(editor, 'What', 'Pepper')
     editor.fill('#tplText', '')
     editor.clock.run_for(300)
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === ''")
+    blank_is(editor, 'What', '')
 
 
 def test_ctrl_enter_right_after_typing_keeps_the_blank_asked_for(editor):  # noqa: F811
@@ -266,10 +284,10 @@ def test_a_label_chosen_right_after_typing_keeps_its_blank_as_filled(editor):  #
     save_new(editor, name, 'Jar [What]')
     open_paused(editor)
     editor.click('.tpl-nav [data-cat="saved"]')
-    editor.wait_for_selector(f'.thumb:has-text("{name}")')
+    editor.wait_for_selector(thumb(name))
     editor.fill('#tplText', 'Chili')
-    editor.click(f'.thumb:has-text("{name}")')
-    editor.wait_for_selector('#tplFields input[data-blank="What"]')
+    editor.click(thumb(name))
+    wait_loaded(editor, name)
     assert editor.input_value('#tplFields input[data-blank="What"]') == 'Chili'
     editor.fill('#tplFields input[data-blank="What"]', 'Chili, hot')
     editor.clock.run_for(300)
@@ -282,9 +300,7 @@ def test_a_blank_filled_in_right_after_typing_keeps_what_was_typed_into_it(edito
     name = f'Gallery jar {time.time_ns()}'
     save_new(editor, name, 'Jar [What]')
     open_paused(editor)
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
-    editor.wait_for_selector('#tplFields input[data-blank="What"]')
+    pick_saved(editor, name)
     # Chosen before the typing, filled in before the templates are drawn for it
     editor.fill('#tplText', 'Chili')
     editor.fill('#tplFields input[data-blank="What"]', 'hot')
@@ -298,29 +314,27 @@ def test_a_label_is_drawn_again_for_the_text_while_a_button_of_it_has_the_focus(
     name = f'Gallery jar {time.time_ns()}'
     save_new(editor, name, 'Jar [What]')
     open_paused(editor)
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
+    pick_saved(editor, name)
     editor.click('#tplDetail [data-cp="1"]')
     editor.fill('#tplText', 'Jar')
     editor.focus('#tplDetail [data-cp="1"]')
     editor.clock.run_for(300)
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Jar'")
+    blank_is(editor, 'What', 'Jar')
     # Still marked in the templates drawn for the text, which has its name
-    editor.wait_for_selector(f'.thumb.sel:has-text("{name}")')
+    editor.wait_for_selector(f'{thumb(name)}.sel')
 
 
 def test_blanks_filled_from_the_text_follow_it_and_are_not_kept(editor):  # noqa: F811
     name = f'Gallery jar {time.time_ns()}'
     save_new(editor, name, 'Jar [What] [Where]')
     open_paused(editor)
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
+    pick_saved(editor, name)
     editor.fill('#tplText', 'Chili\nhot')
     editor.clock.run_for(300)
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"Where\"]').value === 'hot'")
+    blank_is(editor, 'Where', 'hot')
     editor.fill('#tplText', 'Chili')
     editor.clock.run_for(300)
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"Where\"]').value === ''")
+    blank_is(editor, 'Where', '')
     assert editor.input_value('#tplFields input[data-blank="What"]') == 'Chili'
 
 
@@ -328,12 +342,11 @@ def test_blanks_set_by_hand_stay_as_the_text_changes(editor):  # noqa: F811
     name = f'Gallery jar {time.time_ns()}'
     save_new(editor, name, 'Jar [What] [Where]')
     open_paused(editor)
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
+    pick_saved(editor, name)
     editor.fill('#tplFields input[data-blank="Where"]', 'Shelf 3')
     editor.fill('#tplText', 'Chili\nhot')
     editor.clock.run_for(300)
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Chili'")
+    blank_is(editor, 'What', 'Chili')
     assert editor.input_value('#tplFields input[data-blank="Where"]') == 'Shelf 3'
 
 
@@ -341,43 +354,69 @@ def test_the_text_typed_passes_over_a_blank_set_by_hand(editor):  # noqa: F811
     name = f'Gallery jar {time.time_ns()}'
     save_new(editor, name, 'Jar [What] [Where]')
     open_paused(editor)
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
+    pick_saved(editor, name)
     editor.fill('#tplFields input[data-blank="What"]', 'Chili')
     editor.fill('#tplText', 'Shelf 3')
     editor.clock.run_for(300)
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"Where\"]').value === 'Shelf 3'")
+    blank_is(editor, 'Where', 'Shelf 3')
     assert editor.input_value('#tplFields input[data-blank="What"]') == 'Chili'
+
+
+def test_text_typed_while_a_label_loads_fills_its_blanks(editor):  # noqa: F811
+    name = f'Gallery jar {time.time_ns()}'
+    save_new(editor, name, 'Jar [What] [Where]')
+    # The label loads only once the test lets it, whenever it is asked for
+    editor.evaluate("""() => {
+        const fetched = window.fetch.bind(window);
+        const gate = new Promise(open => { window.openLoad = open; });
+        window.fetch = (url, opts) => String(url).includes('/repository/load') ? gate.then(() => fetched(url, opts)) : fetched(url, opts);
+    }""")
+    open_paused(editor)
+    pick_saved(editor, name, loaded=False)
+    editor.wait_for_selector('#tplDetail:has-text("Loading...")')
+    editor.fill('#tplText', 'Chili\nhot')
+    editor.clock.run_for(300)
+    assert editor.locator('#tplDetail:has-text("Loading...")').count() == 1
+    asked = []
+    editor.on('request', lambda request: asked.append(request) if '/api/preview' in request.url else None)
+    editor.evaluate('() => openLoad()')
+    wait_loaded(editor, name)
+    assert editor.input_value('#tplFields input[data-blank="What"]') == 'Chili'
+    assert editor.input_value('#tplFields input[data-blank="Where"]') == 'hot'
+    # Its own preview shows the text: a picture drawn with these blanks,
+    # which thumbnails of other labels may ask for as well
+    editor.wait_for_function("() => document.querySelector('#tplShot')?.src")
+    shown = bytes(editor.evaluate("async () => [...new Uint8Array(await (await fetch(document.querySelector('#tplShot').src)).arrayBuffer())]"))
+    typed = [r for r in asked if parse_qs(r.post_data or '').get('blanks') == ['{"What":"Chili","Where":"hot"}']]
+    assert shown in [urlopen(Request(r.url, data=r.post_data_buffer, headers={'Content-Type': r.headers['content-type']}), timeout=30).read() for r in typed]
 
 
 def test_a_blank_emptied_after_printing_follows_the_text_again(editor):  # noqa: F811
     name = f'Gallery jar {time.time_ns()}'
     save_new(editor, name, 'Jar [What]')
     open_paused(editor)
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
+    pick_saved(editor, name)
     editor.fill('#tplText', 'Chili')
     editor.clock.run_for(300)
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Chili'")
+    blank_is(editor, 'What', 'Chili')
     editor.click('#tplPrint')
     # Emptied for the next one
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === ''")
+    blank_is(editor, 'What', '')
     editor.fill('#tplText', 'Pepper')
     editor.clock.run_for(300)
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Pepper'")
+    blank_is(editor, 'What', 'Pepper')
 
 
 def test_the_copies_being_typed_stay_while_the_text_is_typed(editor):  # noqa: F811
     name = f'Gallery jar {time.time_ns()}'
     save_new(editor, name, 'Jar [What]')
     open_paused(editor)
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
+    pick_saved(editor, name)
     editor.fill('#tplText', 'Jar')
     editor.fill('#tplCopies', '3')
     editor.clock.run_for(300)
     # The label follows the text all the same
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Jar'")
+    blank_is(editor, 'What', 'Jar')
     assert editor.input_value('#tplCopies') == '3'
     assert editor.evaluate('() => document.activeElement.id') == 'tplCopies'
 
@@ -386,13 +425,12 @@ def test_copies_set_with_their_buttons_stay_while_the_text_is_typed(editor):  # 
     name = f'Gallery jar {time.time_ns()}'
     save_new(editor, name, 'Jar [What]')
     open_paused(editor)
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
+    pick_saved(editor, name)
     editor.click('#tplDetail [data-cp="1"]')
     editor.click('#tplDetail [data-cp="1"]')
     editor.fill('#tplText', 'Jar')
     editor.clock.run_for(300)
-    editor.wait_for_function("() => document.querySelector('#tplFields input[data-blank=\"What\"]').value === 'Jar'")
+    blank_is(editor, 'What', 'Jar')
     assert editor.input_value('#tplCopies') == '3'
 
 
@@ -415,9 +453,8 @@ def test_a_blank_typed_into_a_label_without_blanks_gets_its_field(editor):  # no
     name = f'Gallery spices {time.time_ns()}'
     save_new(editor, name, 'Spices')
     open_paused(editor)
-    editor.click('.tpl-nav [data-cat="saved"]')
-    editor.click(f'.thumb:has-text("{name}")')
-    editor.wait_for_selector('#tplPrint:text-is("Print")')
+    pick_saved(editor, name)
+    assert editor.inner_text('#tplPrint') == 'Print'
     editor.fill('#tplText', 'Box [Number]')
     editor.clock.run_for(300)
     editor.wait_for_selector('#tplFields input[data-blank="Number"]')
@@ -462,8 +499,8 @@ def test_a_label_opened_again_starts_from_its_defaults(editor):  # noqa: F811
     open_saved(editor, name)
     editor.fill('#tplFields input[data-blank="What"]', 'Chili')
     editor.click('#tplDetail [data-unsel]')
-    editor.click(f'.thumb:has-text("{name}")')
-    editor.wait_for_selector('#tplFields input[data-blank="What"]')
+    editor.click(thumb(name))
+    wait_loaded(editor, name)
     assert editor.input_value('#tplFields input[data-blank="What"]') == ''
 
 
@@ -488,7 +525,7 @@ def test_tags_and_removing_a_saved_label_with_undo(editor):  # noqa: F811
     editor.fill('#tplTagsIn', 'Kitchen')
     editor.click('#tplTagsForm [type="submit"]')
     editor.wait_for_selector('.tpl-nav [data-cat="tag:Kitchen"]')
-    editor.click('.thumb:has-text("Gallery spices")')
+    editor.click(thumb('Gallery spices'))
     editor.click('#tplRemove')
     editor.wait_for_function('() => !labelEditor.S.saved.some(s => s.title === "Gallery spices")')
     editor.click('#toast .tbtn:text-is("Undo")')
