@@ -118,6 +118,18 @@ def test_a_step_that_is_none_is_kept_as_typed_for_the_server_to_refuse(editor): 
     editor.wait_for_function("() => labelEditor.S.edit.design.text[0].text === 'Box {{counter:5:-2:continue}}'")
 
 
+def test_a_step_is_written_as_typed_without_its_leading_zeros(editor):  # noqa: F811
+    type_label(editor, 'Box [counter:5]')
+    open_counter(editor)
+    for typed, step in (('0002', '2'), ('000' + '9' * 22, '9' * 22)):
+        editor.fill('#cpStep', typed)
+        editor.dispatch_event('#cpStep', 'input')
+        editor.wait_for_function("() => labelEditor.S.edit.design.text[0].text === 'Box {{counter:5:%s}}'" % step)
+        editor.check('#cpGoOn')
+        editor.wait_for_function("() => labelEditor.S.edit.design.text[0].text === 'Box {{counter:5:%s:continue}}'" % step)
+        editor.uncheck('#cpGoOn')
+
+
 def test_a_label_printed_before_shows_the_numbers_it_printed_in_templates(editor, server):  # noqa: F811
     clear_printed(server)
     save_new(editor, 'Counted lid', 'Lid [counter:1:continue]')

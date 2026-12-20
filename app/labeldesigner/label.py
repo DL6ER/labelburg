@@ -275,7 +275,7 @@ MAX_COUNTER_START_LENGTH = 12
 MAX_COUNTER_STEP = 1000000
 # {{counter[:<start>[:<step>]][:continue]}}: with continue, a counter of a
 # saved label goes on from its last print, see counters.py
-COUNTER_TEMPLATE = re.compile(r"\{\{counter(?::(?!continue\}\})([0-9A-Za-z]+)(?::(-?\d+))?)?(:continue)?\}\}")
+COUNTER_TEMPLATE = re.compile(r"\{\{counter(?::(?!continue\}\})([0-9A-Za-z]+)(?::(-?[0-9]+))?)?(:continue)?\}\}")
 # The print types that draw a code
 CODE_PRINT_TYPES = ('qrcode', 'qrcode_text', 'image_qrcode_text')
 
@@ -292,7 +292,7 @@ def counter_value(start: str, step: int, index: int) -> str:
     if start.isdigit():
         return str(int(start) + step * index).zfill(len(start))
     if not (start.isascii() and start.isalpha()):
-        raise ValueError(f"A counter starts at a number or at letters, e.g., 001 or A, not {start}")
+        raise ValueError(f"A counter starts at a number or at letters, e.g., 001 or A, not {_begun(start)}")
     # Letters as a number: A is 1, Z 26, AA 27
     number = 0
     for letter in start.upper():
@@ -310,12 +310,19 @@ def check_counter(start: str, step: str) -> int:
     that is neither digits nor letters of one case, or one too long, and a
     step that is no whole number from 1 to MAX_COUNTER_STEP."""
     if not re.fullmatch(r"[0-9]+|[A-Z]+|[a-z]+", start):
-        raise ValueError(f"A counter starts at a number or at letters, e.g., 001 or A, not {start}")
+        raise ValueError(f"A counter starts at a number or at letters, e.g., 001 or A, not {_begun(start)}")
     if len(start) > MAX_COUNTER_START_LENGTH:
         raise ValueError(f"A counter starts at {MAX_COUNTER_START_LENGTH} digits or letters at most")
-    if not step.isdigit() or not 1 <= int(step) <= MAX_COUNTER_STEP:
-        raise ValueError(f"The step of a counter is a whole number from 1 to {MAX_COUNTER_STEP}, not {step}")
-    return int(step)
+    # Without its leading zeros, as int() takes no thousands of digits
+    digits = step.lstrip('0') if step.isascii() and step.isdigit() else ''
+    if not digits or len(digits) > len(str(MAX_COUNTER_STEP)) or int(digits) > MAX_COUNTER_STEP:
+        raise ValueError(f"The step of a counter is a whole number from 1 to {MAX_COUNTER_STEP}, not {_begun(step)}")
+    return int(digits)
+
+
+def _begun(value: str) -> str:
+    """The start of a long value a refusal names, as the log keeps it."""
+    return value if len(value) <= 20 else value[:20] + '...'
 
 
 # A date moved from today, e.g., +5d (days), -1w (weeks), +6m (months) or +1y
