@@ -17,6 +17,9 @@ from tests.helpers import printed_days_ago
 from tests.browser.test_demo_printer import MODEL, designer  # noqa: F401
 from tests.browser.test_editor import changed_preview, editor, sent, type_label, wait_for_preview  # noqa: F401
 from tests.browser.test_settings import back_to_the_editor, open_settings
+from tests.browser.test_server import CORE
+from tests.browser.test_stage import status_is
+from tests.browser.test_styles import printer_is
 
 
 def save_new(page, name, *lines):
@@ -1147,3 +1150,115 @@ def test_a_page_started_in_the_settings_asks_before_another_label_replaces_the_d
     wait_for_preview(editor)
     assert editor.evaluate('() => labelEditor.S.edit.design.text[0].underline') is True
     assert undo_count(editor) == steps
+
+
+def cards(page) -> list:
+    """The templates shown, each with its title and what is under it."""
+    page.wait_for_selector('.tpl-grid .thumb')
+    return [tuple(card) for card in page.eval_on_selector_all('.tpl-grid .thumb', 'els => els.map(e => [e.querySelector("b").innerText, e.querySelector("small").innerText])')]
+
+
+def palette(page, text) -> list:
+    """The results of the search for text, each with its title and what is under it."""
+    page.keyboard.press('Control+k')
+    page.keyboard.type(text)
+    page.wait_for_selector('#palRes .res')
+    return [tuple(row) for row in page.eval_on_selector_all('#palRes .res', 'els => els.map(e => [e.querySelector("b").innerText, e.querySelector("small").innerText])')]
+
+
+def test_templates_of_several_sizes_tell_their_size(editor):  # noqa: F811
+    # A printer that tells no tape: cards of one title are told apart by
+    # their size, a template of one size keeps its group
+    status_is(editor, {'model': 'QL-810W'})
+    editor.click('#tabs [data-tab="templates"]')
+    editor.click('.tpl-nav [data-cat="kitchen"]')
+    shown = cards(editor)
+    titles = [title for title, _ in shown]
+    assert dict(shown)['Jar lid'] == 'Kitchen and freezer'
+    repeated = [under for title, under in shown if titles.count(title) > 1]
+    # Their sizes as they are: no tape told, none is made for another one
+    assert repeated and all(' mm' in under and not under.startswith('Made for') for under in repeated)
+    assert len(set(shown)) == len(shown)
+    # Where the groups are mixed, the group and the size
+    editor.click('.tpl-nav [data-cat="all"]')
+    addresses = [under for title, under in cards(editor) if title == 'Address']
+    assert len(addresses) > 1 and len(set(addresses)) == len(addresses)
+    assert all(under.startswith('Address and shipping, ') for under in addresses)
+    # As the search tells them, also of one title and size in two groups
+    editor.keyboard.press('Escape')
+    found = [under for title, under in palette(editor, 'Out of order') if title == 'Out of order']
+    assert {'Door signs, 62 mm endless', 'Office and cables, 62 mm endless'} <= set(found) and len(set(found)) == len(found)
+
+
+def test_templates_that_fit_the_tape_in_two_sizes_tell_them(editor):  # noqa: F811
+    # A black and red roll takes the templates of 62 mm tape and of red tape:
+    # those tell their size as it is, the others what they were made for
+    printer_is(editor, 'QL-800', '62red')
+    editor.click('#tabs [data-tab="templates"]')
+    editor.click('.tpl-nav [data-cat="hazards"]')
+    shown = cards(editor)
+    assert len({title for title, _ in shown}) < len(shown) and len(set(shown)) == len(shown)
+    health = [under for title, under in shown if title == 'Health hazard']
+    fitting = [under for under in health if not under.startswith('Made for ')]
+    assert '62 mm endless' in fitting and len(fitting) == 2 and 'Made for 29 mm endless' in health
+
+
+def test_labels_saved_and_printed_in_several_sizes_tell_them(editor, server):  # noqa: F811
+    clear_printed(server)
+    print_jar(editor, 'Peas')
+    saved = {'Jar_62.json': '62', 'Jar_29.json': '29'}
+    try:
+        for name, size in saved.items():
+            editor.request.post(server + '/labeldesigner/api/repository/save', headers={'Content-Type': 'application/json'},
+                                data=json.dumps({'name': name, 'title': 'Jar', 'label_size': size, 'orientation': 'standard', 'tags': ['pantry'],
+                                                 'print_type': 'text', 'text': [{'text': 'Jar', 'size': '40', 'font': 'DejaVu Sans,Book'}]}))
+
+        # The label printed, and once more on 29 mm tape where it did not print
+        def history(route):
+            told = route.fetch().json()
+            told['entries'].append(dict(told['entries'][0], id='failed', state='failed', message='The printer could not be reached', label_size='29'))
+            route.fulfill(json=told)
+        editor.route('**/api/history*', history)
+        # The tape told by the printer
+        printer_is(editor, 'QL-810W', '62')
+        assert editor.evaluate(f'async () => {{ const core = await ({CORE})(); return [core.placed(undefined), core.placed("29")]; }}') == [False, True]
+        editor.click('#tabs [data-tab="templates"]')
+        editor.click('.tpl-nav [data-cat="saved"]')
+        jars = sorted(under for title, under in cards(editor) if title == 'Jar')
+        assert [under.split(', saved ')[0] for under in jars] == ['62 mm endless, pantry', 'Made for 29 mm endless, pantry']
+        # A label printed tells what it was printed as, one not printed only why
+        editor.click('.tpl-nav [data-cat="printed"]')
+        peas = sorted(under for title, under in cards(editor) if title == 'Jar Peas')
+        assert peas[0].startswith('62 mm endless, 1 x') and peas[1] == 'Not printed: The printer could not be reached'
+        assert not any('undefined' in under or 'made for' in under.lower() for under in peas)
+    finally:
+        editor.unroute('**/api/history*')
+        for name in saved:
+            editor.request.post(server + '/labeldesigner/api/repository/delete', form={'name': name})
+
+
+def test_sizes_of_one_name_tell_nothing_apart(editor):  # noqa: F811
+    # Sizes of other printers named alike are one size; a third one is told
+    told = editor.evaluate(f"""async () => {{
+        const core = await ({CORE})();
+        const tags = [{{ title: 'Tag', size: 'tspl50x25' }}, {{ title: 'Tag', size: 'zpl50x25' }}], told = core.toldSizes(tags);
+        const more = core.toldSizes([...tags, {{ title: 'Tag', size: '62' }}]);
+        return [tags.map(told), tags.map(more)];
+    }}""")
+    assert told[0] == ['', ''] and told[1][0] == told[1][1] != ''
+
+
+def test_all_templates_tell_the_sizes_of_those_not_shown(editor):  # noqa: F811
+    # All shows the first 240: a title tells its size also where its other
+    # sizes come later
+    status_is(editor, {'model': 'QL-810W'})
+    editor.click('#tabs [data-tab="templates"]')
+    editor.click('.tpl-nav [data-cat="all"]')
+    several = set(editor.evaluate("""() => {
+        const sizes = {};
+        for (const d of labelEditor.S.demoList.filter(d => d.language === 'en')) (sizes[d.title] = sizes[d.title] || new Set()).add(d.label_size_id);
+        return Object.keys(sizes).filter(t => sizes[t].size > 1);
+    }"""))
+    shown = cards(editor)
+    assert len(shown) == 240
+    assert all(' mm' in under for title, under in shown if title in several)

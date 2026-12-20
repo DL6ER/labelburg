@@ -900,7 +900,20 @@ export const hasFixedLength = d => hasLength(d) && +d.label_length > 0;
 export const tapeKnown = () => S.tapeKnown;
 export const fitsTape = sizeId => sizeId === S.tape || S.tapeFits.includes(sizeId);
 const movesTo = sizeId => S.tapeMoves.includes(sizeId);
-export const placed = sizeId => tapeKnown() && !fitsTape(sizeId);
+export const placed = sizeId => !!sizeId && tapeKnown() && !fitsTape(sizeId);
+// The size telling an item apart from those shown: "Made for ..." where the
+// tape does not take it, as named where its title is shown in other sizes
+export function toldSizes(shown) {
+    const names = new Map();
+    for (const o of shown) {
+        if (!o.size) continue;
+        if (!names.has(o.title)) names.set(o.title, new Set());
+        names.get(o.title).add(sizeName(o.size));
+    }
+    return it => placed(it.size) ? `Made for ${sizeName(it.size)}` : it.size && names.get(it.title).size > 1 ? sizeName(it.size) : '';
+}
+// The parts of a line under a title that it has, "Made for" small after a comma
+export const lineOf = (...parts) => parts.filter(Boolean).map((p, i) => i ? p.replace(/^Made for /, 'made for ') : p).join(', ');
 // Margins of a preset are those of the preset on the size it is placed on
 function placeAs(d, place) {
     const preset = marginPreset(d);
