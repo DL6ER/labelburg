@@ -5,7 +5,7 @@
 import {
     $, $$, esc, icon, S, C, API, toast, own, load, storeQuiet, refreshPrinters, tapeState, printerState, printerLabel, printerName, isDemo, sizeShort,
     sizeName, rollOf, asksLength, unsizedRoll, ASK_LENGTH, tapeKnown, tapeLeft, loadDemos, loadSaved, demoItem, savedItem, itemDesign, thumbUrl, drawThumb, detectTape, fitsTape, placed,
-    allTags, tagsOf, hasTag, openLayer, closeLayer, layerOpen, entryName, savedAs, thePrinter, L, isEmptyDesign, originOf, carryOverLabelSettings,
+    allTags, tagsOf, hasTag, openLayer, closeLayer, layerOpen, editorShown, entryName, savedAs, thePrinter, L, isEmptyDesign, originOf, carryOverLabelSettings,
     loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending, maxCopies, onTape, tapeColors, withColors, STATUS_WAITS,
     previewImg
 } from './core.js';
@@ -408,7 +408,7 @@ document.addEventListener('keydown', e => {
         const adv = $('#adv');
         if (adv && !adv.hidden) { $('[data-close-adv]', adv).click(); return; }
     }
-    if (viewOf() !== 'edit' || layerOpen()) return;
+    if (!editorShown()) return;
     // Held down, the key repeats: one print for one press
     if (mod && e.key === 'Enter') { e.preventDefault(); if (!e.repeat) printNow(); return; }
     // Undo and redo of the label, also while typing in its field. Other

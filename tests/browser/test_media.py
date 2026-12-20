@@ -10,9 +10,9 @@ import pytest
 from PIL import Image
 
 from app.labeldesigner import printer_settings
-from tests.browser.helpers import clear_printed, png
+from tests.browser.helpers import DROPPED, clear_printed, png
 from tests.browser.test_editor import editor, type_label, wait_for_preview  # noqa: F401
-from tests.browser.test_gallery import search_and_open
+from tests.browser.test_gallery import reload, search_and_open
 from tests.browser.test_settings import open_settings
 from tests.browser.test_styles import printer_is
 from tests.helpers import _on_paper, photo_like
@@ -312,31 +312,243 @@ def test_removing_the_image_takes_only_the_one_shown(media, way):
     media.wait_for_selector('#ltb [data-unitof]:text-is("2 of 3")')
     remove()
     assert file_names(media) == ['one.png', 'three.png']
-    # Still picked, the next one takes the one shown then
-    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 2")')
+    # The next one is shown in its place, then the one before the last
+    media.wait_for_selector('#ltb [data-unitof]:text-is("2 of 2")')
     wait_for_preview(media)
     remove()
-    assert file_names(media) == ['three.png']
+    assert file_names(media) == ['one.png']
     wait_for_preview(media)
     media.wait_for_selector('#ltb [data-imode]')
     request, _ = changed(media, remove)
     assert (request['print_type'], design(media, 'image')) == ('text', None)
 
 
-def test_the_image_shown_is_removed_while_the_files_are_counted_again(media):
+def test_the_image_shown_is_removed_while_no_preview_answers(media):
     changed(media, lambda: media.set_input_files('#imageFile', files=[
         {'name': f'{name}.png', 'mimeType': 'image/png', 'buffer': png(width, 100)} for name, width in [('one', 200), ('two', 100), ('three', 300), ('four', 150)]]))
     media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 4")')
-    changed(media, lambda: media.click('#ltb [data-unit="-1"]'))
+    # Removed one after the other while no preview answers
+    release = holding(media, lambda: media.click('#ltb [data-unit="-1"]'))
     media.wait_for_selector('#ltb [data-unitof]:text-is("4 of 4")')
     media.click('#ltb [data-more]')
-    # Until the preview answers, the files left are not counted
-    release = holding(media, lambda: media.click('.media-menu [data-unfile="0"]'))
+    media.click('.media-menu [data-unfile="0"]')
     media.click('.media-menu [data-unfile="0"]')
     media.click('.media-menu [data-iremove]')
     assert file_names(media) == ['three.png']
     release()
     wait_for_preview(media)
+
+
+def test_undo_after_a_removal_shows_the_same_file(media):
+    # Of two same files, the second one
+    same = png(200, 100)
+    changed(media, lambda: media.set_input_files('#imageFile', files=[
+        {'name': 'one.png', 'mimeType': 'image/png', 'buffer': same},
+        {'name': 'two.png', 'mimeType': 'image/png', 'buffer': png(100, 100)},
+        {'name': 'copy.png', 'mimeType': 'image/png', 'buffer': same}]))
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 3")')
+    media.click('#ltb [data-unit="-1"]')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("3 of 3")')
+    wait_for_preview(media)
+    media.click('#ltb [data-more]')
+    media.click('.media-menu [data-unfile="1"]')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("2 of 2")')
+    wait_for_preview(media)
+    media.click('#undo')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("3 of 3")')
+    assert file_names(media) == ['one.png', 'two.png', 'copy.png']
+    assert media.get_attribute('#ltb [data-unitof]', 'title') == 'copy.png'
+    wait_for_preview(media)
+    media.click('#picks .pk[data-part="image"]')
+    media.keyboard.press('Delete')
+    assert file_names(media) == ['one.png', 'two.png']
+
+
+def fail_previews_of(page, name):
+    """The previews that send the file of this name fail, e.g. the one that
+    counts the pages of a PDF, the last file."""
+    def answer(route):
+        if f'filename="{name}"'.encode() in (route.request.post_data_buffer or b''):
+            route.fulfill(status=400, json={'success': False, 'message': 'The preview could not be made'})
+        else:
+            route.continue_()
+    page.route(PREVIEW, answer)
+    return lambda: page.unroute(PREVIEW, answer)
+
+
+def test_undo_keeps_the_file_shown_while_a_pdf_is_not_counted(media):
+    done = fail_previews_of(media, 'x.pdf')
+    changed(media, lambda: media.set_input_files('#imageFile', files=[
+        {'name': 'y.png', 'mimeType': 'image/png', 'buffer': png(200, 100)},
+        {'name': 'z.png', 'mimeType': 'image/png', 'buffer': png(100, 100)},
+        {'name': 'x.pdf', 'mimeType': 'application/pdf', 'buffer': pdf((200, 100), (100, 200))}]))
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 3")')
+    changed(media, lambda: media.click('#ltb [data-unit="1"]'))
+    media.click('#ltb [data-more]')
+    media.click('.media-menu [data-unfile="0"]')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 2")')
+    wait_for_preview(media)
+    media.click('#undo')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("2 of 3")')
+    assert media.get_attribute('#ltb [data-unitof]', 'title') == 'z.png'
+    done()
+
+
+def test_undone_pdf_pages_are_followed_without_a_preview(media):
+    changed(media, lambda: media.set_input_files('#imageFile', files=[
+        {'name': 'pages.pdf', 'mimeType': 'application/pdf', 'buffer': pdf((200, 100), (100, 200), (150, 150))},
+        {'name': 'y.png', 'mimeType': 'image/png', 'buffer': png(300, 100)}]))
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 2")')
+    media.click('#ltb [data-more]')
+    media.fill('.media-menu [data-pages]', 'all')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 4")')
+    wait_for_preview(media)
+    # After a visit no preview is at hand for the step undone
+    reload(media)
+    media.click('#picks .pk[data-part="image"]')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 4")')
+    media.route(PREVIEW, lambda route: route.fulfill(status=400, json={'success': False, 'message': 'The preview could not be made'}))
+    media.click('#undo')
+    media.wait_for_function("() => labelEditor.S.edit.design.pdf_pages === ''")
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 2")')
+    media.unroute(PREVIEW)
+
+
+def test_the_pages_of_several_pdfs_are_counted_at_once(media):
+    held = []
+
+    def hold(route):
+        body = route.request.post_data_buffer or b''
+        if b'filename="a.pdf"' in body or b'filename="b.pdf"' in body:
+            held.append(route)
+        else:
+            route.continue_()
+    media.route(PREVIEW, hold)
+    media.set_input_files('#imageFile', files=[
+        {'name': 'c.png', 'mimeType': 'image/png', 'buffer': png(200, 100)},
+        {'name': 'a.pdf', 'mimeType': 'application/pdf', 'buffer': pdf((200, 100))},
+        {'name': 'b.pdf', 'mimeType': 'application/pdf', 'buffer': pdf((100, 200))}])
+    for _ in range(100):
+        if len(held) == 2:
+            break
+        media.wait_for_timeout(50)
+    assert len(held) == 2
+    for route in held:
+        route.continue_()
+    media.unroute(PREVIEW, hold)
+    wait_for_preview(media)
+
+
+def test_more_pdf_pages_keep_the_file_shown(media):
+    changed(media, lambda: media.set_input_files('#imageFile', files=[
+        {'name': 'pages.pdf', 'mimeType': 'application/pdf', 'buffer': pdf((200, 100), (100, 200), (150, 150))},
+        {'name': 'x.png', 'mimeType': 'image/png', 'buffer': png(100, 100)},
+        {'name': 'y.png', 'mimeType': 'image/png', 'buffer': png(300, 100)}]))
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 3")')
+    changed(media, lambda: media.click('#ltb [data-unit="-1"]'))
+    media.wait_for_selector('#ltb [data-unitof]:text-is("3 of 3")')
+    media.click('#ltb [data-more]')
+    media.fill('.media-menu [data-pages]', 'all')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("5 of 5")')
+    assert media.get_attribute('#ltb [data-unitof]', 'title') == 'y.png'
+
+
+def test_a_count_for_files_removed_meanwhile_is_dropped(media):
+    # The pages of x.pdf are counted from a preview of it alone, held back here
+    held = []
+
+    def answer(route):
+        if b'filename="x.pdf"' in (route.request.post_data_buffer or b''):
+            held.append(route)
+        else:
+            route.continue_()
+    media.route(PREVIEW, answer)
+    changed(media, lambda: media.set_input_files('#imageFile', files=[
+        {'name': f'{name}.png', 'mimeType': 'image/png', 'buffer': png(width, 100)} for name, width in [('a', 200), ('c', 100), ('d', 300)]]
+        + [{'name': 'x.pdf', 'mimeType': 'application/pdf', 'buffer': pdf((200, 100))}]))
+    for _ in range(100):
+        if held:
+            break
+        media.wait_for_timeout(50)
+    assert held
+    # Removed, back and gone again, the files left are known without a count
+    media.click('#ltb [data-more]')
+    media.click('.media-menu [data-unfile="3"]')
+    media.click('#undo')
+    media.click('#redo')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 3")')
+    changed(media, lambda: media.click('#ltb [data-unit="-1"]'))
+    media.click('#ltb [data-more]')
+    media.click('.media-menu [data-unfile="0"]')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("2 of 2")')
+    with media.expect_response(lambda r: r.url.endswith('/api/preview')):
+        held[0].continue_()
+    media.wait_for_timeout(300)
+    wait_for_preview(media)
+    assert (media.inner_text('#ltb [data-unitof]'), media.get_attribute('#ltb [data-unitof]', 'title')) == ('2 of 2', 'd.png')
+    media.unroute(PREVIEW, answer)
+
+
+def test_a_failed_preview_keeps_the_file_shown_for_the_next_removal(media):
+    changed(media, lambda: media.set_input_files('#imageFile', files=[
+        {'name': f'{name}.png', 'mimeType': 'image/png', 'buffer': png(width, 100)} for name, width in [('one', 200), ('two', 100), ('three', 300)]]))
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 3")')
+    media.route(PREVIEW, lambda route: route.fulfill(status=400, json={'success': False, 'message': 'The preview could not be made'}))
+    sent_to(media, '/preview', lambda: media.click('#ltb [data-unit="-1"]'))
+    media.wait_for_selector('#ltb [data-unitof]:text-is("3 of 3")')
+    media.click('#ltb [data-more]')
+    # The preview asks for the file shown, the menu and the stepper show it
+    _, files = sent_to(media, '/preview', lambda: media.click('.media-menu [data-unfile="0"]'))
+    assert files == ['three.png']
+    media.wait_for_selector('.media-menu li.on:has-text("three.png")')
+    assert media.inner_text('#ltb [data-unitof]') == '2 of 2'
+    media.click('.media-menu [data-iremove]')
+    assert file_names(media) == ['two.png']
+    media.unroute(PREVIEW)
+
+
+def test_of_two_same_files_the_one_shown_stays_shown(media):
+    same = png(200, 100)
+    changed(media, lambda: media.set_input_files('#imageFile', files=[
+        {'name': 'one.png', 'mimeType': 'image/png', 'buffer': same},
+        {'name': 'two.png', 'mimeType': 'image/png', 'buffer': png(100, 100)},
+        {'name': 'copy.png', 'mimeType': 'image/png', 'buffer': same}]))
+    media.wait_for_selector('#ltb [data-unitof]:text-is("1 of 3")')
+    media.click('#ltb [data-unit="-1"]')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("3 of 3")')
+    wait_for_preview(media)
+    media.click('#ltb [data-more]')
+    media.click('.media-menu [data-unfile="1"]')
+    media.wait_for_selector('#ltb [data-unitof]:text-is("2 of 2")')
+    wait_for_preview(media)
+    assert media.inner_text('#ltb [data-unitof]') == '2 of 2'
+    media.click('.media-menu [data-iremove]')
+    assert file_names(media) == ['one.png']
+
+
+@pytest.mark.parametrize('over', ['templates', 'menu', 'settings'])
+def test_the_delete_key_leaves_the_image_behind_a_dialog_a_menu_or_another_view(media, over):
+    changed(media, lambda: media.set_input_files('#imageFile', files=[{'name': 'photo.png', 'mimeType': 'image/png', 'buffer': png()}]))
+    media.click('#picks .pk[data-part="image"]')
+    media.wait_for_selector('#ltb [data-imode]')
+    if over == 'templates':
+        media.click('#tabs [data-tab="templates"]')
+        media.wait_for_selector('#layer:not([hidden]) .tpl')
+    elif over == 'menu':
+        media.click('#ltb [data-more]')
+        media.wait_for_selector('.media-menu')
+    else:
+        media.click('#tabs [data-tab="settings"]')
+        media.wait_for_function("() => document.body.dataset.view === 'settings'")
+    media.evaluate('() => document.activeElement.blur()')
+    assert media.evaluate('() => labelEditor.editorUI.pick.part') == 'image'
+    media.keyboard.press('Backspace')
+    media.wait_for_timeout(200)
+    assert (design(media, 'print_type'), file_names(media)) == ('image', ['photo.png'])
+    if over != 'menu':
+        # A file dropped there is neither taken nor opened by the browser
+        assert media.evaluate(DROPPED) == [True, True]
+        assert file_names(media) == ['photo.png']
 
 
 def test_a_light_image_offers_stronger_contrast(media):

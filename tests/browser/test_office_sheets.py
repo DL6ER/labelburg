@@ -13,7 +13,7 @@ from urllib.request import urlopen
 import pytest
 
 from app.labeldesigner import printer_settings
-from tests.browser.helpers import clear_printed, opened, png
+from tests.browser.helpers import DROPPED, PASTED, clear_printed, opened, png
 from tests.browser.test_editor import type_label, wait_for_preview
 from tests.browser.test_gallery import open_saved, save_new
 from tests.browser.test_settings import designer, open_settings, printers_are, status_of  # noqa: F401
@@ -173,6 +173,30 @@ def test_the_dialog_chooses_where_this_print_starts(designer, server, app):  # n
     printed(designer)
     assert [ask['sheet_start'] for ask in asked] == ['6']
     assert designer.locator('#sheetLayer:not([hidden])').count() == 0
+
+
+def test_the_dialog_keeps_the_label_behind_it_as_it_is(designer, server, app):  # noqa: F811
+    office(designer, server, app, label_size='sheet-l7160')
+    designer.set_input_files('#imageFile', files=[{'name': 'photo.png', 'mimeType': 'image/png', 'buffer': png()}])
+    designer.wait_for_function("() => labelEditor.S.edit.design.print_type === 'image'")
+    wait_for_preview(designer)
+    designer.click('#picks .pk[data-part="image"]')
+    designer.click('#sheetNote .pill')
+    designer.wait_for_selector('.sheet-dialog')
+    designer.evaluate('() => document.activeElement.blur()')
+    assert designer.evaluate('() => labelEditor.editorUI.pick.part') == 'image'
+    # Backspace takes nothing away, a picture pasted does not go on the label
+    designer.keyboard.press('Backspace')
+    designer.evaluate(PASTED)
+    designer.wait_for_timeout(200)
+    assert designer.evaluate('() => [labelEditor.S.edit.design.print_type, labelEditor.S.edit.design.image.name]') == ['image', 'photo.png']
+    # A file dropped on it is neither taken nor opened by the browser
+    assert designer.evaluate(DROPPED) == [True, True]
+    assert designer.evaluate('() => labelEditor.S.edit.design.image.name') == 'photo.png'
+    # Esc closes the dialog only, the image stays picked
+    designer.keyboard.press('Escape')
+    designer.wait_for_selector('#sheetLayer', state='hidden')
+    assert designer.evaluate('() => labelEditor.editorUI.pick.part') == 'image'
 
 
 def test_plain_paper_is_kept_for_the_printer(designer, server, app):  # noqa: F811

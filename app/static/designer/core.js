@@ -1675,6 +1675,8 @@ export function closeLayer(silent) {
 }
 // Also the dialogs of sheets of labels, see sheet.js
 export const layerOpen = () => !$('#layer').hidden || !!($('#sheetLayer') && !$('#sheetLayer').hidden);
+// The editor in view, no dialog over it
+export const editorShown = () => document.body.dataset.view === 'edit' && !!$('#stage') && !layerOpen();
 
 // --- Symbols -----------------------------------------------------------------
 
