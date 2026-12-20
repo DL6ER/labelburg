@@ -5,7 +5,7 @@ from app.fonts import EMOJI_FONT_PATH, font_info, has_glyphs
 from .dates import LANGUAGES as DATE_LANGUAGES, format_date
 import os
 import uuid
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageChops, ImageOps, features
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageChops, ImageOps, features
 import logging
 from barcode.errors import BarcodeError
 import calendar
@@ -45,8 +45,14 @@ MAX_FILLED_RATIO = 16
 # Fitted, the short side of a wide 2D code fills the tape, along wide tape it
 # makes a label of up to a meter. Longer than this, in mm, it is said so.
 LONG_CODE_LABEL = 200
-# Where an image or code can be next to the text
-IMAGE_POSITIONS = ('above', 'below', 'left', 'right')
+# Where an image or code can be next to the text, or behind it: the text in
+# the picture
+IMAGE_POSITIONS = ('above', 'below', 'left', 'right', 'behind')
+# The distance of the text in a picture from its edges, of its shorter side
+PICTURE_INSET = 0.06
+# The outline and the glow around the letters of a line, of its size
+OUTLINE_WIDTH = 0.06
+GLOW_RADIUS = 0.12
 # The parts of a label that can be placed in any order, side by side as the
 # text reads (row) or one below the other (column)
 PARTS = ('image', 'code', 'text')
@@ -147,7 +153,7 @@ def check_image_position(value) -> str | None:
     given (left out or empty), ValueError for another."""
     value = value or None
     if value is not None and value not in IMAGE_POSITIONS:
-        raise ValueError("image_position must be above, below, left or right")
+        raise ValueError("image_position must be above, below, left, right or behind")
     return value
 
 
@@ -600,6 +606,7 @@ class SimpleLabel:
         # See lengthen()
         self._min_length = 0
         self._layouts: dict = {}
+        self._picture_box = None
         self._text_key = ''
         self._text_scale = 1.0
         # The orientation was chosen to fit an image best, not by the
@@ -1073,11 +1080,12 @@ class SimpleLabel:
 
         # Initialize dimensions
         width, height = self._width, self._height
-        margin_left, margin_right, margin_top, margin_bottom = self._label_margin
 
+        # The text in the picture: the image as large as alone on the label
+        behind = self._in_picture() and img is not None and self.has_lines()
         # The parts of a side of the label that the image or code may take
         # when fitted, next to the text and a code on the other side of it
-        parts = 1 + self.has_lines() + (code is not None)
+        parts = 1 if behind else 1 + self.has_lines() + (code is not None)
         # Without text the image and the code share that side and keep their
         # distance in it, automatic as at the size of the code fitted alone
         between = 0
@@ -1086,9 +1094,6 @@ class SimpleLabel:
             between = self.auto_image_text_gap if self._image_text_gap is None else self._image_text_gap
         if img is not None:
             img, self._image_scale = self._sized_image(img, width, height, parts, between)
-            img_width, img_height = img.size
-        else:
-            img_width, img_height = (0, 0)
         # The code next to an image keeps its size where it is not fitted:
         # the crop, rotation and scale are those of the image
         if code is not None:
@@ -1101,6 +1106,124 @@ class SimpleLabel:
             self._layouts = self._shared_layouts if self._shared_layouts is not None else {}
             # The text is part of the key: copies differ e.g. by a counter
             self._text_key = json.dumps(self.text, sort_keys=True, default=str)
+        if behind:
+            layout = self._lay_out_in_picture(img, with_text)
+        else:
+            layout = self._lay_out_beside(img, code, with_text, width, height)
+        (width, height), bboxes, textsize, text_offset, image_offset, code_offset, no_room, crowded = layout
+        what = self._main_part()
+        grows_wide, grows_high = self._grows()
+
+        # Ensure height and width are at least 1 to avoid generating valishing
+        # preview images for empty inputs. PIL cannot store images with 0
+        # width/height dimensions
+        width = max(int(width), 1)
+        height = max(int(height), 1)
+
+        # Content beyond the label is cut off, which is easy to miss in the
+        # preview
+        self.warnings = list(self._given_warnings)
+        if self._code_of_marks:
+            self.warnings.append('The code is empty until its blanks are filled in.')
+        # What is placed next to the text, by name
+        items = [(name, item, offset) for name, item, offset in ((what, img, image_offset), ('code', code, code_offset)) if item is not None]
+        boxes = [(name, (x, y, x + item.width, y + item.height)) for name, item, (x, y) in items]
+        if bboxes:
+            x, y = text_offset
+            text_box = (x + textsize[0], y + textsize[1], x + textsize[2], y + textsize[3])
+            if no_room:
+                self.warnings.append(no_room)
+            elif text_box[0] < 0 or text_box[1] < 0 or text_box[2] > width or text_box[3] > height:
+                self.warnings.append('The text does not fit on the label, part of it is cut off.')
+            elif crowded:
+                self.warnings.append(crowded)
+        for name, box in boxes:
+            if box[0] < 0 or box[1] < 0 or box[2] > width or box[3] > height:
+                self.warnings.append(f'The {name} does not fit on the label, part of it is cut off.')
+        if len(boxes) == 2 and self._overlaps(boxes[0][1], boxes[1][1]):
+            self.warnings.append('The code does not fit next to the image, it overlaps it.')
+        if self._image_fit and self.barcode_type in codes.WIDE and self._draws_code() and (grows_wide or grows_high):
+            length = round((width if grows_wide else height) / self._dpi * 25.4)
+            if length > LONG_CODE_LABEL:
+                self.warnings.append(long_code_warning(length))
+        # A code alone or with text is the image of the label, scaled as one
+        scale = self._code_scale if self._with_code else self._image_scale
+        bar = self.barcode_type not in codes.NAMES
+        if self._draws_code() and not self._code_of_marks and codes.too_small(self._code_dot * scale, self._dpi, bar):
+            if bar and self._with_code:
+                self.warnings.append(SMALL_BARCODE_NEXT_TO_IMAGE)
+            else:
+                self.warnings.append(SMALL_CODE if self._image_fit else SMALL_SIZED_CODE)
+
+        logger.debug(f"Image resolution: {width} x {height} px")
+        check_image_size(width, height)
+        # A cable flag is the label twice and the part around the cable
+        if self._flag_wrap:
+            check_image_size(*flag_size((width, height), self._flag_wrap, self._label_orientation == LabelOrientation.ROTATED))
+        # Calculate border rectangle (inside the image, respecting thickness)
+        rect = [self._border_distance[0],
+                self._border_distance[1],
+                width - self._border_distance[0] - 1,
+                height - self._border_distance[1] - 1]
+        # Validity checks on rect:
+        # - x1 >= x0
+        # - y1 >= y0
+        if self._border_thickness > 0 and (rect[2] < rect[0] or rect[3] < rect[1]):
+            raise ValueError("Invalid border rectangle")
+        if not drawn:
+            return None
+        imgResult = Image.new('RGB', (width, height), 'white')
+
+        if img is not None:
+            imgResult.paste(img, image_offset)
+        if code is not None:
+            imgResult.paste(code, code_offset)
+
+        self._line_boxes = {}
+        if with_text:
+            if self._picture_box:
+                # Under all the text, so that no glow covers a line above it
+                self._draw_text(imgResult, bboxes, text_offset, halos=True)
+            self._draw_text(imgResult, bboxes, text_offset)
+
+        # Draw border if thickness > 0
+        if self._border_thickness > 0:
+            draw = ImageDraw.Draw(imgResult)
+            # Draw (rounded) rectangle
+            draw.rounded_rectangle(rect, radius=self._border_roundness, outline=self._border_color, width=self._border_thickness)
+        # Left and right swapped as the text reads, the preview shows it so
+        if self._mirror:
+            imgResult = ImageOps.mirror(imgResult)
+        self.parts = self._parts([(name, self._printed_box(item, offset)) for name, item, offset in items], imgResult.size)
+        return imgResult
+
+    def _lay_out_in_picture(self, img, with_text: bool) -> tuple:
+        """The text in the picture img, see _picture_layout(): the size of the
+        label, the lines and the box of the text, where the text, the image
+        and the code start, and what does not fit, the text at any size or
+        as it is."""
+        bboxes, textsize = self._text_in_picture(*img.size) if with_text else ([], (0, 0, 0, 0))
+        inset = self.image_text_gap = self._inset(*img.size)
+        room = img.width - 2 * inset, img.height - 2 * inset
+        fits = self._fits_room(textsize, *room)
+        no_room = bool(bboxes) and (self._shrink_text or self._fill_text) and self.has_text() and not fits
+        size, image_offset, text_offset = self._picture_layout(img.size, textsize)
+        self.parts_order, self.parts_direction, self.image_side = [], None, 'behind'
+        # Outlines and glows stand out in the picture only, within it
+        self._picture_box = (*image_offset, image_offset[0] + img.width, image_offset[1] + img.height)
+        return (size, bboxes, textsize, text_offset, image_offset, (0, 0),
+                'The text does not fit in the picture at any size.' if no_room else None,
+                'The text does not fit in the picture.' if bboxes and not fits else None)
+
+    def _lay_out_beside(self, img, code, with_text: bool, width, height) -> tuple:
+        """The image or code and the text one after the other on a label of
+        width and height, see _arrangement(): the size of the label, the
+        lines and the box of the text, where the text, the image and the code
+        start, and what does not fit, see _lay_out_in_picture()."""
+        margin_left, margin_right, margin_top, margin_bottom = self._label_margin
+        img_width, img_height = img.size if img is not None else (0, 0)
+        self._picture_box = None
+        if with_text:
             self._wrap_width = self._wrap_room(width, height, img_width, img_height, self._gap(img_width, img_height))
             bboxes, textsize = self._measure()
             if self._shrink_text or self._fill_text:
@@ -1113,10 +1236,11 @@ class SimpleLabel:
         # both, and between an image and a code without text
         gap = self._gap(img_width, img_height) if bboxes or code is not None else 0
         self.image_text_gap = gap
+        text_room = self._text_space(width, height, img_width, img_height, gap)
         # Text made as small as it gets that still does not fit has no room,
         # e.g. below a code that takes the whole height of a die-cut label
         no_room = (bool(bboxes) and (self._shrink_text or self._fill_text) and self.has_text()
-                   and not self._fits_room(textsize, *self._text_space(width, height, img_width, img_height, gap)))
+                   and not self._fits_room(textsize, *text_room))
 
         # The parts one after the other in their order (see _arrangement()):
         # those before the text from the start margin on, those after it
@@ -1205,87 +1329,16 @@ class SimpleLabel:
 
         text_offset = horizontal_offset_text, vertical_offset_text
         image_offset, code_offset = offsets.get(what, (0, 0)), offsets.get('code', (0, 0))
-
-        # Ensure height and width are at least 1 to avoid generating valishing
-        # preview images for empty inputs. PIL cannot store images with 0
-        # width/height dimensions
-        width = max(int(width), 1)
-        height = max(int(height), 1)
-
-        # Content beyond the label is cut off, which is easy to miss in the
-        # preview
-        self.warnings = list(self._given_warnings)
-        if self._code_of_marks:
-            self.warnings.append('The code is empty until its blanks are filled in.')
-        # What is placed next to the text, by name
-        items = [(name, item, offset) for name, item, offset in ((what, img, image_offset), ('code', code, code_offset)) if item is not None]
-        boxes = [(name, (x, y, x + item.width, y + item.height)) for name, item, (x, y) in items]
+        crowded = None
         if bboxes:
             x, y = text_offset
             text_box = (x + textsize[0], y + textsize[1], x + textsize[2], y + textsize[3])
-            overlapped = next((name for name, box in boxes if self._overlaps(text_box, box)), None)
-            if no_room:
-                self.warnings.append('The text does not fit on the label at any size.')
-            elif text_box[0] < 0 or text_box[1] < 0 or text_box[2] > width or text_box[3] > height:
-                self.warnings.append('The text does not fit on the label, part of it is cut off.')
-            elif overlapped:
-                self.warnings.append(f'The text does not fit next to the {overlapped}, it overlaps it.')
-        for name, box in boxes:
-            if box[0] < 0 or box[1] < 0 or box[2] > width or box[3] > height:
-                self.warnings.append(f'The {name} does not fit on the label, part of it is cut off.')
-        if len(boxes) == 2 and self._overlaps(boxes[0][1], boxes[1][1]):
-            self.warnings.append('The code does not fit next to the image, it overlaps it.')
-        if self._image_fit and self.barcode_type in codes.WIDE and self._draws_code() and (grows_wide or grows_high):
-            length = round((width if grows_wide else height) / self._dpi * 25.4)
-            if length > LONG_CODE_LABEL:
-                self.warnings.append(long_code_warning(length))
-        # A code alone or with text is the image of the label, scaled as one
-        scale = self._code_scale if self._with_code else self._image_scale
-        bar = self.barcode_type not in codes.NAMES
-        if self._draws_code() and not self._code_of_marks and codes.too_small(self._code_dot * scale, self._dpi, bar):
-            if bar and self._with_code:
-                self.warnings.append(SMALL_BARCODE_NEXT_TO_IMAGE)
-            else:
-                self.warnings.append(SMALL_CODE if self._image_fit else SMALL_SIZED_CODE)
-
-        logger.debug(f"Image resolution: {width} x {height} px")
-        check_image_size(width, height)
-        # A cable flag is the label twice and the part around the cable
-        if self._flag_wrap:
-            check_image_size(*flag_size((width, height), self._flag_wrap, self._label_orientation == LabelOrientation.ROTATED))
-        # Calculate border rectangle (inside the image, respecting thickness)
-        rect = [self._border_distance[0],
-                self._border_distance[1],
-                width - self._border_distance[0] - 1,
-                height - self._border_distance[1] - 1]
-        # Validity checks on rect:
-        # - x1 >= x0
-        # - y1 >= y0
-        if self._border_thickness > 0 and (rect[2] < rect[0] or rect[3] < rect[1]):
-            raise ValueError("Invalid border rectangle")
-        if not drawn:
-            return None
-        imgResult = Image.new('RGB', (width, height), 'white')
-
-        if img is not None:
-            imgResult.paste(img, image_offset)
-        if code is not None:
-            imgResult.paste(code, code_offset)
-
-        self._line_boxes = {}
-        if with_text:
-            self._draw_text(imgResult, bboxes, text_offset)
-
-        # Draw border if thickness > 0
-        if self._border_thickness > 0:
-            draw = ImageDraw.Draw(imgResult)
-            # Draw (rounded) rectangle
-            draw.rounded_rectangle(rect, radius=self._border_roundness, outline=self._border_color, width=self._border_thickness)
-        # Left and right swapped as the text reads, the preview shows it so
-        if self._mirror:
-            imgResult = ImageOps.mirror(imgResult)
-        self.parts = self._parts([(name, self._printed_box(item, offset)) for name, item, offset in items], imgResult.size)
-        return imgResult
+            beside_text = ((what, img, image_offset), ('code', code, code_offset))
+            overlapped = next((name for name, item, (ix, iy) in beside_text
+                               if item is not None and self._overlaps(text_box, (ix, iy, ix + item.width, iy + item.height))), None)
+            crowded = f'The text does not fit next to the {overlapped}, it overlaps it.' if overlapped else None
+        return ((width, height), bboxes, textsize, text_offset, image_offset, code_offset,
+                'The text does not fit on the label at any size.' if no_room else None, crowded)
 
     def _parts(self, boxes: list, size: tuple) -> list[dict]:
         """Where the lines and the image or code (boxes, by name) are on the
@@ -1472,9 +1525,10 @@ class SimpleLabel:
         self._code_dot = self._qr_size
         return _code_image(self.barcode_type, text, codes.correction(self.barcode_type, self.qr_correction), self._qr_size, names.get(self._fore_color, self._fore_color))
 
-    def _draw_text(self, img, bboxes, text_offset=(0, 0)):
+    def _draw_text(self, img, bboxes, text_offset=(0, 0), halos=False):
         """
         Returns a list of bounding boxes for each line, so each line can use a different font.
+        With halos, only the outlines and glows of the lines are drawn.
         """
         do_draw = img is not None
         if not do_draw:
@@ -1530,8 +1584,8 @@ class SimpleLabel:
             if do_draw:
                 # What the line draws is what changes around its room
                 region = self._line_region(img, bboxes, i, text_offset, left, right)
-                before = img.crop(region)
-            if do_draw and INVERT_LINE:
+                before = None if halos else img.crop(region)
+            if do_draw and INVERT_LINE and not halos:
                 # Draw a filled rectangle
                 if anchor == "lt":
                     min_bbox_x = text_offset[0] + left
@@ -1622,13 +1676,24 @@ class SimpleLabel:
                         x += self._checkbox_space(line) / (-2 if rtl else 2)
                     elif align == "right" and rtl:
                         x -= self._checkbox_space(line)
+                if halos:
+                    if not INVERT_LINE and (line.get('outline') or line.get('glow')):
+                        # The to-do box and the underline stand out with the letters
+                        bars = [self._checkbox_at(draw, line, font, (x, y), anchor, align, letter_spacing, direction)] if checkbox else []
+                        underline = self._underline(draw, line, font, y)
+
+                        def letters(mask, dx, dy, stroke):
+                            pen = ImageDraw.Draw(mask)
+                            box = self._draw_line(pen, (x - dx, y - dy), line['text'], font, anchor, fill=255, align=align, spacing=spacing,
+                                                  letter_spacing=letter_spacing, direction=direction, stroke=stroke)
+                            under = [(box[0] + dx, underline[0], box[2] - 1 + dx, underline[1] - 1)] if underline else []
+                            for x0, y0, x1, y1 in bars + under:
+                                pen.rectangle((x0 - dx - stroke, y0 - dy - stroke, x1 - dx + stroke, y1 - dy + stroke), fill=255)
+                        self._halo(img, line, color, region, letters)
+                    continue
                 if checkbox:
                     checkbox_box_dimensions = 8 * self._line_size(line) // 10
-                    shift = 1.2 * checkbox_box_dimensions
-                    bbox = self._draw_line(draw, (x + shift if rtl else x - shift, y), line['text'], font, anchor, align=align, measuring=not do_draw,
-                                           letter_spacing=letter_spacing, direction=direction)
-                    start = bbox[2] - checkbox_box_dimensions if rtl else bbox[0]
-                    box_dimensions = start, y, start + checkbox_box_dimensions, y + checkbox_box_dimensions
+                    box_dimensions = self._checkbox_at(draw, line, font, (x, y), anchor, align, letter_spacing, direction)
                     draw.rounded_rectangle(box_dimensions, radius=5, outline=color, width=max(1, checkbox_box_dimensions//10), fill=(255,255,255))
                     extents.append((box_dimensions[0], box_dimensions[2] + 1))
 
@@ -1675,6 +1740,17 @@ class SimpleLabel:
                 box = (min(b[0] for b in shown), box[1], max(b[2] for b in shown), box[3])
             known = self._line_boxes.get(line['line_index'], box)
             self._line_boxes[line['line_index']] = (min(known[0], box[0]), min(known[1], box[1]), max(known[2], box[2]), max(known[3], box[3]))
+
+    def _checkbox_at(self, draw, line, font, xy, anchor, align, letter_spacing, direction) -> tuple:
+        """The box of the to-do box of line, before its text drawn at xy:
+        left of it, right of right-to-left text."""
+        size = 8 * self._line_size(line) // 10
+        shift = 1.2 * size
+        rtl = direction == 'rtl'
+        bbox = self._draw_line(draw, (xy[0] + shift if rtl else xy[0] - shift, xy[1]), line['text'], font, anchor, align=align,
+                               letter_spacing=letter_spacing, direction=direction)
+        start = bbox[2] - size if rtl else bbox[0]
+        return start, xy[1], start + size, xy[1] + size
 
     def _line_region(self, img, bboxes, i, text_offset, left, right) -> tuple:
         """Where line i of the text placed at text_offset draws on img: its
@@ -1753,14 +1829,15 @@ class SimpleLabel:
             clusters = clusters[low:]
         return parts + [''.join(clusters)]
 
-    def _draw_line(self, draw, xy, text, font, anchor, fill=None, measuring=False, letter_spacing=0.0, direction=None, **kwargs):
+    def _draw_line(self, draw, xy, text, font, anchor, fill=None, measuring=False, letter_spacing=0.0, direction=None, stroke=0, **kwargs):
         """The bounding box of a line of text at xy, also drawn in fill if
         given. Icons ({{mdi:<name>}}) and symbols are drawn with their fonts,
         characters the font has no glyph for, e.g. emoji, with the first
         fallback font that has them, all on the same baseline. With
         letter_spacing, in dots, each character is drawn on its own with that
         much room between them; letters kerned in a word lose that. A line
-        laid out with Raqm has its direction, see _direction()."""
+        laid out with Raqm has its direction, see _direction(). stroke draws
+        the letters that many dots bolder, for an outline."""
         runs = self._runs(text, font)
         if len(runs) == 1 and runs[0][1] is None:
             text = runs[0][0]
@@ -1768,7 +1845,7 @@ class SimpleLabel:
         if not spaced and len(runs) == 1 and runs[0][1] is None:
             direction = direction if _raqm(font) else None
             if fill is not None:
-                draw.text(xy, text, fill, font=font, anchor=anchor, direction=direction, **kwargs)
+                draw.text(xy, text, fill, font=font, anchor=anchor, direction=direction, stroke_width=stroke, **kwargs)
             return draw.textbbox(xy, text, font=font, anchor=anchor, align=kwargs.get('align', 'left'), direction=direction)
         pieces = tuple((piece, path) for run, path in runs for piece in _spaced(run)) if spaced else runs
         # From left to right as drawn, each piece in its own direction
@@ -1787,10 +1864,34 @@ class SimpleLabel:
         boxes = []
         for (run, run_font, way), (length, box) in zip(runs, measured):
             if fill is not None:
-                draw.text((x, baseline), run, fill, font=run_font, anchor='ls', direction=way)
+                draw.text((x, baseline), run, fill, font=run_font, anchor='ls', direction=way, stroke_width=stroke)
             boxes.append((box[0] + x, box[1] + baseline, box[2] + x, box[3] + baseline))
             x += length + letter_spacing
         return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+    def _halo(self, img, line, color, region, letters) -> None:
+        """The outline and the glow of a line around its letters in region,
+        within the picture, so that it stands out on it: white around dark
+        text, black around light text. letters(mask, x, y, stroke) draws them
+        into a mask that starts at x, y."""
+        size = self._line_size(line)
+        outline = max(1, round(OUTLINE_WIDTH * size)) if line.get('outline') else 0
+        glow = max(2, round(GLOW_RADIUS * size)) if line.get('glow') else 0
+        picture = self._picture_box
+        x0, y0 = max(region[0], picture[0]), max(region[1], picture[1])
+        width, height = min(region[2], picture[2]) - x0, min(region[3], picture[3]) - y0
+        if width < 1 or height < 1:
+            return
+        mask = Image.new('L', (width, height), 0)
+        letters(mask, x0, y0, outline)
+        if glow:
+            # Strong close to the letters, fading out
+            soft = Image.new('L', mask.size, 0)
+            letters(soft, x0, y0, outline + glow // 2)
+            mask = ImageChops.lighter(mask, soft.filter(ImageFilter.GaussianBlur(glow)).point(lambda v: min(255, 2 * v)))
+        # Rounded to the three digits of the weights
+        light = round(sum(w * c for w, c in zip(LUMA, color)), 3) >= 128
+        img.paste((0, 0, 0) if light else (255, 255, 255), (x0, y0, x0 + width, y0 + height), mask)
 
     def _measured_piece(self, piece: str, font, direction=None) -> tuple:
         """The advance of piece in font and its box drawn on the baseline at
@@ -1924,12 +2025,57 @@ class SimpleLabel:
         """Where the image or code is next to the text: as given, else
         above it on labels across the tape and left of it along the tape.
         Without text it is where it is without a choice."""
-        if self._image_position and with_text:
+        # Behind the text only where it is in the picture
+        if self._image_position and with_text and self._image_position != 'behind':
             return self._image_position
         # An image with a code is left of the text, the code right of it
         if self._with_code:
             return 'left'
         return 'above' if self._label_orientation == LabelOrientation.STANDARD else 'left'
+
+    def _in_picture(self) -> bool:
+        """Whether the text is in the picture, behind it: on image labels
+        without a code, on others image_position behind is left out."""
+        return self._image_position == 'behind' and self._label_content in IMAGE_CONTENTS and not self._with_code
+
+    def _inset(self, img_width: int, img_height: int) -> int:
+        """The distance of the text in the picture from its edges, a part of
+        its shorter side: image_text_gap is the distance beside it."""
+        return round(PICTURE_INSET * min(img_width, img_height))
+
+    def _text_in_picture(self, img_width: int, img_height: int):
+        """The lines laid out in the picture within its inset, shrunk to fit
+        or as large as fit there as set."""
+        inset = self._inset(img_width, img_height)
+        room = max(img_width - 2 * inset, 1), max(img_height - 2 * inset, 1)
+        self._wrap_width = room[0] if self._text_wrap else None
+        if self._fill_text:
+            return self._fill_room(*room)
+        bboxes, textsize = self._measure()
+        if self._shrink_text:
+            return self._shrink_text_to_fit(bboxes, textsize, *room)
+        return bboxes, textsize
+
+    def _picture_layout(self, img_size: tuple, textsize: tuple) -> tuple:
+        """The size of a label with the text in its picture of img_size,
+        and where the picture and the text start: the picture in the middle
+        between the margins, the text across it in the middle, at the top,
+        middle or bottom of the picture as vertical_align places it, also on
+        endless tape."""
+        margin_left, margin_right, margin_top, margin_bottom = self._label_margin
+        img_width, img_height = img_size
+        width, height = self._width, self._height
+        grows_wide, grows_high = self._grows()
+        if grows_wide:
+            width = img_width + margin_left + margin_right
+        if grows_high:
+            height = img_height + margin_top + margin_bottom
+        x, y = self._middle(width, img_width, margin_left, margin_right), self._middle(height, img_height, margin_top, margin_bottom)
+        inset = self._inset(img_width, img_height)
+        text_width, text_height = self._text_width(textsize), textsize[3] - textsize[1]
+        left = x + inset + max((img_width - 2 * inset - text_width) // 2, 0) - min(textsize[0], 0)
+        top = {'top': y + inset, 'bottom': y + img_height - inset - text_height}.get(self._vertical_align, self._middle(img_height, text_height, 0, 0) + y)
+        return (width, height), (x, y), (left, top - textsize[1])
 
     def _main_part(self) -> str:
         """The name of the image or code the label is made of: the code of a

@@ -4,7 +4,7 @@
 
 import {
     $, $$, esc, icon, latest, toast, S, C, isColorTape, redTape, withImage, withCode, labelFiles, setWide, dpiOf, dotsToMm, mmToDots,
-    preview, imageKey, templateOf, collated, listJoin, onTape, imageColors, setImageColors, COUNTER_BODY
+    preview, imageKey, templateOf, collated, listJoin, onTape, imageColors, setImageColors, COUNTER_BODY, canBeInPicture, inPicture, standsOut, setStandOut, verticalAlign
 } from './core.js';
 import { swatchHTML, openColors } from './colors.js';
 
@@ -348,7 +348,7 @@ const partsOf = d => [withImage(d) && d.image && 'image', withCode(d) && 'code',
 // it along; the code of an image label on the other side
 function sideOrder(d) {
     const main = withImage(d) ? 'image' : 'code';
-    const side = d.image_position || (d.print_type === 'image_qrcode_text' || d.orientation === 'rotated' ? 'left' : 'above');
+    const side = d.image_position && d.image_position !== 'behind' ? d.image_position : d.print_type === 'image_qrcode_text' || d.orientation === 'rotated' ? 'left' : 'above';
     const order = main === 'image' ? ['image', 'text', 'code'] : ['code', 'text'];
     return { order: side === 'right' || side === 'below' ? order.reverse() : order, direction: side === 'left' || side === 'right' ? 'row' : 'column' };
 }
@@ -362,9 +362,19 @@ function orderOf(d) {
 }
 const directionOf = d => d.parts_direction || told().direction || sideOrder(d).direction;
 
+// Where the text was placed before it went into the picture, of each label
+// edited: it goes back there when it leaves the picture, a label opened in
+// the picture to the middle
+const placedBefore = new WeakMap();
 // One order for the server: it replaces the side of image_position
 function setOrder(parts, direction, focus) {
-    ed.apply(x => Object.assign(x, { parts_order: parts.join(','), parts_direction: direction, image_position: '' }));
+    const back = inPicture(S.edit.design), align = placedBefore.get(S.edit);
+    ed.apply(x => {
+        Object.assign(x, { parts_order: parts.join(','), parts_direction: direction, image_position: '' });
+        if (back && align === undefined) delete x.vertical_align;
+        else if (back) x.vertical_align = align;
+    });
+    placedBefore.delete(S.edit);
     const el = focus && $(`#ltb ${focus}`);
     if (el) el.focus();
 }
@@ -381,18 +391,20 @@ const orderHTML = () => '<span class="order" data-order hidden></span>';
 function drawOrder() {
     const box = $('#ltb [data-order]');
     if (!box || ed.heldBack(drawOrder)) return;
-    const d = S.edit.design, parts = orderOf(d), dir = directionOf(d), sig = `${parts}|${dir}`;
+    const d = S.edit.design, parts = orderOf(d), within = inPicture(d), dir = within ? 'behind' : directionOf(d);
+    const sig = `${parts}|${dir}|${canBeInPicture(d)}|${within && verticalAlign(d)}|${within && standsOut(d)}`;
     if (box.dataset.sig === sig) return;
     const focused = box.contains(document.activeElement) ? document.activeElement : null;
-    const refocus = focused && (focused.dataset.opart ? `[data-opart="${CSS.escape(focused.dataset.opart)}"]` : focused.dataset.oswap ? `[data-oswap="${CSS.escape(focused.dataset.oswap)}"]` : `[data-odir="${CSS.escape(focused.dataset.odir || '')}"]`);
+    const refocus = focused && (focused.dataset.opart ? `[data-opart="${CSS.escape(focused.dataset.opart)}"]` : focused.dataset.oswap ? `[data-oswap="${CSS.escape(focused.dataset.oswap)}"]`
+        : focused.dataset.tpos ? `[data-tpos="${CSS.escape(focused.dataset.tpos)}"]` : focused.hasAttribute('data-standout') ? '[data-standout]' : `[data-odir="${CSS.escape(focused.dataset.odir || '')}"]`);
     box.dataset.sig = sig;
     box.hidden = parts.length < 2;
     const name = p => PART_NAMES[p].toLowerCase();
     box.innerHTML = box.hidden ? '' : `<span class="sep"></span><span class="olabel" aria-hidden="true">Order</span>
-        <span class="ochips" role="group" aria-label="Order on the label" title="Drag a part to change the order, or move it with the arrow keys">${parts.map((p, i) =>
+        <span class="ochips" role="group" aria-label="Order on the label" title="Drag a part to change the order, or move it with the arrow keys"${within ? ' hidden' : ''}>${parts.map((p, i) =>
             `${i ? `<button type="button" class="oswap" data-oswap="${esc(i - 1)}" title="Swap ${esc(name(parts[i - 1]))} and ${esc(name(p))}" aria-label="Swap ${esc(name(parts[i - 1]))} and ${esc(name(p))}">${icon('swap', '')}</button>` : ''}`
             + `<button type="button" class="ochip" data-opart="${esc(p)}" aria-label="${esc(PART_NAMES[p])}, ${esc(i + 1)} of ${esc(parts.length)}">${icon('grip')}${esc(PART_NAMES[p])}</button>`).join('')}</span>
-        <span class="seg" title="How the parts follow each other"><button type="button" data-odir="row" class="${dir === 'row' ? 'on' : ''}" title="Side by side, as the text reads">Row</button><button type="button" data-odir="column" class="${dir === 'column' ? 'on' : ''}" title="One below the other">Column</button></span>`;
+        <span class="seg" title="How the parts follow each other"><button type="button" data-odir="row" class="${dir === 'row' ? 'on' : ''}" title="Side by side, as the text reads">Row</button><button type="button" data-odir="column" class="${dir === 'column' ? 'on' : ''}" title="One below the other">Column</button>${canBeInPicture(d) ? `<button type="button" data-odir="behind" class="${within ? 'on' : ''}" title="The text in the picture">In picture</button>` : ''}</span>${within ? inPictureHTML(d) : ''}`;
     // Each reads the order the label has when used
     $$('[data-opart]', box).forEach(chip => {
         chip.onkeydown = e => {
@@ -408,10 +420,29 @@ function drawOrder() {
         [swapped[i], swapped[i + 1]] = [swapped[i + 1], swapped[i]];
         setOrder(swapped, directionOf(S.edit.design), `[data-oswap="${CSS.escape(String(i))}"]`);
     });
-    $$('[data-odir]', box).forEach(b => b.onclick = () => setOrder(orderOf(S.edit.design), b.dataset.odir, `[data-odir="${CSS.escape(b.dataset.odir)}"]`));
+    $$('[data-odir]', box).forEach(b => b.onclick = () => {
+        const focus = `[data-odir="${CSS.escape(b.dataset.odir)}"]`;
+        if (b.dataset.odir !== 'behind') { setOrder(orderOf(S.edit.design), b.dataset.odir, focus); return; }
+        if (inPicture(S.edit.design)) return;
+        // At the bottom, where greetings go, standing out from the picture
+        placedBefore.set(S.edit, S.edit.design.vertical_align);
+        ed.apply(x => { Object.assign(x, { parts_order: '', parts_direction: '', image_position: 'behind', vertical_align: 'bottom' }); setStandOut(x, true); });
+        const el = $(`#ltb ${focus}`);
+        if (el) el.focus();
+    });
+    $$('[data-tpos]', box).forEach(b => b.onclick = () => ed.apply(x => { x.vertical_align = b.dataset.tpos; }));
+    const out = $('[data-standout]', box);
+    if (out) out.onclick = () => ed.apply(x => setStandOut(x, !standsOut(x)));
     const back = refocus && $(refocus, box);
     if (back) back.focus();
 }
+
+// Where the text is in the picture and whether it stands out
+const TEXT_PLACES = [['top', 'vtop', 'Top'], ['center', 'vpos', 'Middle'], ['bottom', 'vbottom', 'Bottom']];
+const inPictureHTML = d => `<span class="sep"></span><span class="otext"><span class="olabel" aria-hidden="true">Text</span>
+    <span class="seg" role="group" aria-label="Text in the picture" title="Or drag the text">${TEXT_PLACES.map(([v, ic, name]) =>
+        `<button type="button" data-tpos="${esc(v)}" class="${verticalAlign(d) === v ? 'on' : ''}" title="${esc(name)}" aria-label="${esc(name)}">${icon(ic)}</button>`).join('')}</span>
+    <button type="button" class="auto${standsOut(d) ? ' on' : ''}" data-standout aria-pressed="${standsOut(d)}" title="Outline and glow around the text">Stand out</button></span>`;
 
 // A chip follows the pointer, the others make room where it would land
 function dragChip(e, chip, box) {
@@ -447,9 +478,10 @@ function dragChip(e, chip, box) {
 }
 
 function gapRow(d) {
-    const on = paired(d);
+    // In the picture the text keeps its own distance from the edges
+    const within = inPicture(d), on = paired(d) && !within;
     const auto = M.gap ? `Automatic, ${dotsToMm(M.gap, dpiOf(d.label_size, M.highRes))}` : 'Automatic';
-    return `<label class="mi${on ? '' : ' off'}" title="${on ? 'Leave it empty for a distance that suits the size of the text' : 'Only with text on the label'}">${icon('gap')}<span>Distance to the text</span>
+    return `<label class="mi${on ? '' : ' off'}" title="${on ? 'Leave it empty for a distance that suits the size of the text' : within ? 'Only with the text beside the picture' : 'Only with text on the label'}">${icon('gap')}<span>Distance to the text</span>
         <input class="in num" type="number" min="0" max="50" step="0.5" data-gap value="${d.image_text_gap === '' ? '' : esc(dotsToMm(d.image_text_gap, dpiOf(d.label_size)))}" placeholder="${on ? esc(auto) : ''}"${on ? '' : ' disabled'} aria-label="Distance to the text in mm"><small>mm</small></label>`;
 }
 function bindGap(el) {

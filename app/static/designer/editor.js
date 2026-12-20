@@ -3,7 +3,7 @@
 // whole label.
 
 import {
-    $, $$, esc, icon, clone, debounce, latest, toast, hideToast, own, load, storeQuiet, forget, S, C, SIZES, L, familyOf, faceOf, familyNamed, isBold, baseDesign, isEmptyDesign, withImage, withCode, labelFiles, codeWithText, textFit, setTextFit, wrapWhy, verticalAlign,
+    $, $$, esc, icon, clone, debounce, latest, toast, hideToast, own, load, storeQuiet, forget, S, C, SIZES, L, freshLine, familyOf, faceOf, familyNamed, isBold, baseDesign, isEmptyDesign, withImage, withCode, labelFiles, codeWithText, textFit, setTextFit, wrapWhy, verticalAlign, inPicture,
     hasRoom, NO_ROOM, sizeName, isColorTape, isEndless, setImageColors, showPreview, redTape, isDieCut, runsAlong, setRunsAlong, flagOn, hasLength, hasFixedLength,
     placeEdit, madeDesign, flagLost, placed, tapeKnown, asksLength, thePrinter, isDemo, onTape, preview, dpiOf, dotsToMm, mmToDots, blanksOf, defaults,
     fieldType, blankChoices, startOf,
@@ -22,7 +22,7 @@ import { fontButton, openFontMenu, closeFontMenu, refreshFontMenu, hasItalic, fa
 // of several the preview shows (shown) and what a preview told (previewed)
 export const hooks = { toolbars: {}, addImage: null, addCode: null, files: null, shown: null, previewed: null };
 
-const ui = { pick: null, adv: false, last: null, full: null, grow: null, failed: false };
+const ui = { pick: null, adv: false, last: null, full: null, grow: null, failed: false, dragged: false };
 export const editorUI = ui;
 
 // --- The label in the editor ---------------------------------------------------
@@ -391,9 +391,12 @@ function bindStage() {
     title.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); title.blur(); } });
     $('#addImage').onclick = () => hooks.addImage();
     $('#addCode').onclick = () => hooks.addCode();
+    $('#picks').addEventListener('pointerdown', dragText);
     $('#picks').addEventListener('click', e => {
-        const b = e.target.closest('[data-part]');
-        if (!b) return;
+        const b = e.target.closest('[data-part]'), dragEnd = ui.dragged && e.detail > 0;
+        ui.dragged = false;
+        // A drag of the text ends without picking, the keyboard picks
+        if (!b || dragEnd) return;
         const p = { part: b.dataset.part, index: b.dataset.i === undefined ? undefined : +b.dataset.i };
         pick(p, true);
     });
@@ -883,6 +886,7 @@ function drawPicks(k) {
     for (const p of v.parts) if (!merged.some(m => m.part === p.part && m.index === p.index)) merged.push(p);
     const shown = merged.filter(p => p.part !== 'line' || (p.index >= 0 && p.index < S.edit.design.text.length));
     const boxes = shown.map(p => p.box.map(n => n * k));
+    const dragged = inPicture(S.edit.design);
     box.innerHTML = shown.map((p, i) => {
         const b = boxes[i], others = boxes.filter((_, j) => j !== i);
         // The dashes a few pixels off what is printed, the button a little
@@ -891,10 +895,42 @@ function drawPicks(k) {
         const w = b[2] - b[0] + pad[0] + pad[2], h = b[3] - b[1] + pad[1] + pad[3];
         const ow = b[2] - b[0] + gap[0] + gap[2], oh = b[3] - b[1] + gap[1] + gap[3];
         const what = p.part === 'line' ? `Line ${p.index + 1}` : p.part === 'code' ? 'The code' : 'The image';
-        return `<button type="button" class="pk" data-part="${esc(p.part)}"${p.index !== undefined ? ` data-i="${esc(p.index)}"` : ''} title="${esc(what)}" aria-label="${esc(what)}" aria-pressed="false"
+        return `<button type="button" class="pk${p.part === 'line' && dragged ? ' drag' : ''}" data-part="${esc(p.part)}"${p.index !== undefined ? ` data-i="${esc(p.index)}"` : ''} title="${esc(what)}" aria-label="${esc(what)}" aria-pressed="false"
             style="left:${esc(b[0] - pad[0])}px;top:${esc(b[1] - pad[1])}px;width:${esc(w)}px;height:${esc(h)}px"><svg class="ants" width="${esc(ow)}" height="${esc(oh)}" aria-hidden="true" style="left:${esc(pad[0] - gap[0])}px;top:${esc(pad[1] - gap[1])}px"><rect x=".75" y=".75" width="${esc(Math.max(0, ow - 1.5))}" height="${esc(Math.max(0, oh - 1.5))}" rx="3"/></svg></button>`;
     }).join('');
     markPicks();
+}
+// The text in the picture dragged up or down goes to the top, middle or
+// bottom third of it that its middle is dropped in
+const DRAG_START = 6;
+function dragText(e) {
+    const b = e.target.closest('.pk[data-part="line"]'), picture = $('#picks .pk[data-part="image"]');
+    ui.dragged = false;
+    if (!b || !picture || e.button !== 0 || !inPicture(S.edit.design)) return;
+    const lines = $$('#picks .pk[data-part="line"]'), rects = lines.map(l => l.getBoundingClientRect()), y0 = e.clientY;
+    const middle = (Math.min(...rects.map(r => r.top)) + Math.max(...rects.map(r => r.bottom))) / 2;
+    let dy = 0;
+    const move = ev => {
+        dy = ev.clientY - y0;
+        if (!ui.dragged && Math.abs(dy) < DRAG_START) return;
+        ui.dragged = true;
+        lines.forEach(l => { l.style.transform = `translateY(${dy}px)`; l.classList.add('lifted'); });
+    };
+    const up = ev => {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        document.removeEventListener('pointercancel', up);
+        lines.forEach(l => { l.style.transform = ''; l.classList.remove('lifted'); });
+        if (!ui.dragged) return;
+        // A click follows on the picks only where let go of on them
+        if (ev.type === 'pointercancel' || !$('#picks').contains(ev.target)) ui.dragged = false;
+        const box = picture.getBoundingClientRect(), at = (middle + dy - box.top) / box.height;
+        const place = at < 1 / 3 ? 'top' : at > 2 / 3 ? 'bottom' : 'center';
+        if (place !== verticalAlign(S.edit.design)) apply(x => { x.vertical_align = place; });
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
 }
 // How far the outline of a part and its button reach out from its box b, in
 // CSS pixels: most, at most half way to a part beside it so that a click on
@@ -903,12 +939,14 @@ function reach(b, others, most) {
     const r = [most, most, most, most];
     for (const o of others) {
         const gx = Math.max(o[0] - b[2], b[0] - o[2]), gy = Math.max(o[1] - b[3], b[1] - o[3]), gap = Math.max(gx, gy);
-        if (gap >= 2 * most) continue;
+        // A part within another, e.g. the text in the picture, is no neighbor
+        if (gap >= 2 * most || within(b, o) || within(o, b)) continue;
         const side = gy >= gx ? (o[1] >= b[1] ? 3 : 1) : (o[0] >= b[0] ? 2 : 0);
         r[side] = Math.min(r[side], Math.max(0, gap / 2));
     }
     return r;
 }
+const within = (b, o) => o[0] <= b[0] && o[1] <= b[1] && b[2] <= o[2] && b[3] <= o[3];
 function markPicks() {
     $$('#picks .pk').forEach(b => {
         const on = !!ui.pick && b.dataset.part === ui.pick.part && (ui.pick.part !== 'line' || +b.dataset.i === ui.pick.index);
@@ -1055,7 +1093,7 @@ export function renderToolbar() {
         <button type="button" class="tb" data-align title="Alignment: ${esc(al[1])}" aria-label="Alignment: ${esc(al[1])}">${icon(al[0])}</button>
         ${swatchHTML('data-lcolor', l.color, onTape(d), 'the line')}
         <span class="sep"></span>
-        <button type="button" class="tb${l.inverted || l.checkbox || l.caps || letterSpacing(l) || +l.line_spacing !== 100 ? ' dot' : ''}" data-more aria-expanded="false" title="More for this line" aria-label="More for this line">${icon('more')}</button>`;
+        <button type="button" class="tb${l.inverted || l.checkbox || l.caps || (inPicture(d) && (l.outline || l.glow)) || letterSpacing(l) || +l.line_spacing !== 100 ? ' dot' : ''}" data-more aria-expanded="false" title="More for this line" aria-label="More for this line">${icon('more')}</button>`;
     $('[data-font]', bar).onclick = () => openFontMenu({
         owner: 'line', anchor: () => $('#ltb [data-font]'), label: `Font of line ${i + 1}`,
         state: () => { const m = S.edit.design.text[i], f = m && faceOf(m.font); return { family: m ? familyOf(m.font) : '', faces: [f] }; },
@@ -1105,6 +1143,8 @@ function lineMenu(btn, i) {
     el.innerHTML = `<button type="button" data-act="invert" class="${l.inverted ? 'on' : ''}">${icon('contrast')}<span>White on black</span>${l.inverted ? icon('check') : ''}</button>
         <button type="button" data-act="todo" class="${l.checkbox ? 'on' : ''}">${icon('todo')}<span>To-do box</span><small>in front</small>${l.checkbox ? icon('check') : ''}</button>
         <button type="button" data-act="caps" class="${l.caps ? 'on' : ''}">${icon('caps')}<span>All capitals</span>${l.caps ? icon('check') : ''}</button>
+        ${inPicture(d) ? `<button type="button" data-act="outline" class="${l.outline ? 'on' : ''}">${icon('outline')}<span>Outline</span><small>stands out</small>${l.outline ? icon('check') : ''}</button>
+        <button type="button" data-act="glow" class="${l.glow ? 'on' : ''}">${icon('sun')}<span>Glow</span><small>stands out</small>${l.glow ? icon('check') : ''}</button>` : ''}
         <div class="mi">${icon('spacing')}<span>Line spacing</span><span class="az sm"><button type="button" class="azb" data-sp="-1" aria-label="Less">${icon('minus', '')}</button><span class="anum" data-spv>${esc(spacing)} %</span><button type="button" class="azb" data-sp="1" aria-label="More">${icon('plus', '')}</button></span></div>
         <div class="mi">${icon('tracking')}<span>Letter spacing</span><span class="az sm"><button type="button" class="azb" data-ls="-1" aria-label="Less">${icon('minus', '')}</button><span class="anum" data-lsv></span><button type="button" class="azb" data-ls="1" aria-label="More">${icon('plus', '')}</button></span></div>
         <button type="button" data-act="remove" class="danger"${d.text.length > 1 || String(l.text).length ? '' : ' disabled'}>${icon('trash')}<span>Remove the line</span></button>`;
@@ -1121,7 +1161,7 @@ function lineMenu(btn, i) {
         if (act === 'remove') {
             el.remove();
             document.removeEventListener('mousedown', close, true);
-            apply(x => { x.text.splice(i, 1); if (!x.text.length) x.text.push(L('', C.defaults.font_size, true)); }, { field: true });
+            apply(x => { const gone = x.text.splice(i, 1); if (!x.text.length) x.text.push(freshLine(gone)); }, { field: true });
             pick({ part: 'line', index: Math.max(0, i - 1) }, false);
             return;
         }
@@ -1130,6 +1170,7 @@ function lineMenu(btn, i) {
             if (act === 'invert') m.inverted = !m.inverted;
             if (act === 'todo') m.checkbox = !m.checkbox;
             if (act === 'caps') { if (m.caps) delete m.caps; else m.caps = true; }
+            if (act === 'outline' || act === 'glow') { if (m[act]) delete m[act]; else m[act] = true; }
         });
         again();
     });
