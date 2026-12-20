@@ -677,7 +677,7 @@ def test_a_picture_printed_again_fills_a_whole_sheet(designer, server, app):  # 
     with urlopen(server + '/labeldesigner/api/homebox', png(200, 100)) as r:
         assert json.load(r)['success']
     office(designer, server, app, label_size='sheet-l4731rev')
-    designer.click('#templates')
+    designer.click('#tabs [data-tab="templates"]')
     designer.click('.tpl-nav [data-cat="printed"]')
     designer.click('.tpl-grid .thumb >> nth=0')
     designer.wait_for_selector('#tplCopies')

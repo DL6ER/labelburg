@@ -32,7 +32,7 @@ def test_each_label_has_its_own_copies(editor):  # noqa: F811
     assert sent(request.value)['print_count'] == '1'
     # A label opened from the templates starts with one copy
     editor.fill('#copies', '5')
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.click('.tpl-nav [data-cat="saved"]')
     editor.click('.thumb:has-text("TODO List")')
     editor.click('#tplOpen')
@@ -107,7 +107,7 @@ def test_margins_are_in_proportion_to_the_tape(editor):  # noqa: F811
 def test_thumbnails_of_saved_labels_do_not_ask_the_printer(editor):  # noqa: F811
     asked = []
     editor.on('request', lambda r: asked.append(r.url) if '/api/repository/preview' in r.url else None)
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.click('.tpl-nav [data-cat="saved"]')
     editor.wait_for_function("() => [...document.querySelectorAll('.tpl-grid .thumb img')].every(i => i.src.startsWith('blob:') && i.complete)")
     editor.keyboard.press('Escape')

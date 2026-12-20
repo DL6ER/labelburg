@@ -126,7 +126,7 @@ def test_a_label_printed_before_shows_the_numbers_it_printed_in_templates(editor
             editor.click('#print')
         editor.wait_for_selector('#toast:has-text("Printed")', timeout=15000)
         editor.evaluate("() => document.querySelector('#toast').hidden = true")
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.click('.tpl-nav [data-cat="printed"]')
     with editor.expect_request(lambda r: r.url.endswith('/api/preview') and 'counters' in sent(r)) as request:
         editor.click('.tpl-grid .thumb >> nth=0')

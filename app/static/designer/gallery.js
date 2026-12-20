@@ -123,7 +123,7 @@ export function openTemplates(cat) {
             <textarea class="in tpl-typed" id="tplText" rows="1" placeholder="What should the label say? Type it to see it in the templates" aria-label="Text for the templates" spellcheck="false">${esc(G.typed)}</textarea>
             <div class="tpl-bar" id="tplBar"></div><button class="iconbtn" type="button" data-close aria-label="Close">${icon('x', '')}</button></div>
         <div class="tpl-body"><nav class="tpl-nav" id="tplNav" aria-label="Label groups"></nav><div class="tpl-grid" id="tplGrid"></div><aside class="tpl-detail" id="tplDetail" hidden></aside></div></div>`, 'center',
-    () => { unselect(); if (/^#(templates|fill)/.test(location.hash)) history.replaceState(null, '', '#edit'); });
+    unselect);
     const typed = $('#tplText');
     const grow = () => { typed.rows = Math.min(4, Math.max(1, typed.value.split('\n').length)); };
     grow();

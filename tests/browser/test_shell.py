@@ -65,8 +65,67 @@ def test_commands_in_the_search(designer):
     designer.wait_for_selector('.tpl-nav')
 
 
+def tab_on(page, tab):
+    page.wait_for_function("t => [...document.querySelectorAll('#tabs a.on')].map(a => a.dataset.tab).join() === t", arg=tab)
+
+
+def test_templates_is_a_tab_before_the_editor(designer):
+    assert designer.locator('#tabs a').all_inner_texts() == ['Templates', 'Editor', 'Settings']
+    # New stays on the stage
+    assert designer.is_hidden('#templates') and designer.is_visible('#newLabel')
+    steps = designer.evaluate('() => history.length')
+    designer.click('#tabs [data-tab="templates"]')
+    designer.wait_for_selector('.tpl-nav')
+    tab_on(designer, 'templates')
+    # Opened in place, as the button did
+    assert designer.evaluate('() => [location.hash, history.length]') == ['', steps]
+    designer.keyboard.press('Escape')
+    designer.wait_for_selector('.tpl-nav', state='detached')
+    tab_on(designer, 'edit')
+    # Opened from the search the tab is on too
+    command(designer, 'templates')
+    designer.wait_for_selector('.tpl-nav')
+    tab_on(designer, 'templates')
+    designer.click('.tpl [data-close]')
+    tab_on(designer, 'edit')
+    # A group named in the address goes with the dialog, also when another
+    # dialog takes its place, and the tab opens it again
+    type_label(designer, 'My unsaved work')
+    designer.click('#tabs [data-tab="templates"]')
+    designer.click('.tpl-nav [data-cat="all"]')
+    assert designer.evaluate('() => location.hash') == '#templates/all'
+    designer.click('.tpl-grid .thumb >> nth=0')
+    designer.click('#tplOpen')
+    designer.wait_for_selector('.dialog[role="alertdialog"]:has-text("has changes that are not saved")')
+    tab_on(designer, 'edit')
+    assert designer.evaluate('() => location.hash') == '#edit'
+    designer.click('.dialog [data-close]')
+    designer.click('#tabs [data-tab="templates"]')
+    designer.wait_for_selector('.tpl-nav')
+    designer.click('.tpl-nav [data-cat="all"]')
+    designer.click('.tpl-grid .thumb >> nth=0')
+    designer.click('#tplOpen')
+    designer.click('#newDiscard')
+    designer.wait_for_function("() => labelEditor.S.edit.design.text[0].text !== 'My unsaved work'")
+    assert designer.evaluate('() => location.hash') == '#edit'
+    # From the settings, closed it is the editor
+    designer.click('#tabs [data-tab="settings"]')
+    designer.wait_for_selector('#setPart')
+    designer.click('#tabs [data-tab="templates"]')
+    designer.wait_for_selector('.tpl-nav')
+    tab_on(designer, 'templates')
+    designer.keyboard.press('Escape')
+    designer.wait_for_selector('#field .ln')
+    tab_on(designer, 'edit')
+    assert designer.evaluate('() => [location.hash, document.body.dataset.view]') == ['#edit', 'edit']
+    # The three tabs leave the top bar room for Print where they are shown
+    designer.set_viewport_size({'width': 700, 'height': 700})
+    assert designer.evaluate("() => { const t = document.querySelector('.top'); return [document.documentElement.scrollWidth, t.scrollWidth]; }") == [700, 700]
+    designer.wait_for_function("() => document.querySelector('#printMore').getBoundingClientRect().right <= 700")
+
+
 def test_templates_in_other_languages_all_and_made_for_the_tape(designer):
-    designer.click('#templates')
+    designer.click('#tabs [data-tab="templates"]')
     designer.click('.tpl-nav [data-cat="all"]')
     fits = 'd => d.label_size_id === labelEditor.S.tape || labelEditor.S.tapeFits.includes(d.label_size_id)'
     english = designer.evaluate("() => labelEditor.S.demoList.filter(d => d.language === 'en').map(d => d.title)")
@@ -94,7 +153,7 @@ def test_templates_in_other_languages_all_and_made_for_the_tape(designer):
     assert german[0] in designer.inner_text('#palRes')
     designer.keyboard.press('Escape')
     # Saved labels tell when they were saved
-    designer.click('#templates')
+    designer.click('#tabs [data-tab="templates"]')
     designer.click('.tpl-nav [data-cat="saved"]')
     assert ', saved ' in designer.inner_text('.tpl-grid .thumb >> nth=0 >> small')
 
@@ -599,6 +658,8 @@ def test_the_phone_layout(phone):
     for button in ('#footAdv', '#save', '#print'):
         assert phone.locator(button).is_visible() and box(phone, button)['height'] >= 40
     assert phone.locator('#tabs').is_hidden() and phone.locator('#advBtn').is_hidden()
+    # Templates beside New, without the tabs
+    assert phone.locator('#templates').is_visible() and phone.locator('#newLabel').is_visible()
     phone.tap('#field')
     phone.keyboard.type('Shelf 3')
     phone.wait_for_function("() => labelEditor.S.edit.design.text[0].text === 'Shelf 3'")

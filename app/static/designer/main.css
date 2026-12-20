@@ -179,6 +179,8 @@ small, .small { font-size: 12px; }
 .fits.warn { color: var(--warn); background: var(--warn-soft); border-radius: 10px; padding: 6px 10px; }
 .fits.warn b { font-weight: 600; }
 .stage-acts { position: absolute; top: 10px; right: 14px; display: flex; gap: 4px; z-index: 2; }
+/* Templates is a tab in the top bar, on the phone it stays beside New */
+@media (min-width: 700px) { #templates { display: none; } }
 /* The width of the tape and the length as cut: a bar as long as what it
    measures, its ends pointing at the label, the value beside it */
 .dim { position: absolute; display: flex; align-items: center; gap: 4px; font-size: 11px; line-height: 14px; color: var(--muted); white-space: nowrap; pointer-events: none; }

@@ -1643,6 +1643,8 @@ export function closeLayer(silent) {
     layer.innerHTML = '';
     const cb = onLayerClose;
     onLayerClose = null;
+    // The address names a dialog, e.g. #templates/all, only while it is open
+    if (/^#(templates|fill)/.test(location.hash)) history.replaceState(null, '', '#edit');
     if (cb && !silent) cb();
 }
 // Also the dialogs of sheets of labels, see sheet.js
