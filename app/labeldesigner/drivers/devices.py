@@ -5,10 +5,12 @@ not answer."""
 import contextlib
 import errno
 import hashlib
+import ipaddress
 import logging
 import os
 import re
 import stat
+import struct
 import tempfile
 import threading
 import time
@@ -363,7 +365,8 @@ def keep(key: str, started: float, kept: dict, value, at=None):
 
 def hardware_addresses() -> dict[str, set[str]]:
     """The hardware addresses of each IPv4 address on the local network that
-    the ARP table has complete entries of (flag 0x2), one per interface."""
+    the ARP table has complete entries of (flag 0x2), one per interface,
+    without those the kernel sends through a gateway and never asks again."""
     found = {}
     try:
         with open(ARP_TABLE) as table:
@@ -371,14 +374,50 @@ def hardware_addresses() -> dict[str, set[str]]:
     except OSError as e:
         logger.debug('No ARP table: %s', e)
         return found
+    routes = _routes()
     for row in rows:
         try:
             complete = len(row) >= 4 and int(row[2], 16) & 0x2
         except ValueError:
             continue
-        if complete:
+        if complete and not _through_gateway(row[0], row[5] if len(row) > 5 else None, routes):
             found.setdefault(row[0], set()).add(row[3].lower())
     return found
+
+
+def _routes() -> list[tuple[ipaddress.IPv4Network, bool, str, int]]:
+    """The IPv4 routes of the main table: network, whether through a gateway,
+    interface and metric; none where there is no routing table to read."""
+    try:
+        with open(ROUTE_TABLE) as table:
+            rows = [line.split() for line in table.readlines()[1:]]
+    except OSError as e:
+        logger.debug('No routing table: %s', e)
+        return []
+    routes = []
+    for row in rows:
+        try:
+            # In the byte order of the host
+            destination = struct.pack('=I', int(row[1], 16))
+            network = ipaddress.IPv4Network((destination, int(row[7], 16).bit_count()), strict=False)
+            routes.append((network, bool(int(row[3], 16) & RTF_GATEWAY), row[0], int(row[6])))
+        except (IndexError, ValueError, struct.error):
+            continue
+    return routes
+
+
+def _through_gateway(address: str, interface: str | None, routes: list) -> bool:
+    """Whether the kernel sends to address through a gateway on interface, by
+    the most specific route of the lowest metric of the main table."""
+    try:
+        ip = ipaddress.IPv4Address(address)
+    except ValueError:
+        return False
+    matching = [route for route in routes if ip in route[0]]
+    if not matching:
+        return False
+    _, gateway, device, _ = min(matching, key=lambda route: (-route[0].prefixlen, route[3]))
+    return gateway and device == interface
 
 
 def look_again(mode: str = '1') -> bool:
@@ -459,6 +498,9 @@ USB_DEVICE_ID = '/sys/class/usbmisc/{name}/device/ieee1284_id'
 USB_DESCRIPTOR = '/sys/class/usbmisc/{name}/device/../{field}'
 # The hardware address of each IPv4 address on the local network, see hardware_addresses()
 ARP_TABLE = '/proc/net/arp'
+# The IPv4 routes of the main table and their flag of a route through a gateway
+ROUTE_TABLE = '/proc/net/route'
+RTF_GATEWAY = 0x2
 
 
 # The device IDs of printers on usb://, which do not change, asked once
