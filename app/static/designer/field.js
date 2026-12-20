@@ -89,7 +89,7 @@ function chipHTML(tpl, at) {
     const c = chipInfo(tpl);
     const glyph = c.glyph ? `<span class="glyph ${c.set === 'mdi' ? 'mdi' : 'sx'}">${esc(c.glyph)}</span>` : icon(c.icon);
     const name = [KIND_NAMES[c.kind], c.label].filter(Boolean).join(': ');
-    return `<span class="chip ${esc(c.kind)}" contenteditable="false" role="button" tabindex="0" aria-label="${esc(name)}" data-tpl="${esc(tpl)}" data-at="${esc(at)}"${c.title ? ` title="${esc(c.title)}"` : ''}>${glyph}${c.label ? `<span>${esc(c.label)}</span>` : ''}</span>`;
+    return `<span class="chip ${esc(c.kind)}" contenteditable="false" dir="auto" role="button" tabindex="0" aria-label="${esc(name)}" data-tpl="${esc(tpl)}" data-at="${esc(at)}"${c.title ? ` title="${esc(c.title)}"` : ''}>${glyph}${c.label ? `<span>${esc(c.label)}</span>` : ''}</span>`;
 }
 
 function lineHTML(text, i, on) {
@@ -107,7 +107,7 @@ function lineHTML(text, i, on) {
             at += t.s.length;
         }
     });
-    return `<div class="ln${on ? ' on' : ''}" data-i="${esc(i)}">${html || '<br>'}</div>`;
+    return `<div class="ln${on ? ' on' : ''}" data-i="${esc(i)}" dir="auto">${html || '<br>'}</div>`;
 }
 
 // --- Reading the field ---------------------------------------------------------

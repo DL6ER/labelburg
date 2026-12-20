@@ -1,5 +1,5 @@
 from .enums import LabelContent, LabelOrientation, LabelType
-from . import codes, icons
+from . import bidi, codes, icons
 from .cable_flag import flag_box, flag_size, flag_strip
 from app.fonts import EMOJI_FONT_PATH, font_info, has_glyphs
 from .dates import LANGUAGES as DATE_LANGUAGES, format_date
@@ -71,11 +71,27 @@ PRINTABLE = string.ascii_letters + string.digits + string.punctuation
 # A line of text is drawn from the top of its start, middle or end
 TEXT_ANCHORS = {'left': 'lt', 'center': 'mt', 'right': 'rt'}
 # The zero width joiner, variation selectors and tags of emoji sequences.
-# Where Pillow has Raqm, it shapes the sequences and hides them. Without it
+# A font laid out with Raqm shapes the sequences and hides them. Without it
 # they are left out: some fonts draw them, e.g. Liberation Sans a bar, and a
 # font without them its missing glyph.
 RAQM = features.check('raqm')
 INVISIBLE = frozenset(map(chr, (0x200D, *range(0xFE00, 0xFE10), *range(0xE0020, 0xE0080), *range(0xE0100, 0xE01F0))))
+# Lines with right-to-left text or of SHAPED scripts are laid out with
+# Raqm, the others without: it would move the letters of all text a little,
+# e.g. with its kerning
+BIDI = RAQM and bidi.available()
+# Scripts whose letters are shaped together, e.g. joined like Arabic or
+# combined like Devanagari
+SHAPED = ((0x0600, 0x08FF), (0x0900, 0x0DFF), (0x0E00, 0x0FFF), (0x1000, 0x109F), (0x1700, 0x18AF), (0x1900, 0x1AAF),
+          (0x1B00, 0x1C4F), (0xA800, 0xABFF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF), (0x10D00, 0x10D3F), (0x11000, 0x11FFF),
+          (0x1E900, 0x1E95F))
+# The cursive scripts, whose letters join: Arabic, Syriac, N'Ko, Mandaic,
+# Mongolian, Phags-pa, Hanifi Rohingya and Adlam. As CSS does it, letter
+# spacing leaves their words whole.
+CURSIVE = ((0x0600, 0x07BF), (0x07C0, 0x07FF), (0x0840, 0x085F), (0x0860, 0x08FF), (0x1800, 0x18AF), (0xA840, 0xA87F),
+           (0xFB50, 0xFDFF), (0xFE70, 0xFEFF), (0x10D00, 0x10D3F), (0x1E900, 0x1E95F))
+# The zero width non-joiner, which stays in a word, e.g. in Persian
+ZWNJ = '\u200c'
 # Paragraph separators, which Raqm refuses to lay out
 PARAGRAPH_SEPARATORS = re.compile('[\n\r\x1c-\x1e\x85\u2029]')
 
@@ -181,6 +197,39 @@ def check_letter_spacing(value) -> float:
     if not MIN_LETTER_SPACING <= spacing <= MAX_LETTER_SPACING:
         raise ValueError(LETTER_SPACING_REFUSED)
     return spacing
+
+
+# Bounded, the texts come from the requests
+@functools.lru_cache(maxsize=256)
+def _line_direction(text: str) -> str | None:
+    """'rtl' or 'ltr' for text laid out with Raqm, see _direction()."""
+    return bidi.direction(text) or ('ltr' if any(_within(char, SHAPED) for char in text) else None)
+
+
+def _raqm(font) -> bool:
+    return getattr(font, 'layout_engine', None) == ImageFont.Layout.RAQM
+
+
+def _within(char: str, ranges) -> bool:
+    return any(first <= ord(char) <= last for first, last in ranges)
+
+
+def _cursive(char: str) -> bool:
+    """Whether char is a letter or mark of a CURSIVE script, or a ZWNJ."""
+    return char == ZWNJ or _within(char, CURSIVE) and unicodedata.category(char)[0] in 'LM'
+
+
+def _spaced(text: str) -> list[str]:
+    """text in the pieces letter spacing puts room between: its graphemes,
+    a consonant after a virama with the one before it and the letters of a
+    word in a CURSIVE script together, which would lose their shapes."""
+    pieces: list[str] = []
+    for piece in _graphemes(text):
+        if pieces and (unicodedata.combining(pieces[-1][-1]) == 9 or _cursive(piece[0]) and _cursive(pieces[-1][-1])):
+            pieces[-1] += piece
+        else:
+            pieces.append(piece)
+    return pieces
 
 
 def _graphemes(text: str) -> list[str]:
@@ -684,6 +733,7 @@ class SimpleLabel:
             # Only the templates and wrapping set them, not the request
             line.pop('unmarked', None)
             line.pop('todo_continued', None)
+            line.pop('direction', None)
             # Which line given it is, also once wrapped or broken into
             # several, see _place_lines()
             line['line_index'] = index
@@ -1455,7 +1505,10 @@ class SimpleLabel:
             spacing = int(self._line_size(line)*((int(line['line_spacing']) - 100) / 100)) if 'line_spacing' in line else 0
 
             # Get font
-            font = self._get_font(line['path'], self._line_size(line), measuring=not do_draw)
+            direction = self._direction(line)
+            # Right to left, the checkbox is right of the text
+            rtl = direction == 'rtl'
+            font = self._get_font(line['path'], self._line_size(line), measuring=not do_draw, raqm=direction is not None)
             letter_spacing = self._letter_spacing(line)
 
             align = line.get('align', 'center')
@@ -1505,10 +1558,10 @@ class SimpleLabel:
                 # large enough for it (labels along the tape are only as long
                 # as their text).
                 checkbox_space = self._checkbox_space(line) if indented else 0
-                bbox = self._draw_line(draw, (checkbox_space, y), line['text'], font, "lt", align=align, measuring=not do_draw,
-                                       letter_spacing=letter_spacing)
+                bbox = self._draw_line(draw, (0 if rtl else checkbox_space, y), line['text'], font, "lt", align=align, measuring=not do_draw,
+                                       letter_spacing=letter_spacing, direction=direction)
                 if indented:
-                    bbox = (0, bbox[1], bbox[2], bbox[3])
+                    bbox = (bbox[0], bbox[1], bbox[2] + checkbox_space, bbox[3]) if rtl else (0, bbox[1], bbox[2], bbox[3])
 
                 # Ensure consistent line heights for each line except the last
                 # one (where it is not needed)
@@ -1563,20 +1616,24 @@ class SimpleLabel:
                 # Draw checkbox if needed, in the room left for it in front of
                 # the text
                 if indented:
-                    if align == "left":
+                    if align == "left" and not rtl:
                         x += self._checkbox_space(line)
                     elif align == "center":
-                        x += self._checkbox_space(line) / 2
+                        x += self._checkbox_space(line) / (-2 if rtl else 2)
+                    elif align == "right" and rtl:
+                        x -= self._checkbox_space(line)
                 if checkbox:
                     checkbox_box_dimensions = 8 * self._line_size(line) // 10
-                    bbox = self._draw_line(draw, (x - 1.2 * checkbox_box_dimensions, y), line['text'], font, anchor, align=align, measuring=not do_draw,
-                                           letter_spacing=letter_spacing)
-                    box_dimensions = bbox[0], y, bbox[0] + checkbox_box_dimensions, y + checkbox_box_dimensions
+                    shift = 1.2 * checkbox_box_dimensions
+                    bbox = self._draw_line(draw, (x + shift if rtl else x - shift, y), line['text'], font, anchor, align=align, measuring=not do_draw,
+                                           letter_spacing=letter_spacing, direction=direction)
+                    start = bbox[2] - checkbox_box_dimensions if rtl else bbox[0]
+                    box_dimensions = start, y, start + checkbox_box_dimensions, y + checkbox_box_dimensions
                     draw.rounded_rectangle(box_dimensions, radius=5, outline=color, width=max(1, checkbox_box_dimensions//10), fill=(255,255,255))
                     extents.append((box_dimensions[0], box_dimensions[2] + 1))
 
                 drawn = self._draw_line(draw, (x, y), line['text'], font, anchor, fill=color, align=align, spacing=spacing,
-                                        letter_spacing=letter_spacing)
+                                        letter_spacing=letter_spacing, direction=direction)
                 extents.append((drawn[0], drawn[2]))
                 underline = self._underline(draw, line, font, y)
                 if underline:
@@ -1643,12 +1700,13 @@ class SimpleLabel:
         A longer word is broken where the text keeps its size; shrunk or
         filled, the text is made smaller until it fits."""
         text = str(line.get('text', ''))
-        font = self._get_font(line['path'], self._line_size(line), measuring=True)
+        direction = self._direction(line)
+        font = self._get_font(line['path'], self._line_size(line), measuring=True, raqm=direction is not None)
         # A to-do box takes room in front of the text
         room = self._wrap_width - (self._checkbox_space(line) if line.get('checkbox') else 0)
 
         def fits(piece):
-            box = self._draw_line(draw, (0, 0), piece, font, "lt", measuring=True, letter_spacing=self._letter_spacing(line))
+            box = self._draw_line(draw, (0, 0), piece, font, "lt", measuring=True, letter_spacing=self._letter_spacing(line), direction=direction)
             return box[2] - min(box[0], 0) <= room
 
         if room < 1 or fits(text):
@@ -1670,6 +1728,9 @@ class SimpleLabel:
         # The printed text belongs to the line as written, for a code that
         # takes it
         first = {key: value for key, value in line.items() if key != 'unmarked'}
+        # Each part keeps the direction of the line as written
+        if direction:
+            first['direction'] = direction
         rest = dict(first, checkbox=False, todo_continued=bool(line.get('checkbox')))
         return [dict(first if i == 0 else rest, text=piece) for i, piece in enumerate(pieces)]
 
@@ -1692,24 +1753,31 @@ class SimpleLabel:
             clusters = clusters[low:]
         return parts + [''.join(clusters)]
 
-    def _draw_line(self, draw, xy, text, font, anchor, fill=None, measuring=False, letter_spacing=0.0, **kwargs):
+    def _draw_line(self, draw, xy, text, font, anchor, fill=None, measuring=False, letter_spacing=0.0, direction=None, **kwargs):
         """The bounding box of a line of text at xy, also drawn in fill if
         given. Icons ({{mdi:<name>}}) and symbols are drawn with their fonts,
         characters the font has no glyph for, e.g. emoji, with the first
         fallback font that has them, all on the same baseline. With
         letter_spacing, in dots, each character is drawn on its own with that
-        much room between them; letters kerned in a word lose that."""
+        much room between them; letters kerned in a word lose that. A line
+        laid out with Raqm has its direction, see _direction()."""
         runs = self._runs(text, font)
         if len(runs) == 1 and runs[0][1] is None:
             text = runs[0][0]
         spaced = letter_spacing and len(text) > 1
         if not spaced and len(runs) == 1 and runs[0][1] is None:
+            direction = direction if _raqm(font) else None
             if fill is not None:
-                draw.text(xy, text, fill, font=font, anchor=anchor, **kwargs)
-            return draw.textbbox(xy, text, font=font, anchor=anchor, align=kwargs.get('align', 'left'))
-        pieces = [(piece, path) for run, path in runs for piece in _graphemes(run)] if spaced else runs
-        runs = [(piece, self._run_font(path, font, measuring) if path else font) for piece, path in pieces]
-        measured = [self._measured_piece(run, run_font) for run, run_font in runs]
+                draw.text(xy, text, fill, font=font, anchor=anchor, direction=direction, **kwargs)
+            return draw.textbbox(xy, text, font=font, anchor=anchor, align=kwargs.get('align', 'left'), direction=direction)
+        pieces = tuple((piece, path) for run, path in runs for piece in _spaced(run)) if spaced else runs
+        # From left to right as drawn, each piece in its own direction
+        pieces = bidi.visual(pieces, direction) if direction else [(piece, path, None) for piece, path in pieces]
+        runs = []
+        for piece, path, way in pieces:
+            run_font = self._run_font(path, font, measuring) if path else font
+            runs.append((piece, run_font, way if _raqm(run_font) else None))
+        measured = [self._measured_piece(run, run_font, way) for run, run_font, way in runs]
         width = sum(length for length, _ in measured) + letter_spacing * (len(runs) - 1)
         # Anchors are "lt", "mt" or "rt": left, middle or right, top of the text font
         x = xy[0] - {'l': 0, 'm': width / 2, 'r': width}[anchor[0]]
@@ -1717,20 +1785,20 @@ class SimpleLabel:
         # icons or characters of other fonts of an "H"
         baseline = xy[1] + self._baseline(draw, text, font)
         boxes = []
-        for (run, run_font), (length, box) in zip(runs, measured):
+        for (run, run_font, way), (length, box) in zip(runs, measured):
             if fill is not None:
-                draw.text((x, baseline), run, fill, font=run_font, anchor='ls')
+                draw.text((x, baseline), run, fill, font=run_font, anchor='ls', direction=way)
             boxes.append((box[0] + x, box[1] + baseline, box[2] + x, box[3] + baseline))
             x += length + letter_spacing
         return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
 
-    def _measured_piece(self, piece: str, font) -> tuple:
+    def _measured_piece(self, piece: str, font, direction=None) -> tuple:
         """The advance of piece in font and its box drawn on the baseline at
         0, kept for the label: a line with letter spacing is measured by its
         characters, many times while it is wrapped and fitted."""
-        key = (piece, font)
+        key = (piece, font, direction)
         if key not in self._pieces:
-            self._pieces[key] = font.getlength(piece), font.getbbox(piece, anchor='ls')
+            self._pieces[key] = font.getlength(piece, direction=direction), font.getbbox(piece, anchor='ls', direction=direction)
         return self._pieces[key]
 
     def _baseline(self, draw, text, font) -> int:
@@ -1747,13 +1815,22 @@ class SimpleLabel:
         path = getattr(font, 'path', None)
         if not isinstance(path, str):
             return ((text, None),)
-        return tuple((run, None if font_path == path else font_path) for run, font_path in _font_runs(text, path, self._fallback_fonts))
+        raqm = _raqm(font)
+        runs = tuple((run, None if font_path == path else font_path) for run, font_path in _font_runs(text, path, self._fallback_fonts, raqm))
+        if raqm and PARAGRAPH_SEPARATORS.search(text):
+            # Raqm refuses to lay them out, the font draws them without it, see _run_font()
+            runs = tuple((piece, path if font_path is None and PARAGRAPH_SEPARATORS.match(piece) else font_path)
+                         for run, font_path in runs for piece in re.split(f'({PARAGRAPH_SEPARATORS.pattern}+)', run) if piece)
+        return runs
 
     def _run_font(self, path, font, measuring) -> ImageFont.FreeTypeFont:
         """The font of a run of a line in font: the icon and symbol fonts
-        like the fonts of lines, fallback fonts with the weight of font."""
-        if path not in self._fallback_fonts:
+        like the fonts of lines, also laid out as font is, fallback fonts
+        with the weight of font."""
+        if path == font.path:
             return self._get_font(path, font.size, measuring=measuring)
+        if path not in self._fallback_fonts:
+            return self._get_font(path, font.size, measuring=measuring, raqm=_raqm(font))
         return self._get_font(path, font.size, measuring=measuring, weight=_weight(font.path) if path == EMOJI_FONT_PATH else 400)
 
     def _underline(self, draw, line, font, y) -> tuple | None:
@@ -1764,7 +1841,7 @@ class SimpleLabel:
             return None
         # Characters that take no room, e.g. a zero-width space, leave no
         # width for a bar
-        box = self._draw_line(draw, (0, 0), line['text'], font, 'lt', measuring=True)
+        box = self._draw_line(draw, (0, 0), line['text'], font, 'lt', measuring=True, direction=self._direction(line))
         if box[2] <= box[0]:
             return None
         size = self._line_size(line)
@@ -1774,6 +1851,15 @@ class SimpleLabel:
     def _line_size(self, line) -> int:
         """Font size of a line, made smaller when the text is shrunk to fit."""
         return max(1, int(int(line['size']) * self._text_scale))
+
+    def _direction(self, line) -> str | None:
+        """'rtl' or 'ltr', the direction of a line laid out with Raqm: with
+        right-to-left text, e.g. Arabic, as its first letter sets it, also
+        for the parts it wrapped into, or of a SHAPED script. None for the
+        other lines, which are drawn without Raqm."""
+        if not BIDI:
+            return None
+        return line.get('direction') or _line_direction(str(line.get('text', '')))
 
     def _letter_spacing(self, line) -> float:
         """The room added between the characters of a line in dots, in
@@ -2110,14 +2196,16 @@ class SimpleLabel:
         max_width = max(bbox[0][2] for bbox in bboxes)
         return (min(bbox[0][0] for bbox in bboxes), bboxes[0][0][1], max_width, bboxes[-1][0][3])
 
-    def _get_font(self, font_path: str, size: int, measuring: bool = False, weight: int | None = None) -> ImageFont.FreeTypeFont:
+    def _get_font(self, font_path: str, size: int, measuring: bool = False, weight: int | None = None,
+                  raqm: bool = False) -> ImageFont.FreeTypeFont:
         """Get a font object, using cache for performance. Sizes measured to
         fit the text have a cache of their own. With a weight a fallback
-        font, see _open_fallback_font()."""
+        font, see _open_fallback_font(). With raqm laid out with Raqm, see
+        _direction()."""
         try:
             if weight is not None:
                 return (_load_measured_fallback_font if measuring else _load_fallback_font)(font_path, int(size), weight)
-            return (_load_measured_font if measuring else _load_font)(font_path, int(size))
+            return (_load_measured_font if measuring else _load_font)(font_path, int(size), raqm)
         except Exception as e:
             logger.error(f"Failed to load font '{font_path}' with size {size}: {e}")
             return ImageFont.load_default()
@@ -2174,12 +2262,12 @@ def _barcode_image(barcode_class, barcode_type: str, value: str, color: Tuple[in
 
 # Bounded, requests can ask for any number of sizes
 @functools.lru_cache(maxsize=256)
-def _load_font(font_path: str, size: int) -> ImageFont.FreeTypeFont:
-    return _open_font(font_path, size)
+def _load_font(font_path: str, size: int, raqm: bool = False) -> ImageFont.FreeTypeFont:
+    return _open_font(font_path, size, raqm)
 
 
-def _open_font(font_path: str, size: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(font_path, size)
+def _open_font(font_path: str, size: int, raqm: bool = False) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(font_path, size, layout_engine=ImageFont.Layout.RAQM if raqm else ImageFont.Layout.BASIC)
 
 
 # The sizes tried while text is fitted to the label, so that they do not
@@ -2234,19 +2322,22 @@ def _clusters(text: str) -> list[str]:
 # Bounded, the texts come from the requests. While text is fitted to the
 # label, the same lines are measured many times.
 @functools.lru_cache(maxsize=256)
-def _font_runs(text: str, path: str, fallbacks: tuple[str, ...]) -> tuple:
+def _font_runs(text: str, path: str, fallbacks: tuple[str, ...], raqm: bool = False) -> tuple:
     """text in runs of the characters each font draws, each with the path of
     its font: icons and symbols with theirs, characters the font at path has
     no glyph for with the first of fallbacks that has them all, the rest
-    with the font at path."""
-    if not icons.has_icon(text) and has_glyphs(path, text) and (RAQM or INVISIBLE.isdisjoint(text)):
+    with the font at path. raqm tells whether the font at path, and the
+    icon fonts with it, are laid out with Raqm, the fallback fonts are
+    where Pillow has it."""
+    if not icons.has_icon(text) and has_glyphs(path, text) and (raqm or INVISIBLE.isdisjoint(text)):
         return ((text, path),)
     runs = []
     for cluster in _clusters(text):
         visible = ''.join(char for char in cluster if char not in INVISIBLE)
         candidates = (path,) if PARAGRAPH_SEPARATORS.search(cluster) else (path, *fallbacks)
         font = icons.font_of(cluster[0]) or next((font for font in candidates if has_glyphs(font, visible)), path)
-        cluster = ''.join(char for char in cluster if char not in INVISIBLE or RAQM and has_glyphs(font, char))
+        shaped = raqm if font == path or font not in fallbacks else RAQM
+        cluster = ''.join(char for char in cluster if char not in INVISIBLE or shaped and has_glyphs(font, char))
         if runs and runs[-1][1] == font:
             runs[-1] = (runs[-1][0] + cluster, font)
         elif cluster:

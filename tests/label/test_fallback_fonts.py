@@ -56,13 +56,18 @@ def test_the_characters_go_to_the_first_font_that_has_them(fonts):
     flash = icons.icon('flash')
     assert label._font_runs(f'{flash} Hot \U0001F525\u2713 food', liberation, fonts.fallbacks()) == (
         (flash, icons.FONT_PATH), (' Hot ', liberation), ('\U0001F525', EMOJI_FONT_PATH), ('\u2713', dejavu), (' food', liberation))
-    # Sequences stay together with the font that has all of them, without
-    # Raqm their joiners are left out
-    assert label._font_runs(f'{FAMILY}{FLAG}', dejavu, fonts.fallbacks()) == ((FAMILY.replace('\u200d', '') + FLAG, EMOJI_FONT_PATH),)
-    # So are the tags of a flag like that of England and the variation
-    # selectors of the supplement
+    # Sequences stay together with the font that has all of them, which
+    # shapes them with Raqm, as the tags of a flag like that of England.
+    # Without Raqm the joiners and tags are left out.
+    shaped = label.RAQM
+    assert label._font_runs(f'{FAMILY}{FLAG}', dejavu, fonts.fallbacks()) == (
+        ((FAMILY if shaped else FAMILY.replace('\u200d', '')) + FLAG, EMOJI_FONT_PATH),)
     england = '\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F'
-    assert label._font_runs(f'{england}\U000E0101', dejavu, fonts.fallbacks()) == (('\U0001F3F4', EMOJI_FONT_PATH),)
+    # A variation selector of the supplement, which it has no glyph for, is
+    # left out
+    assert label._font_runs(f'{england}\U000E0101', dejavu, fonts.fallbacks()) == ((england if shaped else england[0], EMOJI_FONT_PATH),)
+    # The font of a line is laid out without Raqm, there joiners are left out
+    assert label._font_runs('A\u200dB', liberation, fonts.fallbacks()) == (('AB', liberation),)
 
 
 def test_a_font_with_the_character_keeps_its_own(client, fonts):
@@ -83,17 +88,15 @@ def test_joiners_and_selectors_draw_nothing(client, font, text, joiner):
     assert preview(client, text + joiner, font).tobytes() == preview(client, text, font).tobytes()
 
 
-# Pillow draws an emoji sequence as one glyph only with Raqm, which needs
-# libfribidi, not in the image: there it prints its parts side by side
+# Pillow draws an emoji sequence as one glyph with Raqm, which the image has
 
+@pytest.mark.skipif(not label.RAQM, reason='Pillow lays out text without Raqm')
 @pytest.mark.parametrize('sequence, parts', [(FAMILY, 3), (FLAG, 2)], ids=['family', 'flag'])
-def test_an_emoji_sequence_prints_its_parts(client, sequence, parts):
-    # The family its people, the flag its two letters, each a glyph
+def test_an_emoji_sequence_prints_as_one(client, sequence, parts):
+    # The family not as its people, the flag not as its two letters
     missing = preview(client, '\u0378').tobytes()
-    people = sequence.replace('\u200d', '')
-    assert preview(client, sequence).tobytes() == preview(client, people).tobytes()
-    assert all(ink(preview(client, part)) and preview(client, part).tobytes() != missing for part in people)
-    assert width(client, sequence) > (parts - 0.5) * width(client, '\U0001F600')
+    assert ink(preview(client, sequence)) and preview(client, sequence).tobytes() != missing
+    assert width(client, sequence) < (parts - 0.5) * width(client, '\U0001F600')
 
 
 def test_paragraph_separators_stay_with_the_font_of_the_line(client, fonts):

@@ -6,6 +6,7 @@ import json
 import os
 
 import pytest
+from PIL import ImageFont
 
 from app.labeldesigner import own_fonts, routes
 from tests.helpers import make_client
@@ -324,9 +325,36 @@ def test_the_check_draws_a_sample_of_every_range_at_several_sizes(tmp_path):
     script = tmp_path / 'check.py'
     script.write_text(f"import sys\nsys.path.insert(0, {os.path.dirname(own_fonts.CHECK)!r})\nimport font_check\n"
                       "from PIL import ImageFont\ntruetype = ImageFont.truetype\n"
-                      "def failing(path, size):\n    if size == 200:\n        raise OSError('broken')\n    return truetype(path, size)\n"
+                      "def failing(path, size, **kwargs):\n    if size == 200:\n        raise OSError('broken')\n    return truetype(path, size, **kwargs)\n"
                       f"ImageFont.truetype = failing\nfont_check.main({SYMBOLS!r})\n")
-    assert subprocess.run([sys.executable, str(script)], capture_output=True).returncode != 0
+    checked = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
+    assert checked.returncode != 0 and 'broken' in checked.stderr
+
+
+def test_the_check_draws_as_lines_with_and_without_raqm(tmp_path):
+    import subprocess
+    import sys
+    sys.path.insert(0, os.path.dirname(own_fonts.CHECK))
+    import font_check
+    if ImageFont.Layout.RAQM not in font_check.LAYOUTS:
+        pytest.skip('Pillow lays out text without Raqm')
+    # A font that fails laid out with Raqm only is refused
+    script = tmp_path / 'check.py'
+    script.write_text(f"import sys\nsys.path.insert(0, {os.path.dirname(own_fonts.CHECK)!r})\nimport font_check\n"
+                      "from PIL import ImageFont\ntruetype = ImageFont.truetype\n"
+                      "def failing(path, size, layout_engine=None):\n    if layout_engine == ImageFont.Layout.RAQM:\n"
+                      "        raise OSError('broken')\n    return truetype(path, size, layout_engine=layout_engine)\n"
+                      f"ImageFont.truetype = failing\nfont_check.main({SYMBOLS!r})\n")
+    checked = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
+    assert checked.returncode != 0 and 'broken' in checked.stderr
+
+
+def test_a_font_with_a_paragraph_separator_passes_the_check():
+    import subprocess
+    import sys
+    # Noto Sans has a glyph for it, which Raqm refuses to lay out
+    checked = subprocess.run([sys.executable, own_fonts.CHECK, '/usr/share/fonts/noto/NotoSans-Regular.ttf'], capture_output=True, text=True)
+    assert checked.returncode == 0, checked.stderr
 
 
 def test_the_limits_of_the_check_stay_below_those_of_the_system(tmp_path):

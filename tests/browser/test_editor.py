@@ -71,6 +71,26 @@ def test_type_a_label_and_print_it(editor):
     editor.wait_for_selector('#toast:has-text("Printed 1 label")')
 
 
+def test_each_line_goes_in_the_direction_of_its_text(editor):
+    # An Arabic line right to left, the English one after it left to right
+    type_label(editor, 'مرحبا', 'Shelf 3')
+    directions = editor.eval_on_selector_all('#field .ln', 'lines => lines.map(l => getComputedStyle(l).direction)')
+    assert directions == ['rtl', 'ltr']
+
+
+def test_a_chip_leaves_the_direction_to_the_text_after_it(editor):
+    editor.click('#field')
+    editor.keyboard.type('[')
+    editor.wait_for_selector('.pop-menu')
+    editor.keyboard.type('dat')
+    editor.keyboard.press('ArrowDown')
+    editor.keyboard.press('Enter')
+    editor.wait_for_selector('#field .chip.date')
+    editor.keyboard.type(' مرحبا')
+    editor.wait_for_function("() => labelEditor.S.edit.design.text[0].text.endsWith('ا')")
+    assert editor.eval_on_selector('#field .ln', 'l => getComputedStyle(l).direction') == 'rtl'
+
+
 def test_the_bracket_tip_shows_in_the_card_while_typing(editor):
     # The empty field asks only for the text, an empty line is no typing
     assert editor.evaluate("() => getComputedStyle(document.querySelector('#field .ln'), '::before').content") == '"Type the label text"'
