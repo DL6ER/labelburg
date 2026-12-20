@@ -4,7 +4,7 @@
 
 import {
     $, $$, esc, icon, S, C, API, toast, own, load, storeQuiet, refreshPrinters, tapeState, printerState, printerLabel, printerName, isDemo, sizeShort,
-    sizeName, rollOf, asksLength, unsizedRoll, ASK_LENGTH, tapeKnown, tapeLeft, loadDemos, loadSaved, demoItem, savedItem, itemDesign, thumbUrl, drawThumb, detectTape, fitsTape, placed,
+    sizeName, rollOf, asksLength, unsizedRoll, ASK_LENGTH, tapeKnown, tapeLeft, loadDemos, loadSaved, demoItem, savedItem, itemDesign, thumbUrl, drawThumb, detectTape, fitsTape, placed, toldSizes,
     allTags, tagsOf, hasTag, openLayer, closeLayer, layerOpen, editorShown, entryName, savedAs, thePrinter, L, isEmptyDesign, originOf, carryOverLabelSettings,
     loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending, maxCopies, onTape, tapeColors, withColors, STATUS_WAITS,
     previewImg
@@ -12,7 +12,7 @@ import {
 import { calibrationHTML, bindCalibration } from './calibration.js';
 import { renderEditor, openEditor, stepHistory, printNow, saveNow, printerChanged, drawPrinter, hooks, editorUI, newEdit, setEdit, loadEdit, copiesChanged, openList } from './editor.js';
 import { closePop } from './field.js';
-import { mountGallery, openTemplates, openFill, savedSub } from './gallery.js';
+import { mountGallery, openTemplates, openFill, underTitle } from './gallery.js';
 import { renderSettings, redrawSettings, redrawLabelSettings } from './settings.js';
 import { sheetHooks } from './sheet.js';
 import { mountPhone, phone } from './phone.js';
@@ -263,13 +263,14 @@ function openSearch() {
         for (const [name, list] of groups) {
             if (!list.length) continue;
             html += `<div class="grp-h">${esc(name)}</div>`;
+            const told = toldSizes(list);
             for (const it of list) {
                 const i = results.push(it) - 1;
                 if (it.kind === 'command') {
                     html += `<button class="res cmd" type="button" data-r="${esc(i)}"><span class="ico">${icon(it.command.icon, '')}</span><span class="grow"><b>${esc(it.title)}</b></span><span class="act">run</span></button>`;
                     continue;
                 }
-                const sub = it.kind === 'saved' ? savedSub(it) : (it.sub || '') + (placed(it.size) ? ', made for ' + sizeName(it.size) : '');
+                const sub = underTitle(it, told, true);
                 html += `<button class="res" type="button" data-r="${esc(i)}"><span class="ico">${it.kind === 'printed' ? icon('refresh') : it.kind === 'saved' ? `<img alt="" data-thumb="${esc(i)}">` : previewImg(thumbUrl(it), it.size, ' loading="lazy" alt=""')}</span><span class="grow"><b>${esc(it.title)}</b><small>${esc(sub)}</small></span><span class="act">${it.kind === 'printed' ? 'print again' : 'open'}</span></button>`;
             }
         }
