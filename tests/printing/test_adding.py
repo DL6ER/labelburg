@@ -10,7 +10,7 @@ import pytest
 
 from app import ENV_OVERRIDES
 from app.labeldesigner import adding, ipp
-from app.labeldesigner.drivers import ipp as other, reach, told_model, usbip
+from app.labeldesigner.drivers import canonical, for_model, ipp as other, reach, told_model, usbip
 from app.labeldesigner.drivers.brother import network
 from app.labeldesigner.drivers.vc500w import protocol as vc500w
 from config import Config
@@ -408,17 +408,189 @@ def test_label_printer_known_by_what_it_tells(fake_printer, answer):  # noqa: F8
     assert adding.identify('tcp://127.0.0.1', 'local')['model'] == 'Other/IPP-203'
 
 
-def test_network_printer_that_tells_nothing_gets_nothing(monkeypatch, connections):
-    # Only a print port, e.g. a receipt printer without IPP: never written to
+class PrintPort:
+    """The print port of a network printer: it takes connections and keeps
+    what arrives."""
+
+    def __init__(self):
+        self.server = socket.create_server(('127.0.0.1', 0))
+        self.port = self.server.getsockname()[1]
+        self.taken, self.received = 0, b''
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                connection, _ = self.server.accept()
+            except OSError:
+                return
+            with connection:
+                self.taken += 1
+                connection.settimeout(1)
+                try:
+                    while chunk := connection.recv(4096):
+                        self.received += chunk
+                except OSError:
+                    pass
+
+    def close(self):
+        # Wakes the accept() waiting, it would keep the port open
+        try:
+            self.server.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.server.close()
+
+
+@pytest.fixture
+def print_port(monkeypatch):
+    port = PrintPort()
+    monkeypatch.setattr(adding, 'JOB_PORT', port.port)
+    yield port
+    port.close()
+
+
+@pytest.fixture
+def silent(monkeypatch, print_port):
+    """Only a print port, e.g., a receipt printer without IPP: neither SNMP
+    nor IPP answers."""
     with socket.socket() as unused:
         unused.bind(('127.0.0.1', 0))
         port = unused.getsockname()[1]
     monkeypatch.setattr(network, 'IPP_PORT', port)
     monkeypatch.setattr(network, 'SNMP_PORT', port)
     monkeypatch.setattr(network, '_snmp_unavailable', {})
-    with pytest.raises(ValueError) as refused:
+    return print_port
+
+
+def connected_only(port: PrintPort) -> bool:
+    """Whether the print port was connected to, and nothing was sent."""
+    for _ in range(40):
+        if port.taken:
+            break
+        time.sleep(0.05)
+    return port.taken >= 1 and port.received == b''
+
+
+def test_network_printer_that_tells_nothing_gets_the_models_to_choose(silent, connections):
+    with pytest.raises(adding.Untold) as refused:
         adding.identify('tcp://127.0.0.1', 'local')
     assert str(refused.value) == adding.NO_PRINTER
+    assert (refused.value.address, refused.value.models) == ('tcp://127.0.0.1', adding.pickable('127.0.0.1'))
+    # Its print port is connected to only, never written to
+    assert connected_only(silent) and 9100 not in connections
+
+
+@pytest.mark.parametrize('model', ['', 'TSC/TSPL'])
+def test_a_host_whose_print_port_refuses_is_no_printer(silent, monkeypatch, model):
+    # E.g., a NAS, a router or a mistyped address
+    silent.close()
+    with pytest.raises(ValueError) as refused:
+        adding.identify('127.0.0.1', 'local', model=model)
+    assert str(refused.value) == adding.NO_ANSWER
+
+
+@pytest.mark.parametrize('typed, model', [
+    ('tcp://127.0.0.1', 'TSC/TSPL'), ('127.0.0.1', 'Zebra/ZPL-300'), ('127.0.0.1', 'Epson/ESC-POS'), ('127.0.0.1', 'Niimbot/K3_W'),
+    # As configurations named it before
+    ('127.0.0.1', 'TM-T20II'),
+])
+def test_network_printer_that_tells_nothing_is_the_model_named(silent, connections, typed, model):
+    found = adding.identify(typed, 'local', model=model)
+    assert (found['address'], found['kind'], found['model'], found['state']) == ('tcp://127.0.0.1', 'network', canonical(model), {})
+    assert connected_only(silent) and 9100 not in connections
+
+
+# Brother printers and the VC-500W tell their model on the network
+@pytest.mark.parametrize('model', ['Other/IPP', 'Other/Office', 'DYMO/LabelWriter-Wireless', 'Niimbot/B1', 'simulation', 'QL-9999',
+                                   'QL-820NWB', 'VC-500W'])
+def test_only_models_printed_on_at_a_network_address_are_taken(silent, model):
+    with pytest.raises(ValueError) as refused:
+        adding.identify('tcp://127.0.0.1', 'local', model=model)
+    assert str(refused.value) == adding.NOT_PICKED and silent.received == b''
+
+
+def test_models_to_name_are_those_printed_on_at_a_network_address():
+    assert set(adding.pickable()) == {'Niimbot/K3_W', 'Epson/ESC-POS', 'Epson/ESC-POS-180', 'TSC/TSPL', 'TSC/TSPL-300', 'Zebra/ZPL', 'Zebra/ZPL-300'}
+    for model in adding.pickable():
+        assert for_model(model).chosen_on_network, model
+        assert any(p.fullmatch('tcp://192.0.2.1') for p in for_model(model).device_patterns), model
+        assert not for_model(model).device_refused('tcp://192.0.2.1', model), model
+
+
+def test_models_to_name_are_those_that_take_the_address(monkeypatch):
+    driver = type(for_model('Niimbot/K3_W'))
+    monkeypatch.setattr(driver, 'device_refused', lambda self, device, model: 'Not on IPv6' if '[' in device else '')
+    assert 'Niimbot/K3_W' in adding.pickable('192.168.1.50')
+    assert 'Niimbot/K3_W' not in adding.pickable('[fd00::5]') and 'TSC/TSPL' in adding.pickable('[fd00::5]')
+    assert adding.pickable('[fd00::5]') == adding._choosable('[fd00::5]', {}, '', '')
+
+
+@pytest.mark.parametrize('make_and_model, device_id, models', [
+    # By its name or the maker its device ID names, as they tell it
+    ('EPSON TM-T88V', '', ('Epson/ESC-POS', 'Epson/ESC-POS-180')),
+    ('ZD421', 'MFG:Zebra Technologies;MDL:ZD421;', ('Zebra/ZPL', 'Zebra/ZPL-300')),
+    ('ZTC ZD421-203dpi ZPL', '', ('Zebra/ZPL', 'Zebra/ZPL-300')),
+])
+def test_a_printer_that_tells_only_its_maker_gets_its_models(fake_printer, print_port, connections, make_and_model, device_id, models):  # noqa: F811
+    fake_printer['body'] = identity(make_and_model, device_id)
+    with pytest.raises(adding.Untold) as refused:
+        adding.identify('tcp://127.0.0.1', 'local')
+    assert refused.value.models == models and connected_only(print_port)
+    assert adding.identify('tcp://127.0.0.1', 'local', model=models[0])['model'] == models[0]
+    with pytest.raises(ValueError) as refused:
+        adding.identify('tcp://127.0.0.1', 'local', model='TSC/TSPL')
+    assert str(refused.value) == adding.NOT_PICKED and print_port.received == b''
+
+
+@pytest.mark.parametrize('make_and_model', ['Zebrafish Imager', 'Tscope 2', 'HP LaserJet Pro M404dn'])
+def test_a_maker_counts_only_as_a_word_of_its_own(fake_printer, print_port, make_and_model):  # noqa: F811
+    fake_printer['body'] = identity(make_and_model)
+    with pytest.raises(ValueError) as refused:
+        adding.identify('tcp://127.0.0.1', 'local')
+    assert str(refused.value) == adding.NO_PRINTER and print_port.taken == 0
+
+
+@pytest.mark.parametrize('used', [False, True])
+def test_a_host_that_shares_no_printer_over_usbip_keeps_the_models(silent, monkeypatch, used):
+    shared = FakeHost(SharedDevice(interfaces=((8, 80),)) if not used else SharedDevice())
+    shared.devices[0].used = used
+    monkeypatch.setattr(usbip, 'PORT', shared.port)
+    try:
+        with pytest.raises(adding.Untold):
+            adding.identify('127.0.0.1', 'local')
+    finally:
+        shared.close()
+
+
+@pytest.mark.parametrize('answer, told', [
+    # A label printer on IPP, an office printer
+    (printer_attributes(loaded=None, kinds=('label',)), 'Other/IPP-203'),
+    (LASER_OVER_IPP, 'Other/Office'),
+])
+def test_a_printer_that_tells_what_it_is_keeps_it(fake_printer, answer, told):  # noqa: F811
+    fake_printer['body'] = answer
+    assert adding.identify('tcp://127.0.0.1', 'local', model='TSC/TSPL')['model'] == told
+
+
+@pytest.mark.parametrize('typed', ['not an address', 'usb://0x04f9:0xfffe', 'usbip://127.0.0.1'])
+def test_a_model_is_taken_only_for_a_network_printer(typed):
+    # Refused for its address, or the model of a printer elsewhere is ignored
+    with pytest.raises(ValueError) as refused:
+        adding.identify(typed, 'local', model='Other/IPP')
+    assert str(refused.value) != adding.NOT_PICKED
+
+
+@pytest.mark.parametrize('body, refusal', [
+    # One of another kind, CUPS without a printer at /ipp/print
+    (identity('HP LaserJet Pro M404dn', 'MFG:HP;MDL:HP LaserJet Pro M404dn;CMD:PJL,PCL,URF;'), adding.NO_PRINTER),
+    (response(status=ipp.NOT_FOUND), adding.QUEUES),
+])
+def test_a_device_that_tells_it_is_none_is_not_the_model_named(fake_printer, connections, body, refusal):  # noqa: F811
+    fake_printer['body'] = body
+    with pytest.raises(ValueError) as refused:
+        adding.identify('tcp://127.0.0.1', 'local', model='TSC/TSPL')
+    assert str(refused.value) == refusal and not isinstance(refused.value, adding.Untold)
     assert 9100 not in connections
 
 

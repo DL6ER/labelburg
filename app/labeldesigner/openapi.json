@@ -2071,11 +2071,11 @@
             }
           },
           "400": {
-            "description": "Not added: the mode does not allow the address, nothing answers or it is no printer this server knows, `message` says why in plain words.",
+            "description": "Not added: the mode does not allow the address, nothing answers or it is no printer this server knows, `message` says why in plain words. `models` lists the models a network printer that tells nothing of itself can be added as.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Result"
+                  "$ref": "#/components/schemas/AddRefused"
                 }
               }
             }
@@ -2092,7 +2092,7 @@
     "/labeldesigner/api/printers/add": {
       "post": {
         "summary": "Add a printer",
-        "description": "Adds the printer at an address, asked what it is first as by `printers/identify`. It is kept with the printer settings in the folder of the labels. A network printer is kept by the address its model takes, e.g. `vc500w://` for a VC-500W given as `tcp://` or alone. Where the address may be is set by `ADD_PRINTERS` of the server: `local` (the default) only in the local network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), `any` also elsewhere, `off` not at all. Every address a host name resolves to must be allowed, link-local, multicast, broadcast and reserved ones never are.",
+        "description": "Adds the printer at an address, asked what it is first as by `printers/identify`. It is kept with the printer settings in the folder of the labels. A network printer is kept by the address its model takes, e.g. `vc500w://` for a VC-500W given as `tcp://` or alone. One that tells nothing of itself, or only its maker over IPP, e.g., one that takes jobs on port 9100 only, is added as the `model` given. Its print port must take a connection, which is closed again before anything is sent. Where the address may be is set by `ADD_PRINTERS` of the server: `local` (the default) only in the local network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), `any` also elsewhere, `off` not at all. Every address a host name resolves to must be allowed, link-local, multicast, broadcast and reserved ones never are.",
         "operationId": "addPrinter",
         "requestBody": {
           "content": {
@@ -2128,11 +2128,11 @@
             }
           },
           "400": {
-            "description": "Not added, `message` says why, e.g. the printer is in the list already.",
+            "description": "Not added, `message` says why, e.g. the printer is in the list already. `models` lists the models a network printer that tells nothing of itself can be added as.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Result"
+                  "$ref": "#/components/schemas/AddRefused"
                 }
               }
             }
@@ -6419,9 +6419,32 @@
           "name": {
             "type": "string",
             "description": "Shown in the label designer, requests may choose the printer by it. Letters and digits, also spaces, dots, hyphens and underscores between them, at most 40 characters, not the name of another printer. Empty for none."
+          },
+          "model": {
+            "type": "string",
+            "description": "The model of a network printer that tells nothing of itself over SNMP or IPP, or only its maker, one of the `models` of its refusal, e.g., `TSC/TSPL`. It is added as that model without being asked. A printer that tells its model keeps it."
           }
         },
         "required": ["address"]
+      },
+      "AddRefused": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string",
+            "description": "Why it failed."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For a network printer that tells nothing of itself, or only its maker: the models it can be added as at its address, see `model` of `printers/add`."
+          }
+        }
       },
       "AddedPrinterName": {
         "type": "object",

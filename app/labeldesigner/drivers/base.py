@@ -75,6 +75,8 @@ class Driver:
     # The maker of its printers, which the label designer names before the
     # model
     vendor: str = ''
+    # Other names of the maker in what its printers tell, e.g., ZTC for Zebra
+    makers: tuple = ()
     # Printer models, as PRINTER_MODEL, PRINTERS and requests name them:
     # <maker>/<model>, Brother ones without the maker
     models: tuple = ()
@@ -107,6 +109,9 @@ class Driver:
     reports_tape: bool = True
     # Whether it prints on printers another device shares over USB/IP
     takes_usbip: bool = True
+    # Whether a network printer that tells nothing of itself may be added as
+    # one of its models the user chooses, see adding.pickable()
+    chosen_on_network: bool = False
     # (vendor, product) of its printers on USB reached through their HID
     # interface where they show no printer interface, e.g. a DYMO
     # LabelManager not switched to printing, see backends.UsbHidPrinter
