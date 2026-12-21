@@ -4,7 +4,7 @@
 
 import {
     $, $$, esc, icon, latest, toast, S, C, isColorTape, redTape, withImage, withCode, labelFiles, setWide, dpiOf, dotsToMm, mmToDots,
-    preview, imageKey, templateOf, collated, listJoin, onTape, imageColors, setImageColors, COUNTER_BODY, canBeInPicture, inPicture, standsOut, setStandOut, verticalAlign
+    preview, imageKey, templateOf, collated, listJoin, onTape, imageColors, setImageColors, COUNTER_BODY, canBeInPicture, inPicture, standsOut, setStandOut, verticalAlign, editorShown
 } from './core.js';
 import { swatchHTML, openColors } from './colors.js';
 
@@ -12,7 +12,7 @@ import { swatchHTML, openColors } from './colors.js';
 let ed = null;
 // The file or PDF page shown (unit), the units of the label, and what the
 // last preview told: the order of the parts, the distance to the text
-const M = { edit: null, unit: 0, units: [], keep: null, order: '', direction: '', toldFor: null, gap: 0, highRes: false, counts: new Map() };
+const M = { edit: null, unit: 0, units: [], unitsFor: [], sig: '', order: '', direction: '', toldFor: null, gap: 0, highRes: false, counts: new Map(), failed: new Set() };
 
 // --- Kinds of code ----------------------------------------------------------------
 
@@ -169,23 +169,32 @@ async function readImages(list) {
     ed.pick({ part: 'image' });
 }
 
-// The file shown stays shown when another one is removed
+// The file shown stays shown when another one is removed. In place of the
+// file shown the next one is, of the last one the one before.
 function removeFile(i) {
     const files = labelFiles(S.edit.design), now = unitNow();
     if (files.length < 2) { removeImage(); return; }
-    M.keep = now && now.file !== i ? { key: now.key, page: now.page } : null;
-    startUnits();
+    const at = M.units.indexOf(now), shift = k => k > i ? k - 1 : k;
+    const next = now && now.file !== i ? now
+        : M.units.slice(at + 1).find(u => u.file !== i) || M.units.slice(0, Math.max(0, at)).reverse().find(u => u.file !== i);
+    placeUnits(M.units.filter(u => u.file !== i).map(u => ({ ...u, file: shift(u.file) })),
+        files.filter((_, k) => k !== i).map(imageKey), S.edit.design.pdf_pages, next && { file: shift(next.file), page: next.page });
     ed.apply(x => {
         const left = labelFiles(x).filter((_, k) => k !== i);
         x.image = left[0];
         if (left.length > 1) x.more_images = left.slice(1); else delete x.more_images;
     });
 }
+// Of several files the one shown
+function removeShown() {
+    const now = unitNow();
+    closeMenu();
+    removeFile(now ? now.file : 0);
+}
 // New files are shown from the first one on
 function startUnits() {
-    unitNow();
-    M.unit = 0;
-    M.units = [];
+    unitList();
+    placeUnits([], [], '', null);
 }
 
 function chooseFiles() {
@@ -224,36 +233,79 @@ function pagesOf(d, f) {
     const k = imageKey(f);
     if (!M.counts.has(k)) {
         const p = preview(Object.assign({}, d, { image: f, more_images: undefined, pdf_pages: '' }), {})
-            .then(r => { M.counts.set(k, r.pageCount || 1); return r.pageCount || 1; }, () => { M.counts.delete(k); return 1; });
+            .then(r => { M.counts.set(k, r.pageCount || 1); M.failed.delete(k); return r.pageCount || 1; }, () => { M.counts.delete(k); M.failed.add(k); return 1; });
         M.counts.set(k, p);
     }
     return M.counts.get(k);
 }
 
-// Each file is a unit, each page of a PDF that prints too
-async function unitsOf(d) {
+// Each file is a unit, each page of a PDF that prints too. A PDF whose
+// pages are not counted yet is one page until then, as is one whose count failed.
+function knownUnits(d) {
     const units = [];
     for (const [i, f] of labelFiles(d).entries()) {
-        const key = imageKey(f);
+        const key = imageKey(f), count = M.counts.get(key), counted = typeof count === 'number', guess = !counted && !M.failed.has(key);
         if (!isPdf(f)) { units.push({ file: i, key, page: null, name: f.name }); continue; }
-        const pages = selectedPages(d.pdf_pages, await pagesOf(d, f)) || [null];
-        pages.forEach((page, k) => units.push({ file: i, key, page, first: k === 0, name: f.name }));
+        const pages = selectedPages(d.pdf_pages, counted ? count : 1) || [null];
+        pages.forEach((page, k) => units.push({ file: i, key, page, first: k === 0, name: f.name, guess }));
     }
     return units;
+}
+async function unitsOf(d) {
+    await Promise.all(labelFiles(d).filter(isPdf).map(f => pagesOf(d, f)));
+    return knownUnits(d);
 }
 
 // The labels each copy of a label prints
 export const perCopyOf = async d => (await unitsOf(d)).length;
 
+const keysOf = d => labelFiles(d).map(imageKey);
+// What units are for: the files, by key, and the PDF pages
+const unitsSig = (keys, pages) => `${keys.join(' ')}\n${pages || ''}`;
+// New units for the files of these keys and these PDF pages. The file and
+// page of target stay shown, else its file, else the first unit.
+function placeUnits(units, keys, pages, target) {
+    let at = target ? units.findIndex(u => u.file === target.file && u.page === target.page) : -1;
+    if (at < 0 && target) at = units.findIndex(u => u.file === target.file);
+    M.units = units;
+    M.unitsFor = keys;
+    M.sig = unitsSig(keys, pages);
+    M.unit = Math.max(0, at);
+}
+// Where file i of the keys from is among to: the file of the same key,
+// after as many files of that key
+function sameFile(from, to, i) {
+    let nth = 0;
+    for (let k = 0; k < i; k++) if (from[k] === from[i]) nth++;
+    for (let k = 0; k < to.length; k++) if (to[k] === from[i] && nth-- === 0) return k;
+    return -1;
+}
+// The units of the label as it is. When its files or PDF pages changed
+// otherwise than by a removal, e.g. by undo, the file shown stays shown.
+function unitList() {
+    const E = S.edit;
+    if (M.edit !== E) { M.edit = E; placeUnits([], [], '', null); }
+    if (!E) return M.units;
+    const d = E.design, keys = keysOf(d);
+    if (unitsSig(keys, d.pdf_pages) !== M.sig) {
+        const was = M.units[Math.min(M.unit, M.units.length - 1)], same = keys.join(' ') === M.unitsFor.join(' ');
+        placeUnits(knownUnits(d), keys, d.pdf_pages, was && { file: same ? was.file : sameFile(M.unitsFor, keys, was.file), page: was.page });
+    }
+    return M.units;
+}
+// The labels each copy prints, not told while a PDF is not counted yet
+const perCopy = () => { const units = unitList(); return units.some(u => u.guess) ? 0 : units.length; };
 function unitNow() {
-    if (M.edit !== S.edit) { M.edit = S.edit; M.unit = 0; M.units = []; }
-    return M.units[Math.min(M.unit, M.units.length - 1)] || null;
+    const units = unitList();
+    return units[Math.min(M.unit, units.length - 1)] || null;
 }
 
+// Shown as the label is: its first file or the first page of it
+const whole = u => !u || (u.file === 0 && (u.page === null || u.first));
 // The label as the preview shows it: the unit stepped to, alone
 function shown(d) {
     const u = unitNow();
-    if (!u || !withImage(d) || (u.file === 0 && (u.page === null || u.first))) return d;
+    if (whole(u) || !withImage(d)) return d;
     const f = labelFiles(d)[u.file];
     if (!f) return d;
     return Object.assign({}, d, { image: f, more_images: undefined, pdf_pages: u.page ? String(u.page) : d.pdf_pages });
@@ -262,25 +314,20 @@ function shown(d) {
 const countUnits = latest(async () => {
     const E = S.edit;
     if (!E) return;
-    const units = await unitsOf(E.design);
-    if (S.edit !== E) return;
-    // Before the units are known, the first one is shown
-    const before = unitNow() || units[0], counted = M.units.length;
-    M.units = units;
-    // The file shown before stays shown, e.g. after another one was removed
-    const kept = M.keep ? units.findIndex(u => u.key === M.keep.key && u.page === M.keep.page) : -1;
-    if (M.keep) M.unit = Math.max(0, kept);
-    M.keep = null;
-    if (M.unit >= units.length) M.unit = 0;
-    const now = unitNow();
+    const keys = keysOf(E.design), pages = E.design.pdf_pages, units = await unitsOf(E.design);
+    // Counted for files or pages the label no longer has, e.g. a file removed meanwhile
+    if (S.edit !== E || unitsSig(keysOf(E.design), E.design.pdf_pages) !== unitsSig(keys, pages)) return;
+    const before = unitNow(), counted = M.units.length, told = perCopy();
+    placeUnits(units, keys, pages, before && { file: before.file, page: before.page });
+    const now = unitNow(), look = u => whole(u) ? '' : `${u.file} ${u.page}`;
     drawStepper();
-    if (before && now && (before.file !== now.file || before.page !== now.page)) { ed.markBusy(); ed.redraw(); }
-    // The note on the last page of a roll with several labels counts them all
-    else if (units.length !== counted) ed.redraw();
+    if (look(before) !== look(now)) { ed.markBusy(); ed.redraw(); }
+    // The notes on the last page of a roll or on a sheet count all labels of a copy
+    else if (units.length !== counted || perCopy() !== told) ed.redraw();
 });
 
 function step(by) {
-    const n = M.units.length;
+    const n = unitList().length;
     if (n < 2) return;
     M.unit = (Math.min(M.unit, n - 1) + by + n) % n;
     drawStepper();
@@ -290,7 +337,7 @@ function step(by) {
 
 const unitName = u => u ? (u.page ? `${u.name}, page ${u.page}` : u.name) : '';
 function stepperHTML() {
-    const n = M.units.length, u = unitNow();
+    const n = unitList().length, u = unitNow();
     return `<span class="unit-step"${n > 1 ? '' : ' hidden'}><span class="sep"></span>
         <button type="button" class="tb" data-unit="-1" title="Previous" aria-label="Previous">${icon('prev')}</button>
         <span class="unit-of" data-unitof title="${esc(unitName(u))}">${n > 1 ? esc(`${Math.min(M.unit, n - 1) + 1} of ${n}`) : ''}</span>
@@ -300,7 +347,7 @@ function stepperHTML() {
 function drawStepper() {
     const box = $('#ltb .unit-step');
     if (!box) return;
-    const n = M.units.length, of = $('[data-unitof]', box);
+    const n = unitList().length, of = $('[data-unitof]', box);
     box.hidden = n < 2;
     of.textContent = n > 1 ? `${Math.min(M.unit, n - 1) + 1} of ${n}` : '';
     of.title = unitName(unitNow());
@@ -659,7 +706,7 @@ function imageBar(bar) {
     $$('[data-imode]', bar).forEach(b => b.onclick = () => ed.apply(x => { x.image_mode = b.dataset.imode; }));
     $$('[data-icolors]', bar).forEach(b => b.onclick = () => {
         // The one the server chose for the only image changes nothing, of several it sets them all
-        const single = labelFiles(d).length < 2 && M.units.length < 2;
+        const single = labelFiles(d).length < 2 && unitList().length < 2;
         if (single && !d.image_colors && d.image_contrast !== '1' && b.dataset.icolors === shownColors) return;
         ed.apply(x => setImageColors(x, b.dataset.icolors));
     });
@@ -696,7 +743,7 @@ function imageMenu(el) {
     const files = labelFiles(d), pdfs = files.filter(isPdf);
     const count = pdfs.length === 1 ? M.counts.get(imageKey(pdfs[0])) : 0;
     const pageCount = typeof count === 'number' ? count : 0;
-    const several = M.units.length > 1;
+    const several = unitList().length > 1, now = unitNow();
     el.innerHTML = `${color ? '' : `<label class="mi${bw ? '' : ' off'}" title="${bw ? 'Pixels darker than this print black' : 'Only for black and white'}">${icon('contrast')}<span>Threshold</span>
             <input type="range" min="1" max="254" data-thr value="${esc(d.image_bw_threshold)}"${bw ? '' : ' disabled'} aria-label="Pixels darker than this of 255 print black"><b class="anum" data-thrv>${esc(d.image_bw_threshold)}</b></label>`}
         <button type="button" data-crop class="${crop ? 'on' : ''}" title="Removes the empty border around the image">${icon('crop')}<span>Auto crop</span>${crop ? icon('check') : ''}</button>
@@ -706,7 +753,7 @@ function imageMenu(el) {
             <input class="in" data-pages value="${esc(d.pdf_pages || '')}" placeholder="1" aria-label="PDF pages"></label>
             ${pageCount > 1 ? `<p class="mnote"><span>This PDF has ${esc(pageCount)} pages, each one chosen prints as a label of its own.</span>${String(d.pdf_pages).trim().toLowerCase() === 'all' ? '' : '<button type="button" class="custom" data-allpages>All pages</button>'}</p>` : ''}` : ''}
         <div class="sepl"></div>
-        <ul class="flist">${files.map((f, i) => `<li class="${files.length > 1 && unitNow() && unitNow().file === i ? 'on' : ''}">${icon(isPdf(f) ? 'file' : 'image')}<span title="${esc(f.name)}">${esc(f.name)}</span>
+        <ul class="flist">${files.map((f, i) => `<li class="${files.length > 1 && now && now.file === i ? 'on' : ''}">${icon(isPdf(f) ? 'file' : 'image')}<span title="${esc(f.name)}">${esc(f.name)}</span>
             <button type="button" class="tb" data-unfile="${esc(i)}" title="Remove ${esc(f.name)}" aria-label="Remove ${esc(f.name)}">${icon('x')}</button></li>`).join('')}</ul>
         ${files.length > 1 ? '<p class="mnote"><span>Each file prints as a label of its own with these settings. Saving the label keeps the first one only.</span></p>' : ''}
         ${several ? `<p class="mnote">${icon('copies')}<span>Copies print ${collated() ? 'as sets: ABC ABC' : 'grouped: AA BB CC'}, as set in <a href="#settings">Settings</a>.</span></p>` : ''}
@@ -727,7 +774,7 @@ function imageMenu(el) {
     if (all) all.onclick = () => fromMenu(x => { x.pdf_pages = 'all'; });
     $$('[data-unfile]', el).forEach(b => b.onclick = () => { removeFile(+b.dataset.unfile); drawMenu(); });
     $('[data-choose]', el).onclick = chooseFiles;
-    $('[data-iremove]', el).onclick = removeImage;
+    $('[data-iremove]', el).onclick = removeShown;
 }
 
 // --- What a preview told -----------------------------------------------------------------------
@@ -748,12 +795,11 @@ function previewed(p, design) {
         if (!menu.el.contains(document.activeElement)) drawMenu();
     }
     if (withImage(d) && d.image) countUnits();
-    else { M.units = []; drawStepper(); }
+    else { placeUnits([], [], '', null); drawStepper(); }
 }
 
 // --- Dropping and pasting ----------------------------------------------------------------------
 
-const editing = () => document.body.dataset.view === 'edit' && !!$('#stage') && $('#layer').hidden;
 const withFiles = e => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
 function dropping(on) {
     const stage = $('#stage');
@@ -765,32 +811,36 @@ export function mountMedia(editor) {
     const { hooks } = ed;
     hooks.toolbars.code = codeBar;
     hooks.toolbars.image = imageBar;
+    hooks.remove.code = () => withCode(S.edit.design) && removeCode();
+    hooks.remove.image = () => withImage(S.edit.design) && removeShown();
     hooks.addCode = addCode;
     hooks.addImage = addImage;
     hooks.files = readImages;
     hooks.shown = shown;
-    hooks.perCopy = () => M.units.length;
+    hooks.perCopy = perCopy;
     hooks.previewed = previewed;
     const input = document.createElement('input');
     Object.assign(input, { type: 'file', id: 'imageFile', accept: 'image/*,application/pdf', multiple: true, hidden: true });
     input.onchange = () => { if (input.files.length) readImages(input.files); };
     document.body.appendChild(input);
     document.addEventListener('paste', e => {
-        if (e.defaultPrevented || !editing()) return;
+        if (e.defaultPrevented || !editorShown()) return;
         const files = Array.from(e.clipboardData ? e.clipboardData.files : []).filter(isImageFile);
         if (files.length) { e.preventDefault(); readImages(files); }
     });
+    // Where the editor and no drop zone of its own take a file, e.g. over a
+    // dialog, the browser does not open it either
     document.addEventListener('dragover', e => {
-        if (!editing() || !withFiles(e)) return;
+        if (e.defaultPrevented || !withFiles(e)) return;
         e.preventDefault();
-        dropping(true);
+        if (editorShown()) dropping(true); else e.dataTransfer.dropEffect = 'none';
     });
     document.addEventListener('dragleave', e => { if (!e.relatedTarget) dropping(false); });
     document.addEventListener('drop', e => {
         dropping(false);
-        if (e.defaultPrevented || !editing() || !e.dataTransfer || !e.dataTransfer.files.length) return;
+        if (e.defaultPrevented || !e.dataTransfer || !e.dataTransfer.files.length) return;
         e.preventDefault();
-        readImages(e.dataTransfer.files);
+        if (editorShown()) readImages(e.dataTransfer.files);
     });
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && menu) closeMenu(); });
 }

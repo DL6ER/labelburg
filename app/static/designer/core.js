@@ -1688,6 +1688,10 @@ export function closeLayer(silent) {
 }
 // Also the dialogs of sheets of labels, see sheet.js
 export const layerOpen = () => !$('#layer').hidden || !!($('#sheetLayer') && !$('#sheetLayer').hidden);
+// A field of a form has the focus, e.g. of a chip; the label's own text is none
+export const formField = el => !!el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+// The editor in view, no dialog over it
+export const editorShown = () => document.body.dataset.view === 'edit' && !!$('#stage') && !layerOpen();
 
 // --- Symbols -----------------------------------------------------------------
 

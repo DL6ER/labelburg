@@ -9,7 +9,7 @@ import {
     fieldType, blankChoices, startOf,
     valuesNow, choicesMissing, printJob, entryName, printedActions, savedOf, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
-    loadSaved, roomFrom, isSheet, withTotal, cutsOneStrip, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount
+    loadSaved, roomFrom, isSheet, withTotal, cutsOneStrip, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount, editorShown, formField
 } from './core.js';
 import { paperLine, openSheet, sheetShown, chosenSheet, sheetHooks } from './sheet.js';
 import { mountField, renderField, markLine, focusLine, closePop } from './field.js';
@@ -18,9 +18,9 @@ import { swatchHTML, openColors, closeColors } from './colors.js';
 import { fontButton, openFontMenu, closeFontMenu, refreshFontMenu, hasItalic, familyLine, weightLine, widthLine, boldLine, italicLine } from './fontmenu.js';
 
 // Later parts of the editor register here: the toolbars of a code and an
-// image, adding them, files dropped or pasted on the page, the file or page
+// image, adding and removing them, files dropped or pasted on the page, the file or page
 // of several the preview shows (shown) and what a preview told (previewed)
-export const hooks = { toolbars: {}, addImage: null, addCode: null, files: null, shown: null, previewed: null };
+export const hooks = { toolbars: {}, remove: {}, addImage: null, addCode: null, files: null, shown: null, previewed: null };
 
 const ui = { pick: null, adv: false, last: null, full: null, grow: null, failed: false, dragged: false };
 export const editorUI = ui;
@@ -44,6 +44,7 @@ export function setEdit(edit) {
     hist.redo = [];
     hist.last = null;
     histImages.clear();
+    renamed.clear();
     ui.pick = null;
     ui.full = null;
     ui.failed = false;
@@ -84,8 +85,18 @@ function showLabel({ title, design, origin, values }) {
 
 const hist = { undo: [], redo: [], last: null };
 const histImages = new Map();
+// Images are kept by their key. One of them under another name, e.g. a
+// copy, comes back with its name, as the same object each time.
+const refOf = im => ({ ref: imageKey(im), name: im.name });
+const renamed = new Map();
+function named(im, r) {
+    if (!im || !r.name || im.name === r.name) return im;
+    const id = `${r.ref}\n${r.name}`;
+    if (!renamed.has(id)) renamed.set(id, Object.assign({}, im, { name: r.name }));
+    return renamed.get(id);
+}
 function snapshot(E) {
-    const keep = im => { const k = imageKey(im); histImages.set(k, im); return { ref: k }; };
+    const keep = im => { histImages.set(imageKey(im), im); return refOf(im); };
     const d = Object.assign({}, E.design);
     if (d.image) d.image = keep(d.image);
     if (d.more_images) d.more_images = d.more_images.map(keep);
@@ -93,7 +104,7 @@ function snapshot(E) {
 }
 function fromSnapshot(snap) {
     const o = JSON.parse(snap);
-    const get = r => (r && r.ref ? histImages.get(r.ref) : r);
+    const get = r => (r && r.ref ? named(histImages.get(r.ref), r) : r);
     if (o.d.image) o.d.image = get(o.d.image);
     if (o.d.more_images) o.d.more_images = o.d.more_images.map(get);
     return o;
@@ -162,9 +173,8 @@ function storeEdit() {
     }
     // Kept without them, the images stored before belong to no label kept
     if (!withImages) forget(DRAFT_IMAGES);
-    const ref = im => ({ ref: imageKey(im) });
     const plain = Object.assign({}, d, { image: undefined, more_images: undefined });
-    const keptDesign = withImages ? Object.assign({}, d, { image: d.image ? ref(d.image) : undefined, more_images: d.more_images ? d.more_images.map(ref) : undefined }) : plain;
+    const keptDesign = withImages ? Object.assign({}, d, { image: d.image ? refOf(d.image) : undefined, more_images: d.more_images ? d.more_images.map(refOf) : undefined }) : plain;
     const keep = { title: E.title, origin: E.origin, values: E.values, made: E.made, copies: E.copies, kept: E.kept, histId: E.histId };
     if (!storeQuiet(DRAFT, Object.assign({}, keep, { design: keptDesign }))) {
         // The newest text before any image
@@ -186,7 +196,7 @@ export function loadEdit() {
     const edit = load(DRAFT, null);
     if (!edit || !edit.design) return null;
     const images = new Map(load(DRAFT_IMAGES, []).map(im => [imageKey(im), im]));
-    const get = r => (r && r.ref ? images.get(r.ref) : r);
+    const get = r => (r && r.ref ? named(images.get(r.ref), r) : r);
     const d = codeWithText(edit.design);
     if (d.image) d.image = get(d.image);
     if (!d.image) delete d.image;
@@ -434,15 +444,25 @@ function unpick() {
     markPicks();
     markLine(-1);
 }
+// Nothing over the label: no dialog, menu or Advanced
+const labelFree = () => editorShown() && $('#adv').hidden && !$('.menu, .chip-pop');
 // Esc lets the picked part go where it closes nothing else, e.g. a menu
 addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || !ui.pick || !$('#stage') || document.body.dataset.view === 'settings') return;
-    if ($('.menu, .chip-pop') || !$('#layer').hidden || !$('#adv').hidden || document.activeElement === $('#title')) return;
+    if (e.key !== 'Escape' || !ui.pick || !labelFree() || document.activeElement === $('#title')) return;
     // The caret's line is picked too: the caret leaves the field
     const sel = getSelection();
     if (sel.rangeCount && $('#field').contains(sel.anchorNode)) { sel.removeAllRanges(); $('#field').blur(); }
     unpick();
 }, true);
+// Delete or Backspace takes the picked image or code away, never typing
+addEventListener('keydown', e => {
+    if (!['Delete', 'Backspace'].includes(e.key) || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    const remove = ui.pick && hooks.remove[ui.pick.part], at = document.activeElement;
+    if (!remove || !labelFree()) return;
+    if (formField(at) || at.isContentEditable) return;
+    e.preventDefault();
+    remove();
+});
 
 function pick(p, fromLabel) {
     ui.pick = p;

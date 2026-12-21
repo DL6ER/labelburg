@@ -779,6 +779,29 @@ def test_the_steps_to_undo_are_kept_for_the_next_visit(editor):  # noqa: F811
     assert undo_count(editor) == 0 and editor.is_disabled('#redo')
 
 
+def test_same_images_keep_their_names_for_the_next_visit_and_undo(editor):  # noqa: F811
+    same = png(160, 90)
+    changed_preview(editor, lambda: editor.set_input_files('#imageFile', files=[
+        {'name': 'one.png', 'mimeType': 'image/png', 'buffer': same},
+        {'name': 'copy.png', 'mimeType': 'image/png', 'buffer': same}]))
+    names = '() => [labelEditor.S.edit.design.image.name, ...labelEditor.S.edit.design.more_images.map(f => f.name)]'
+    reload(editor)
+    assert editor.evaluate(names) == ['one.png', 'copy.png']
+    editor.click('#picks .pk[data-part="image"]')
+    editor.click('#ltb [data-turn]')
+    editor.wait_for_function("() => labelEditor.S.edit.design.image_rotation === '90'")
+    editor.click('#undo')
+    editor.wait_for_function("() => labelEditor.S.edit.design.image_rotation === '0'")
+    assert editor.evaluate(names) == ['one.png', 'copy.png']
+    # The same images each time, not copies to be keyed again
+    editor.evaluate('() => { window.kept = [labelEditor.S.edit.design.image, ...labelEditor.S.edit.design.more_images]; }')
+    editor.click('#redo')
+    editor.wait_for_function("() => labelEditor.S.edit.design.image_rotation === '90'")
+    editor.click('#undo')
+    editor.wait_for_function("() => labelEditor.S.edit.design.image_rotation === '0'")
+    assert editor.evaluate('() => [labelEditor.S.edit.design.image, ...labelEditor.S.edit.design.more_images].map((im, i) => im === window.kept[i])') == [True, True]
+
+
 def test_the_steps_of_a_label_with_an_image_keep_the_image_once(editor):  # noqa: F811
     type_label(editor, 'Jar')
     changed_preview(editor, lambda: editor.set_input_files('#imageFile', files=[{'name': 'jar.png', 'mimeType': 'image/png', 'buffer': png(160, 90)}]))
