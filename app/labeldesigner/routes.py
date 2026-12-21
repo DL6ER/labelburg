@@ -27,8 +27,9 @@ from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from . import drivers
 from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, transports, usbip
 from .drivers.devices import flock_within, look_again
-from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICTURE_NOT_MADE, Drawn, PrinterQueue, clear_demo_pictures, configured_printers, cut_shortest, demo_picture, device_state,
-                      demo_epoch, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer, unknown_printers)
+from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, NOT_SWITCHED_LOGGED, PICTURE_GONE, PICTURE_NOT_MADE, SWITCHED_NOT_KEPT, Drawn, PrinterQueue, clear_demo_pictures, configured_printers, cut_shortest, demo_picture, device_state,
+                      demo_epoch, found_devices, found_model, get_ptr_status, is_simulation, status_of_printer,
+                      switch_off as tell_switch_off, unknown_printers)
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
 from .dates import LANGUAGES as DATE_LANGUAGES
@@ -2938,16 +2939,31 @@ def printer_settings_route():
         device, model = _resolved_printer(*requested)
         changes = printer_settings.checked(values, model, is_simulation(device), drivers.for_model(model).keeps_connection(device, model))
         repo = _get_repo_dir()
-        with _saving(repo):
-            # As of the settings read here, see _settings_read()
-            saves = _saves
-            data = printer_settings.changed(_kept_settings(changing=True), device, changes)
-            if printer_settings.DEMO_MODEL in changes:
-                model = _demo_model(data)
-                data = printer_settings.fitted(data, device, model, current_app.config['LABEL_DEFAULT_SIZE'])
-            _write_atomically(os.path.join(repo, printer_settings.FILE),
-                              json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
-            _note_saving_energy(data)
+        # Told first, the printer keeps it; the others are kept whatever it answers
+        problem = tell_switch_off(device, model, changes['switch_off']) if changes.get('switch_off') else ''
+        if problem:
+            changes.pop('switch_off')
+        try:
+            if changes:
+                with _saving(repo):
+                    # As of the settings read here, see _settings_read()
+                    saves = _saves
+                    data = printer_settings.changed(_kept_settings(changing=True), device, changes)
+                    if printer_settings.DEMO_MODEL in changes:
+                        model = _demo_model(data)
+                        data = printer_settings.fitted(data, device, model, current_app.config['LABEL_DEFAULT_SIZE'])
+                    _write_atomically(os.path.join(repo, printer_settings.FILE),
+                                      json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
+                    _note_saving_energy(data)
+        except (LabelsBusy, printer_settings.Broken, OSError) as e:
+            if not changes.get('switch_off'):
+                raise
+            current_app.logger.warning('%s took when to switch off, but the settings were not saved: %s', device, e)
+            return _fail(SWITCHED_NOT_KEPT, 500)
+        if problem:
+            kept = {'settings': _settings_told((data, saves), device, model)} if changes else {}
+            told = refusals.message(ValueError(problem), NOT_SWITCHED_LOGGED)
+            return make_response(jsonify({'success': False, 'message': told, **kept}), 503 if problem in (BUSY, BRIEFLY_BUSY) else 502)
     except LabelsBusy:
         return _busy()
     except printer_settings.Broken:

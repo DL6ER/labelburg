@@ -189,6 +189,17 @@ function sideHTML(p) {
     return `<div class="set-stack">${seg('side', [['left', 'Left roll'], ['right', 'Right roll']], kept(p).side || 'left', 'Roll')}</div>`;
 }
 
+// How long a printer stays on unused, set in the printer as it is chosen
+function switchOffHTML(p) {
+    const on = kept(p).switch_off || '';
+    // As the server offers them for the model
+    const choices = [['', 'As set on the printer'], ...capsOf(p.model).switch_off.map(m => [m, m === 'never' ? 'Never' : `After ${m} min`])];
+    const hint = !on ? 'How long it stays on when not in use.' : on === 'never' ? 'It stays on until switched off.' : 'Then only its button turns it on again.';
+    return `<div class="set-stack"><select class="in set-sel" data-k="switch_off" aria-label="Switch off ${esc(printerLabel(p))}">
+        ${choices.map(([v, t]) => `<option value="${v}"${v === on ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
+        <small class="muted">${esc(hint)}</small></div>`;
+}
+
 // Whether the cutter of a printer whose cutter is an option is attached
 function cutterHTML(p) {
     return `<div class="set-stack">${seg('cutter', [['0', 'Not attached'], ['1', 'Attached']], kept(p).cutter === '1' ? '1' : '0', 'Cutter')}
@@ -283,6 +294,7 @@ function cardHTML(p, i) {
             <span class="k">Cutting</span>${cuttingHTML(p)}
             <span class="k">Leaves first</span><div class="set-stack">${seg('leaves_first', [['top', 'Top'], ['bottom', 'Bottom']], leavesFirst(printerCaps(p), p), 'Leaves the printer first')}
                 <small class="muted">The end that comes out first, e.g. to stick labels on as they come out. The test label shows it.</small></div>`}
+            ${(capsOf(p.model).switch_off || []).length ? `<span class="k">Switch off</span>${switchOffHTML(p)}` : ''}
             ${calibration ? `<span class="k">Position</span><div class="set-stack">${calibration}
                 <small class="muted">${office ? 'If labels print off their place.' : 'Labels that come out off to one side are lined up with a calibration label.'}</small></div>` : ''}
             ${p.can_save_energy ? `<span class="k">Bluetooth</span><div class="set-stack"><label class="set-check"><input type="checkbox" data-k="save_energy"${(p.settings || {}).save_energy === '1' ? ' checked' : ''}>Save energy</label>

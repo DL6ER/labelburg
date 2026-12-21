@@ -203,6 +203,20 @@ def _write_reading(printer, data: bytes) -> bytes:
     return b''.join(received)
 
 
+def send_setting(data: bytes, device_specifier: str):
+    """Write data that resets the printer, e.g., a setting it keeps, once its
+    status tells it is idle: the reset would cancel a label it still prints.
+    Its status reply read, it owes none the reset would drop."""
+    key = devices.lock_key(device_specifier)
+    printer = get_printer(device_specifier)
+    try:
+        if get_status(printer, key=key)['phase_type'] != 'Waiting to receive':
+            raise devices.Refused(devices.JOB_BUSY)
+        printer.write(data)
+    finally:
+        _release(printer)
+
+
 def _drain(printer, unanswered: int = 0, key: str | None = None) -> int:
     """Read what the printer still has to say, e.g. the status messages of an
     earlier job or late replies to status requests, so that they are not
