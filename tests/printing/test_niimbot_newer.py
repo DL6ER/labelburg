@@ -363,7 +363,7 @@ def test_settings_add_a_niimbot_on_the_network_only_where_the_network_reaches_it
     from app.labeldesigner.drivers.brother import network as brother_network
     monkeypatch.setattr(brother_network, 'query_network_status', lambda device, model, label_printers_only=False: {'model': 'Unknown'})
     monkeypatch.setattr(adding, '_ipp_identity', lambda host: ({}, False))
-    monkeypatch.setattr(adding, '_described', lambda host: model)
+    monkeypatch.setattr(adding, '_described', lambda host: (model, ''))
     monkeypatch.setattr(adding, '_state', lambda address, model: {})
     if refused:
         with pytest.raises(ValueError, match=refused):

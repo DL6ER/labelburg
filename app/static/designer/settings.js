@@ -141,19 +141,22 @@ function paperHTML(p) {
         <small class="muted">Plain paper gets thin lines to cut along.</small></div>`;
 }
 
-// The demo printer prints as any model, grouped by maker, e.g. QL-500 before QL-1100
-function modelHTML(p) {
+// Models grouped by maker, e.g., QL-500 before QL-1100; one shown as another
+// one, e.g., ZPL-300 as ZPL, by its id where it has the name of that one
+function modelOptions(models, chosen) {
     const groups = new Map();
-    const chosen = kept(p).demo_model || p.model;
-    // A model shown as another one, e.g. ZPL-300 as ZPL, only while chosen,
-    // by its id where it has the name of that one
-    const listed = m => m === chosen || !C.models[m].shown_as;
     const named = m => C.models[m].shown_as && modelOnly(m) === modelOnly(C.models[m].shown_as) ? m.split('/').pop() : modelOnly(m);
-    Object.keys(C.models).filter(listed).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+    [...models].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
         .forEach(m => groups.set(C.models[m].vendor, [...(groups.get(C.models[m].vendor) || []), m]));
-    return `<div class="set-stack"><select class="in set-sel" data-k="demo_model" aria-label="Model of ${esc(printerLabel(p))}">${[...groups]
-        .sort(([a], [b]) => a.localeCompare(b, 'en')).map(([vendor, models]) => `<optgroup label="${esc(vendor)}">${models.map(m =>
-            `<option value="${esc(m)}"${m === chosen ? ' selected' : ''}>${esc(named(m))}</option>`).join('')}</optgroup>`).join('')}</select>
+    return [...groups].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([vendor, models]) => `<optgroup label="${esc(vendor)}">${models.map(m =>
+        `<option value="${esc(m)}"${m === chosen ? ' selected' : ''}>${esc(named(m))}</option>`).join('')}</optgroup>`).join('');
+}
+
+// The demo printer prints as any model, one shown as another one only while chosen
+function modelHTML(p) {
+    const chosen = kept(p).demo_model || p.model;
+    const listed = m => m === chosen || !C.models[m].shown_as;
+    return `<div class="set-stack"><select class="in set-sel" data-k="demo_model" aria-label="Model of ${esc(printerLabel(p))}">${modelOptions(Object.keys(C.models).filter(listed), chosen)}</select>
         <small class="muted">Try the label designer as with this printer: labels are made for it, nothing is printed.</small></div>`;
 }
 
@@ -350,7 +353,9 @@ function bindCards(box) {
 // Printers the search does not find, added by their address. The server
 // asks what answers there before it adds anything, ADD_PRINTERS of its
 // configuration says where it may look.
-const adding = { mode: '', allows: '', unused: [], address: '', name: '', asking: false, found: null, error: '' };
+// A printer that does not tell what it is gets models to choose from.
+const adding = { mode: '', allows: '', unused: [], address: '', name: '', asking: false, found: null, error: '', models: null, model: '' };
+const NOT_ADDING = { name: '', found: null, error: '', models: null, model: '' };
 const removeHTML = p => p.added ? `<button class="btn ghost sm" type="button" data-remove title="Remove the printer added here">${icon('trash')}Remove</button>` : '';
 
 function send(path, values) {
@@ -358,7 +363,7 @@ function send(path, values) {
     Object.entries(values).forEach(([k, v]) => fd.set(k, v));
     return post(path, fd).then(async r => {
         const answer = await r.json().catch(() => ({}));
-        if (!r.ok || !answer.success) throw new Error(answer.message || 'The label designer could not do it');
+        if (!r.ok || !answer.success) throw Object.assign(new Error(answer.message || 'The label designer could not do it'), { models: answer.models });
         return answer;
     });
 }
@@ -391,19 +396,22 @@ function addHTML() {
             <button class="btn ghost sm" type="button" data-remove="${esc(e.address)}">${icon('trash')}Remove</button></div>`).join('')}</div>`;
     }
     const f = adding.found;
+    const naming = p => `<label class="k" for="addName">Name, if you like</label>
+            <div class="row"><input class="in set-name" id="addName" maxlength="40" autocomplete="off" placeholder="${esc(printerName(p) || 'e.g. Garage')}" value="${esc(adding.name)}">
+                <button class="btn primary" type="button" id="addSave">Add</button><button class="btn ghost" type="button" id="addCancel">Cancel</button></div>`;
     const found = !f ? '' : `<div class="set-found"><span class="d ${f.errors.length ? 'bad' : ''}"></span>
             <div class="grow"><b>${esc(foundName(f))}</b><small class="muted">${esc(foundText(f))}, ${esc(f.address)}</small></div></div>`
-        + (f.listed ? `<small class="muted">It is in the list already as ${esc(f.listed)}.</small>`
-            : `<label class="k" for="addName">Name, if you like</label>
-            <div class="row"><input class="in set-name" id="addName" maxlength="40" autocomplete="off" placeholder="${esc(printerName(f) || 'e.g. Garage')}" value="${esc(adding.name)}">
-                <button class="btn primary" type="button" id="addSave">Add</button><button class="btn ghost" type="button" id="addCancel">Cancel</button></div>`);
+        + (f.listed ? `<small class="muted">It is in the list already as ${esc(f.listed)}.</small>` : naming(f));
+    const pick = !adding.models ? '' : `<label class="k" for="addModel">Which printer is it?</label>
+            <div class="set-stack"><select class="in set-sel" id="addModel"><option value=""${adding.model ? '' : ' selected'} disabled>Choose the printer</option>${modelOptions(adding.models, adding.model)}</select>
+                <small class="muted">It does not say which printer it is.</small></div>` + naming({ model: adding.model });
     return head + `<div class="set-add">
         <label class="k" for="addAddress">Address</label>
         <div class="row"><input class="in set-address" id="addAddress" autocomplete="off" autocapitalize="off" spellcheck="false"
             placeholder="e.g. 192.168.1.50" value="${esc(adding.address)}"${adding.asking ? ' disabled' : ''}>
             <button class="btn soft" type="button" id="addAsk"${adding.asking ? ' disabled' : ''}>${icon('search')}${adding.asking ? 'Asking the printer...' : 'Identify'}</button></div>
-        ${found}
-        ${adding.error ? `<small class="set-bad" role="alert">${esc(adding.error)}</small>` : allows}
+        ${found}${pick}
+        ${adding.error ? `<small class="set-bad" role="alert">${esc(adding.error)}</small>` : adding.models ? '' : allows}
     </div>`;
 }
 
@@ -416,18 +424,25 @@ function drawAdd(focus = '') {
     const el = focus && $(focus, box);
     if (el) {
         el.focus();
-        el.setSelectionRange(el.value.length, el.value.length);
+        if (el.tagName === 'INPUT') el.setSelectionRange(el.value.length, el.value.length);
     }
 }
 
 function bindAdd(box) {
     box.addEventListener('input', e => {
         if (e.target.id === 'addName') adding.name = e.target.value;
+        if (e.target.id === 'addModel') {
+            adding.model = e.target.value;
+            if (adding.error) {
+                adding.error = '';
+                drawAdd('#addModel');
+            } else $('#addName', box).placeholder = printerName({ model: adding.model }) || 'e.g. Garage';
+        }
         if (e.target.id !== 'addAddress') return;
         adding.address = e.target.value;
         // What answered was at the address before
-        if (adding.found || adding.error) {
-            Object.assign(adding, { found: null, error: '' });
+        if (adding.found || adding.error || adding.models) {
+            Object.assign(adding, NOT_ADDING, { name: adding.name });
             drawAdd('#addAddress');
         }
     });
@@ -444,7 +459,7 @@ function bindAdd(box) {
         if (b.id === 'addAsk') identify();
         else if (b.id === 'addSave') save();
         else if (b.id === 'addCancel') {
-            Object.assign(adding, { address: '', name: '', found: null, error: '' });
+            Object.assign(adding, NOT_ADDING, { address: '' });
             drawAdd('#addAddress');
         } else if (b.dataset.remove) removePrinter(adding.unused.find(p => p.address === b.dataset.remove));
     });
@@ -453,25 +468,35 @@ function bindAdd(box) {
 async function identify() {
     const address = adding.address.trim();
     if (adding.asking) return;
-    Object.assign(adding, { asking: !!address, found: null, error: address ? '' : 'Type the address of the printer first.' });
+    Object.assign(adding, NOT_ADDING, { name: adding.name, asking: !!address, error: address ? '' : 'Type the address of the printer first.' });
     drawAdd(address ? '' : '#addAddress');
     if (!address) return;
     try {
         adding.found = (await send('/printers/identify', { address })).printer;
     } catch (e) {
-        adding.error = e.message;
+        // By their plain names, as for the demo printer
+        const models = (e.models || []).filter(m => C.models[m] && !C.models[m].shown_as);
+        if (models.length) adding.models = models;
+        else adding.error = e.message;
     }
     adding.asking = false;
-    drawAdd(adding.found && !adding.found.listed ? '#addName' : '#addAddress');
+    drawAdd(adding.models ? '#addModel' : adding.found && !adding.found.listed ? '#addName' : '#addAddress');
 }
 
 async function save() {
     const f = adding.found;
-    if (!f || f.listed || $('#addSave').disabled) return;
+    if (!(f ? !f.listed : adding.models) || $('#addSave').disabled) return;
+    if (!f && !adding.model) {
+        adding.error = 'Choose the printer first.';
+        drawAdd('#addModel');
+        return;
+    }
     $('#addSave').disabled = true;
+    // Without a found printer, it is added as the model chosen
+    const at = f ? { address: f.address } : { address: adding.address.trim(), model: adding.model };
     try {
-        const p = (await send('/printers/add', { address: f.address, name: adding.name.trim() })).printer;
-        Object.assign(adding, { address: '', name: '', found: null, error: '' });
+        const p = (await send('/printers/add', { ...at, name: adding.name.trim() })).printer;
+        Object.assign(adding, NOT_ADDING, { address: '' });
         drawAdd();
         toast(`Added ${p.name || printerName(p)}`);
         await host.refresh();
@@ -483,7 +508,8 @@ async function save() {
 
 async function removePrinter(p) {
     if (!p) return;
-    const address = p.path || p.address, name = p.name || '';
+    // The model only counts for a printer that tells none
+    const address = p.path || p.address, name = p.name || '', model = p.model || '';
     try {
         await send('/printers/remove', { printer: address });
     } catch (e) {
@@ -496,7 +522,7 @@ async function removePrinter(p) {
         const kept = load(key, null);
         if (kept === address || (kept && kept.path === address)) storeQuiet(key, null);
     }
-    toast(`Removed ${name || printerName(p)}`, { label: 'Undo', run: () => send('/printers/add', { address, name }).then(() => host.refresh()).then(loadAdded).catch(e => toast(e.message)) });
+    toast(`Removed ${name || printerName(p)}`, { label: 'Undo', run: () => send('/printers/add', { address, name, model }).then(() => host.refresh()).then(loadAdded).catch(e => toast(e.message)) });
     await host.refresh();
     loadAdded();
 }

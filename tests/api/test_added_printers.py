@@ -19,7 +19,7 @@ from tests.helpers import make_client, outcome, within
 from tests.printing.test_reach import names  # noqa: F401
 from tests.printing.test_usbip import TEXT, FakeQL
 from tests.printing.usbip_host import QL1100_ID, FakeHost, SharedDevice
-from tests.printing.test_adding import LASER, let_go
+from tests.printing.test_adding import LASER, let_go, no_usbip_here, print_port, silent  # noqa: F401
 
 API = '/labeldesigner/api'
 JOB = {'label_size': '62', 'print_type': 'text', 'text': TEXT}
@@ -52,8 +52,8 @@ def listed(client) -> list[dict]:
     return client.get(f'{API}/printer_status').get_json()['printers']
 
 
-def add(client, address, name=''):
-    return client.post(f'{API}/printers/add', json={'address': address, 'name': name})
+def add(client, address, name='', **values):
+    return client.post(f'{API}/printers/add', json={'address': address, 'name': name, **values})
 
 
 def test_identify_tells_what_answers_and_keeps_nothing(client, host):
@@ -294,6 +294,34 @@ def test_identify_of_an_address_nothing_answers_at(client):
     assert answer.get_json() == {'success': False, 'message': adding.NO_ANSWER}
 
 
+def test_a_printer_that_tells_nothing_is_refused_with_the_models_to_name(client, silent, no_usbip_here):  # noqa: F811
+    for answer in (client.post(f'{API}/printers/identify', data={'address': '127.0.0.1'}), add(client, '127.0.0.1')):
+        assert (answer.status_code, answer.get_json()) == (400, {
+            'success': False, 'message': adding.NO_PRINTER, 'models': list(adding.pickable())})
+    assert client.get(f'{API}/printers/added').get_json()['printers'] == []
+
+
+def test_a_printer_that_tells_nothing_is_added_as_the_model_named(client, silent, no_usbip_here):  # noqa: F811
+    answer = add(client, '127.0.0.1', 'Shipping', model='TSC/TSPL')
+    assert answer.get_json() == {'success': True, 'printer': {'address': 'tcp://127.0.0.1', 'model': 'TSC/TSPL', 'name': 'Shipping'}}
+    assert kept(client)['added'] == [{'address': 'tcp://127.0.0.1', 'model': 'TSC/TSPL', 'name': 'Shipping'}]
+    assert client.get(f'{API}/printers/added').get_json()['printers'] == [
+        {'address': 'tcp://127.0.0.1', 'model': 'TSC/TSPL', 'name': 'Shipping', 'used': True}]
+
+
+def test_a_printer_added_that_tells_nothing_is_listed_already(client, silent, no_usbip_here):  # noqa: F811
+    assert add(client, '127.0.0.1', 'Shipping', model='Zebra/ZPL').status_code == 200
+    answer = client.post(f'{API}/printers/identify', data={'address': '127.0.0.1'})
+    assert (answer.status_code, answer.get_json()) == (400, {'success': False, 'message': adding.ALREADY})
+
+
+@pytest.mark.parametrize('model', ['Other/IPP', ['TSC/TSPL'], 'TSC/TSPL;rm'])
+def test_a_model_no_printer_on_the_network_is_refused(client, silent, no_usbip_here, model):  # noqa: F811
+    answer = add(client, '127.0.0.1', model=model)
+    assert (answer.status_code, answer.get_json()) == (400, {'success': False, 'message': adding.NOT_PICKED})
+    assert client.get(f'{API}/printers/added').get_json()['printers'] == []
+
+
 def settings_file(client) -> str:
     return os.path.join(client.application.config['LABEL_REPOSITORY_DIR'], printer_settings.FILE)
 
@@ -340,8 +368,8 @@ def test_concurrent_add_of_the_same_printer_is_refused(client, host, monkeypatch
     # Another request added it while this one asked the printer
     real = adding.identify
 
-    def meanwhile(address, mode, keep=False):
-        found = real(address, mode, keep)
+    def meanwhile(address, mode, keep=False, **kwargs):
+        found = real(address, mode, keep, **kwargs)
         with open(settings_file(client), 'w', encoding='utf-8') as fh:
             json.dump({'printers': {}, 'added': [{'address': host.address(), 'model': 'QL-1100', 'name': 'Shed'}]}, fh)
         return found
@@ -354,8 +382,8 @@ def test_concurrent_add_of_the_same_printer_is_refused(client, host, monkeypatch
 def test_concurrent_add_of_the_same_name_is_refused(client, host, monkeypatch):
     real = adding.identify
 
-    def meanwhile(address, mode, keep=False):
-        found = real(address, mode, keep)
+    def meanwhile(address, mode, keep=False, **kwargs):
+        found = real(address, mode, keep, **kwargs)
         with open(settings_file(client), 'w', encoding='utf-8') as fh:
             json.dump({'printers': {}, 'added': [{'address': 'usbip://192.168.1.77', 'model': 'QL-800', 'name': 'garage'}]}, fh)
         return found

@@ -11,6 +11,7 @@ from app.labeldesigner import adding, printer_settings
 from app.labeldesigner.drivers import usbip
 from tests.browser.test_editor import sent, type_label
 from tests.browser.test_settings import back_to_the_editor, designer, open_settings  # noqa: F401
+from tests.printing.test_adding import no_usbip_here, print_port, silent  # noqa: F401
 from tests.printing.test_other_printer import FakePrinter, printer_attributes
 from tests.printing.test_usbip import FakeQL
 from tests.printing.usbip_host import FakeHost, SharedDevice
@@ -79,6 +80,66 @@ def test_a_shared_printer_is_added_printed_on_and_removed(designer, app, shared,
     assert kept(app)['added'] == []
     # Printed on the printer left
     assert designer.evaluate('() => labelEditor.S.printer.path') == 'simulation'
+
+
+def test_a_printer_that_does_not_tell_what_it_is_is_added_as_the_one_chosen(designer, app, silent, no_usbip_here):  # noqa: F811
+    open_settings(designer)
+    designer.wait_for_selector('#setAdd:not([hidden]) #addAddress')
+    designer.fill('#addAddress', '127.0.0.1')
+    designer.click('#addAsk')
+    designer.wait_for_selector('#addModel')
+    shown = designer.inner_text('#setAdd')
+    assert 'Which printer is it?' in shown and 'It does not say which printer it is.' in shown
+    assert adding.NO_PRINTER not in shown and adding.ALLOWS['local'] not in shown and '/' not in shown
+    assert designer.evaluate('() => document.activeElement.id') == 'addModel'
+    # Grouped by maker, as for the demo printer
+    groups = designer.eval_on_selector_all('#addModel optgroup', 'gs => gs.map(g => g.label)')
+    assert groups == ['Epson', 'Niimbot', 'TSC', 'Zebra']
+    # By their plain names, not one for each resolution
+    offered = designer.eval_on_selector_all('#addModel optgroup option', 'os => os.map(o => o.value)')
+    assert sorted(offered) == ['Epson/ESC-POS', 'Niimbot/K3_W', 'TSC/TSPL', 'Zebra/ZPL']
+    assert designer.locator('#addModel optgroup[label="TSC"] option').all_inner_texts() == ['TSPL']
+
+    # Added once one is chosen
+    designer.click('#addSave')
+    designer.wait_for_selector('#setAdd .set-bad')
+    assert designer.inner_text('#setAdd .set-bad') == 'Choose the printer first.'
+    designer.select_option('#addModel', 'TSC/TSPL')
+    designer.wait_for_selector('#setAdd .set-bad', state='detached')
+    assert designer.get_attribute('#addName', 'placeholder') == 'TSC TSPL'
+    designer.fill('#addName', 'Shipping')
+    designer.click('#addSave')
+    designer.wait_for_selector('#toast:has-text("Added Shipping")')
+    designer.locator('[data-card]', has_text='Shipping').wait_for()
+    assert kept(app)['added'] == [{'address': 'tcp://127.0.0.1', 'model': 'TSC/TSPL', 'name': 'Shipping'}]
+    assert designer.locator('#addModel').count() == 0 and designer.input_value('#addAddress') == ''
+    # Nothing was sent to it
+    assert silent.received == b''
+
+    # Removed and put back by Undo, as the model chosen
+    designer.locator('[data-card]', has_text='Shipping').locator('[data-remove]').click()
+    designer.wait_for_selector('#toast:has-text("Removed Shipping")')
+    designer.locator('[data-card]', has_text='Shipping').wait_for(state='detached')
+    designer.click('#toast .tbtn:text-is("Undo")')
+    designer.locator('[data-card]', has_text='Shipping').wait_for()
+    assert kept(app)['added'] == [{'address': 'tcp://127.0.0.1', 'model': 'TSC/TSPL', 'name': 'Shipping'}]
+
+
+def test_another_address_leaves_the_printers_to_choose_from(designer, silent, no_usbip_here):  # noqa: F811
+    open_settings(designer)
+    designer.wait_for_selector('#setAdd:not([hidden]) #addAddress')
+    designer.fill('#addAddress', '127.0.0.1')
+    designer.click('#addAsk')
+    designer.wait_for_selector('#addModel')
+    designer.fill('#addAddress', '127.0.0.2')
+    designer.wait_for_selector('#addModel', state='detached')
+    assert adding.ALLOWS['local'] in designer.inner_text('#setAdd')
+    designer.fill('#addAddress', '127.0.0.1')
+    designer.press('#addAddress', 'Enter')
+    designer.wait_for_selector('#addModel')
+    designer.click('#addCancel')
+    designer.wait_for_selector('#addModel', state='detached')
+    assert designer.input_value('#addAddress') == ''
 
 
 def test_addresses_the_server_does_not_allow_are_refused_plainly(designer):  # noqa: F811

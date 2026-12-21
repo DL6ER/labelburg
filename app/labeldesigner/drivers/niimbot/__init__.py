@@ -303,6 +303,8 @@ class Niimbot(Driver):
     label_names = NAMES
     # As texts name them, e.g. Niimbot B1 Pro for Niimbot/B1_PRO
     names = {model: shown.replace('/', ' ') for model, shown in SHOWN_AS.items()}
+    # Its network printers tell nothing of themselves
+    chosen_on_network = True
     # bt://<MAC>[/<RFCOMM channel>], a B1 also on USB: usblp on Linux, else
     # through PyUSB, e.g. usb://0x3513:0x0002, a K3W also on the network
     device_patterns = (re.compile(r'bt://([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(/\d+)?'),

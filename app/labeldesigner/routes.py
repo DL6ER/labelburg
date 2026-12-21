@@ -3081,6 +3081,8 @@ def identify_printer():
     and state, and whether it is listed already."""
     try:
         found = adding.identify({**request.values.to_dict(), **_json_body()}.get('address') or '', _add_mode())
+    except adding.Untold as e:
+        return _untold('Identifying a printer', e)
     except Exception as e:
         return _refused('Identifying a printer', e, adding.NOT_ASKED)
     state = found.pop('state')
@@ -3093,7 +3095,8 @@ def identify_printer():
 @bp.route('/api/printers/add', methods=['POST'])
 def add_printer():
     """Add the printer at an address, with a name, once it is known what it
-    is. It is kept with the printer settings."""
+    is, or as the model given where it tells nothing of itself. It is kept
+    with the printer settings."""
     values = {**request.values.to_dict(), **_json_body()}
 
     def checked(added: list[dict], addresses: list[str], name: str) -> str:
@@ -3120,7 +3123,9 @@ def add_printer():
         addresses = [address for address in (adding.shared_at(typed), adding.address_of(typed)) if address]
         name = checked(_added(kept), addresses, values.get('name'))
         imported = any(usbip.is_address(address) and usbip.connected(address) for address in addresses)
-        found = adding.identify(typed, _add_mode(), keep=True)
+        found = adding.identify(typed, _add_mode(), keep=True, model=values.get('model') or '')
+    except adding.Untold as e:
+        return _untold('Adding a printer', e)
     except Exception as e:
         return _refused('Adding a printer', e, adding.NOT_ASKED)
     repo = _get_repo_dir()
@@ -3146,6 +3151,15 @@ def add_printer():
         current_app.logger.warning('Cannot save the added printer: %s', e)
         return _fail(refusals.SETTINGS_NOT_SAVED, 500)
     return jsonify({'success': True, 'printer': {'address': found['address'], 'model': found['model'], 'name': name}})
+
+
+def _untold(what: str, error: adding.Untold):
+    """The refusal for a network printer that tells nothing of itself, with
+    the models it can be added as unless it is listed already."""
+    _log_refused_request(what, error)
+    if _listed_as(error.address, _added()) is not None:
+        return _fail(adding.ALREADY, 400)
+    return make_response(jsonify({'success': False, 'message': adding.NO_PRINTER, 'models': list(error.models)}), 400)
 
 
 @bp.route('/api/printers/remove', methods=['POST'])
