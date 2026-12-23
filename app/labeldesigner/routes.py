@@ -32,7 +32,7 @@ from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICT
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
 from .dates import LANGUAGES as DATE_LANGUAGES
-from .label import BLANK_TEMPLATE, CODE_PRINT_TYPES, IMAGE_CONTENTS, MAX_TEXT_LENGTH, SimpleLabel, LabelContent, LabelOrientation, LabelType, TextTooLong, check_blank_choice, check_blank_choices, check_image_position, check_image_size, check_letter_spacing, check_parts_direction, check_parts_order, check_vertical_align, datetime_codes, parse_color, shift_date, DATE_OFFSET
+from .label import BLANK_TEMPLATE, CODE_PRINT_TYPES, IMAGE_CONTENTS, MAX_TEXT_LENGTH, SimpleLabel, LabelContent, LabelOrientation, LabelType, TextTooLong, check_blank_choice, check_blank_choices, check_image_position, check_image_size, check_letter_spacing, check_parts_direction, check_parts_order, check_vertical_align, datetime_codes, parse_color, shift_date, DATE_OFFSET, iso_date
 from .label_names import (LABELS, MODELS, PRINTED_COLORS, check_cut, label_dpi, label_length_problem, label_name, label_of, label_palette,
                           label_saturation, label_size_problem, length_limits, saturates,
                           MARGIN_SIDES, configured_margins)
@@ -1756,6 +1756,69 @@ def repo_print():
                            'Failed to load file')
 
 
+@bp.route('/print/<name>', methods=['GET'])
+def print_link(name):
+    """The print link of a saved label: a page that prints it with one tap,
+    never on opening, its blanks filled from the query."""
+    repo = _get_repo_dir()
+    try:
+        with _reading(repo):
+            data = _read_saved(repo, name)
+        fields = _link_fields(data, request.args)
+    except FileNotFoundError:
+        return render_template('error.html', title='Label not found', message='It may have been removed or renamed.'), 404
+    except LabelsBusy:
+        return render_template('error.html', title='Try again', message='Another label is being saved.'), 503
+    except Exception as e:
+        current_app.logger.exception(e)
+        return render_template('error.html', title='Label cannot be opened', message='Open it in the label designer to see why.'), 500
+    page = make_response(render_template('print_link.html', title=_title_of(data, data['name']), name=data['name'], fields=fields,
+                                         version=_asset_version()))
+    # Its blanks start as of today, also the page opened again tomorrow
+    page.headers['Cache-Control'] = 'no-store'
+    return page
+
+
+def _link_fields(data: dict, given) -> list[dict]:
+    """The blanks of a saved label as the print link shows them: start is the
+    value printing fills in, value the one shown, of given where it names it."""
+    try:
+        settings = _blank_fields(data.get('fields'))
+    except ValueError:
+        settings = {}
+    try:
+        stored = _blank_values(data.get('blanks'))
+    except ValueError:
+        stored = {}
+    names = _blank_names(data)
+    as_saved = SimpleLabel(blanks=stored, blank_fields=settings)
+    with_given = SimpleLabel(blanks={**stored, **{name: given[name] for name in names if name in given}}, blank_fields=settings)
+
+    def start_of(label: SimpleLabel, name: str) -> str | None:
+        # None where printing refuses it, e.g., none of the choices
+        try:
+            return label.blank_start(name).replace('\r\n', '\n').replace('\r', '\n')
+        except ValueError:
+            return None
+
+    fields = []
+    for name in names:
+        field = settings.get(name) or {}
+        kind = field.get('type') if field.get('type') in BLANK_TYPES else 'text'
+        start = start_of(as_saved, name)
+        start = stored.get(name, '') if start is None else start
+        value = start_of(with_given, name)
+        # Refused as given, it is shown so: a choice unchosen, Print refuses it
+        value = (given[name] if name in given else start) if value is None else value
+        # A date field shows days only, other values of a date blank are text
+        if kind == 'date' and any(v and iso_date(v) is None for v in (start, value)):
+            kind = 'text'
+        choices = [str(choice) for choice in field.get('choices') or []] if kind == 'choice' else []
+        fields.append({'name': name, 'type': kind, 'start': start, 'value': value, 'lines': '\n' in start or '\n' in value,
+                       'choices': choices, 'unchosen': kind == 'choice' and value not in choices})
+    return fields
+
+
 @bp.route('/api/scan', methods=['POST'])
 def scan_print():
     # Print a saved label with the blanks filled from a scanned code, or only
@@ -1787,9 +1850,10 @@ def scan_print():
 
 
 def _title_of(data: dict, name: str) -> str:
-    """The name a stored label was saved under, else its file name."""
+    """The name a stored label was saved under, else its file name as the
+    label designer lists it, e.g., Frozen on for Frozen_on.json."""
     title = data.get('title')
-    return title.strip() if isinstance(title, str) and title.strip() else name.removesuffix('.json')
+    return title.strip() if isinstance(title, str) and title.strip() else re.sub(r'[-_]', ' ', re.sub(r'\.json$', '', name, flags=re.I))
 
 
 def _stored_as_printed(data: dict, device: str, model: str) -> tuple[dict, dict]:
@@ -4535,7 +4599,7 @@ def _blank_fields(value) -> dict:
 # Parameters of the requests for stored labels, never values of blanks of
 # the same name
 STORED_LABEL_PARAMETERS = ('name', 'id', 'printer', 'model', 'print_count', 'list', 'cut', 'cut_once', 'half_cut', 'chain',
-                           'high_res', 'fast_printing', 'collate', 'leaves_first', 'mirror', 'blanks', 'return_format')
+                           'high_res', 'fast_printing', 'collate', 'leaves_first', 'mirror', 'blanks', 'return_format', 'source')
 
 
 def _requested_blanks(data: dict) -> dict[str, str]:

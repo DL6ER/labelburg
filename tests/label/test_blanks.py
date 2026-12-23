@@ -323,8 +323,8 @@ def test_long_dates_of_blanks_are_refused_early(tmp_path, monkeypatch):
     # a format that would make each date long is refused
     from app.labeldesigner import label as label_module
     made = []
-    original = label_module._iso_date
-    monkeypatch.setattr(label_module, '_iso_date', lambda value: made.append(value) or original(value))
+    original = label_module.iso_date
+    monkeypatch.setattr(label_module, 'iso_date', lambda value: made.append(value) or original(value))
     client = make_client(tmp_path)
     text = json.dumps([{'font': 'DejaVu Sans,Book', 'size': '10', 'text': '{{blank:d}}' * 900}])
     data = dict(EXAMPLE_FORMDATA, text=text, blanks=json.dumps({'d': '2026-11-01'}))

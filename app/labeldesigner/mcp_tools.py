@@ -20,7 +20,7 @@ from app import password
 from . import sheets, tape
 from .drivers.backends import _same_serial
 from .drivers.ipp import catalog
-from .label import DATE_OFFSET, SMALL_BARCODE_NEXT_TO_IMAGE, SMALL_CODE, SMALL_SIZED_CODE, _iso_date, saturate
+from .label import DATE_OFFSET, SMALL_BARCODE_NEXT_TO_IMAGE, SMALL_CODE, SMALL_SIZED_CODE, iso_date, saturate
 from .label_names import LABELS, label_of, label_saturation, saturates
 from .refusals import BARCODE_TYPES
 
@@ -353,7 +353,7 @@ class Tools:
             for name, value in filling.items():
                 if name not in names:
                     raise ToolError(f'{saved["name"]} has no blank {name}, its blanks are: {", ".join(names) or "none"}')
-                if name in dates and not (DATE_OFFSET.fullmatch(str(value).strip()) or _iso_date(str(value))):
+                if name in dates and not (DATE_OFFSET.fullmatch(str(value).strip()) or iso_date(str(value))):
                     raise ToolError(f'{name} is a date: give e.g. 2026-11-03 or +2m (d days, w weeks, m months, y years from today)')
 
     @staticmethod

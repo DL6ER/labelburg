@@ -429,7 +429,7 @@ def check_blank_choice(name: str, field: dict, value: str) -> None:
         raise ValueError(f'"{value}" is none of the choices of the blank {name}')
 
 
-def _iso_date(value: str) -> datetime.date | None:
+def iso_date(value: str) -> datetime.date | None:
     """value as a date if it is one like 2026-11-03."""
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value, re.ASCII):
         try:
@@ -957,15 +957,17 @@ class SimpleLabel:
             self._blank_cache[name] = self._fill_blank(name)
         return self._blank_cache[name]
 
-    def _fill_blank(self, name: str) -> str:
+    def _given_or_default(self, name: str) -> tuple[dict, bool, str]:
+        """The settings of the blank name, whether it is given and its value
+        as given, also left empty on purpose, else its default."""
         field = self._blank_fields.get(name)
         field = field if isinstance(field, dict) else {}
-        # A value given is used, also one left empty on purpose
         given = name in self._blanks
-        if given:
-            value = str(self._blanks[name])
-        else:
-            value = '' if field.get('default') is None else str(field['default'])
+        value = str(self._blanks[name]) if given else '' if field.get('default') is None else str(field['default'])
+        return field, given, value
+
+    def _fill_blank(self, name: str) -> str:
+        field, given, value = self._given_or_default(name)
         # One of a fixed list: the default, else the first one
         if field.get('type') == 'choice':
             choices = [str(choice) for choice in field.get('choices') or []]
@@ -993,10 +995,7 @@ class SimpleLabel:
         """The date the date blank name shows: its value, else its default,
         else the date of the label, also moved from it, e.g. +5d. None for
         one left empty, not a date or no date blank."""
-        field = self._blank_fields.get(name)
-        field = field if isinstance(field, dict) else {}
-        given = name in self._blanks
-        value = str(self._blanks[name]) if given else '' if field.get('default') is None else str(field['default'])
+        field, given, value = self._given_or_default(name)
         if field.get('type') != 'date' or (value == '' and given):
             return None
         # Without a value the same date as the other templates
@@ -1004,7 +1003,16 @@ class SimpleLabel:
             return self._now().date()
         if DATE_OFFSET.fullmatch(value.strip()):
             return shift_date(self._now().date(), value.strip())
-        return _iso_date(value)
+        return iso_date(value)
+
+    def blank_start(self, name: str) -> str:
+        """The value the blank name is filled with, of a date blank its day
+        as 2026-11-03 instead of in its format, else its value as given."""
+        field, _, value = self._given_or_default(name)
+        if field.get('type') == 'date':
+            date = self.blank_date(name)
+            return date.isoformat() if date is not None else value
+        return self._fill_blank(name)
 
     # Turned by 180 degrees for printing, set by the queue
     turned = False
