@@ -1,7 +1,7 @@
 {
   "name": "Label Designer",
   "short_name": "Labels",
-  "description": "Design and print labels on Brother QL printers",
+  "description": "Design and print labels on your label printer",
   "start_url": "../labeldesigner/",
   "scope": "../",
   "display": "standalone",
