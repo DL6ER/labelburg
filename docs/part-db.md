@@ -5,7 +5,7 @@
 ## In Part-DB
 
 1. Make a label profile with the size of your labels, e.g., 62 mm wide and 29 mm high for 62 mm tape, and save it. Its number is in the address of the label dialog once it is selected, e.g., `/en/label/1/dialog` for profile `1`.
-2. Give the user the permissions "Access API" and "Manage API tokens" under API, and "Create labels" under Labels. Then create an API token in the user settings under "API tokens".
+2. Give the user the permissions "Access API" and "Manage API tokens" under API, "Create labels", "Read profiles" and "Create profiles" under Labels, and "View" of the parts or storage locations to label. Then create an API token in the user settings under "API tokens".
 
 For a single label without a script, download it in Part-DB's label dialog and open the PDF in the label designer.
 
@@ -17,7 +17,7 @@ A script gets the label from Part-DB and passes it on to Labelburg:
 curl -f -X POST http://<part-db>/api/labels/generate \
   -H "Authorization: Bearer $PARTDB_TOKEN" -H 'Content-Type: application/json' \
   -d '{"profileId": 1, "elementIds": "12"}' -o label.pdf &&
-curl -X POST http://<host>:8013/labeldesigner/api/print \
+curl --fail-with-body -X POST http://<host>:8013/labeldesigner/api/print \
   -F print_type=image -F image=@label.pdf -F pdf_pages=all
 ```
 
