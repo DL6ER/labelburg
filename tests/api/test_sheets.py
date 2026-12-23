@@ -137,7 +137,7 @@ def test_counters_count_up_on_the_page(client, printed):
 
 def test_asn_counts_labels_not_sheets(client, printed, monkeypatch):
     taken = []
-    monkeypatch.setattr(paperless, 'next_asn', lambda config, folder, count=0: taken.append(count) or 1)
+    monkeypatch.setattr(paperless, 'next_asn', lambda config, folder, count=0, check=False: taken.append(count) or 1)
     _print(client, text=ASN, print_count=8)
     assert taken == [8]
     assert len(printed) == 2

@@ -829,6 +829,7 @@ function connections() {
     // address, as HTTP Basic
     const signed = C.password ? `${location.protocol}//labelburg:<password>@${location.host}${C.base}` : root;
     const grocy = S.saved.find(s => s.title.toLowerCase() === 'grocy');
+    const kept = S.saved.find(s => s.title.toLowerCase() === 'kept');
     const asn = `office/015-paperless-asn-17x54${S.lang === 'de' ? '-de' : ''}.json`;
     const mcp = `${site}/mcp`;
     return [
@@ -864,6 +865,14 @@ function connections() {
             rows: [['GROCY_LABEL_PRINTER_WEBHOOK', `${signed}/api/repository/print?name=${encodeURIComponent(grocy ? grocy.name : 'Grocy.json')}`]],
             note: grocy ? '' : 'Save a label as "Grocy" first, the template "Grocy" is a good start.',
             open: grocy ? null : S.demoList.find(d => d.title === 'Grocy' && d.language === S.lang) || S.demoList.find(d => d.title === 'Grocy'),
+        },
+        {
+            name: 'Kept', doc: 'docs/kept.md',
+            what: 'Kept prints the labels of things, boxes and places with your saved label "Kept".',
+            // Kept sends the password in a header of its own
+            rows: [['Label webhook address', `${root}/api/kept/${encodeURIComponent(kept ? kept.name.replace(/\.json$/, '') : 'Kept')}`],
+                ...(C.password ? [['Header name', 'Authorization'], ['Secret', 'Bearer <password>']] : [])],
+            note: kept ? '' : 'Save a label as "Kept" first.',
         },
         {
             name: 'Fridge Assistant', doc: 'docs/fridge-assistant.md',

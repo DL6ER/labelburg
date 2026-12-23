@@ -171,3 +171,16 @@ def test_grocy_forms_leave_out_its_objects(printed):
     assert printed.client.post(SAVE_URL, json=label).status_code == 200
     assert printed(**_recorded('stock-entry', 'json'))[0] == ['5|Candy cupboard|1']
     assert printed(**_recorded('stock-entry', 'form'))[0] == ['5||']
+
+
+def test_numbers_fill_blanks_as_written(printed):
+    label = dict(GROCY_LABEL, text=[{'font': 'DejaVu Sans,Book', 'size': '40', 'text': '{{blank:stock_entry.amount}}'}])
+    assert printed.client.post(SAVE_URL, json=label).status_code == 200
+    lines, _ = printed(data=b'{"name": "Grocy.json", "stock_entry": {"amount": 2.50}}', content_type='application/json')
+    assert lines == ['2.50']
+
+
+def test_a_body_whose_numbers_cannot_be_read_fills_no_blanks(printed):
+    body = '{"name": "Grocy.json", "product": "Pesto", "amount": ' + '9' * 5000 + '}'
+    lines, _ = printed(data=body.encode(), content_type='application/json', query_string={'name': 'Grocy.json'})
+    assert lines[0] == ''

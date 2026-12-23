@@ -26,6 +26,7 @@ from PIL import Image
 from werkzeug.datastructures import FileStorage
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from . import drivers
+from . import kept as kept_labels
 from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, transports, usbip
 from .drivers.devices import flock_within, look_again
 from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICTURE_NOT_MADE, Drawn, PrinterQueue, clear_demo_pictures, configured_printers, cut_shortest, demo_picture, device_state,
@@ -497,6 +498,8 @@ def _json_body() -> dict:
         if request.mimetype != 'multipart/form-data':
             try:
                 data = json.loads(request.get_data(cache=True), parse_int=_Written, parse_float=_Written)
+                # As written, for the fields that fill blanks, e.g. 2.50
+                request.environ['labeldesigner.json_written'] = data
                 if isinstance(data, dict):
                     data = {key: value if key == 'blanks' else _defaults_written(value) if key == 'fields' else _as_numbers(value)
                             for key, value in data.items()}
@@ -1132,6 +1135,14 @@ def _requested(key: str):
     return None
 
 
+def _json_written():
+    """The JSON body of the request as it is written, its numbers as
+    _Written, None where it is no JSON. Also where _json_body() could not
+    take its numbers, e.g. one of more digits than Python reads."""
+    _json_body()
+    return request.environ.get('labeldesigner.json_written')
+
+
 def _address_or_form():
     """The parameters of the address and of a form, those of the address
     only where the body is JSON."""
@@ -1678,11 +1689,11 @@ def _saved_lines(data: dict) -> list:
     return text if isinstance(text, list) else []
 
 
-def _saved_response(respond, failure: str):
-    """respond(data, image_bytes) for the saved label the request names and
-    the content of its image, else why there is none: failure where it
-    cannot be read."""
-    name = _requested_name()
+def _saved_response(respond, failure: str, name: str | None = None):
+    """respond(data, image_bytes) for the saved label name, else the one the
+    request names, and the content of its image, else why there is none:
+    failure where it cannot be read."""
+    name = name or _requested_name()
     if not name:
         return _fail('No name specified', 400)
     try:
@@ -1877,16 +1888,20 @@ def _stored_as_printed(data: dict, device: str, model: str) -> tuple[dict, dict]
 
 
 def _print_stored_label(data: dict, image_dir: str, image_bytes: bytes | None = None, blanks: dict[str, str] | None = None,
-                        return_format=None, named: bool = False, with_list: bool = False):
+                        return_format=None, named: bool = False, with_list: bool = False, source: str = 'api',
+                        copies: int | None = None, too_many: str = '', check_only: bool = False):
     """Print a stored label whose image is in image_dir, or image_bytes where
     it was read with the label, like /api/print, of a saved one (named) kept
     with the name it is saved under. With blanks, they fill the blanks
     instead of the request. with_list prints the list of the request, see
-    print_list."""
+    print_list. copies, where given, are printed instead of print_count, more
+    than a job takes on the label it is placed on refused with too_many.
+    check_only, see _print_job()."""
     try:
         data['blanks'] = _with_blanks(data, blanks)
         printer, data, high_res, fast = _stored_job(data)
-        print_count = _check_print_count(_whole(_option('print_count', data, 1)), data['label_size'])
+        count = _whole(_option('print_count', data, 1)) if copies is None else copies
+        print_count = _check_print_count(count, data['label_size'], too_many)
         # Saved with the label, the request overrides it, else as set for labels
         collate = _requested('collate')
         collate = _whole_or(collate if collate is not None else data.get('collate'), _label_settings()['collate'] or 1) != 0
@@ -1894,7 +1909,8 @@ def _print_stored_label(data: dict, image_dir: str, image_bytes: bytes | None = 
     except Exception as e:
         return _refused('Print job', e, refusals.PRINT_FAILED)
     return _print_job(printer, data, {}, print_count, collate, high_res, fast, return_format or _requested('return_format'),
-                      named=data.get('name') if named else None, listed=listed, image_dir=image_dir, image_bytes=image_bytes)
+                      named=data.get('name') if named else None, listed=listed, source=source, check_only=check_only,
+                      image_dir=image_dir, image_bytes=image_bytes)
 
 
 def _requested_list():
@@ -1926,13 +1942,14 @@ def _stored_job(data: dict) -> tuple[PrinterQueue, dict, bool, bool]:
 
 def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, collate: bool, high_res: bool, fast: bool,
                return_format, named: str | None = None, listed: list | None = None, picture: bool = False,
-               counted: str | None = None, **stored):
+               counted: str | None = None, source: str = 'api', check_only: bool = False, **stored):
     """Queue print_count copies of the label, of each of its images, see
     _copies(), to be printed. stored tells where the image of a stored label
     is, see load_label_images(). named is the saved label printed, kept with
     the job, counted the one whose continuing counters it takes, else named.
     listed are the lines of a list, see print_list.parse(), each printed as
-    _list_labels() says."""
+    _list_labels() says. check_only makes the job as it would print, takes
+    no counters or archive serial numbers, keeps nothing and queues nothing."""
     # Refused before archive serial numbers are taken for it
     if full := print_queue.full(printer.device_specifier):
         return _line_full(printer, full)
@@ -1959,12 +1976,16 @@ def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, colla
             order = _copies(list(range(len(images))) or [None], print_count, collate)
         # Written while the label is drawn, loaded or copied here: two
         # threads must not read one picture from its file at once
-        kept = [_kept_copy(image, data) for image in images]
-        staged = print_store.stage(job_id, [copy for copy, _ in kept])
-        # Taken before printing: labels of a job that fails may have come out
-        taken = _Taken(counted, len(order))
-        started = taken.take(data)
-        asn = paperless.next_asn(current_app.config, _get_repo_dir(), len(order)) if paperless.uses_asn(data) else None
+        kept = [] if check_only else [_kept_copy(image, data) for image in images]
+        staged = None if check_only else print_store.stage(job_id, [copy for copy, _ in kept])
+        # Taken before printing: labels of a job that fails may have come out.
+        # A check takes nothing.
+        if check_only:
+            started = _counter_starts(counted, data)
+        else:
+            taken = _Taken(counted, len(order))
+            started = taken.take(data)
+        asn = paperless.next_asn(current_app.config, _get_repo_dir(), len(order), check=check_only) if paperless.uses_asn(data) else None
         labels = _queue_labels(printer, data, images, order, high_res, fast, [asn], listed=kept_list, colors=colors, counter_starts=started)
         drawn = printer.check()
         if kept_list:
@@ -1976,11 +1997,13 @@ def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, colla
         return _refused('Print job', e, refusals.PRINT_FAILED)
     uploads = files.getlist('image') if hasattr(files, 'getlist') else []
     title = _job_title(data, drawn, upload=uploads[0].filename if uploads else None)
+    if check_only:
+        return {'success': True, 'queued': False, 'labels': len(order), 'title': title}
     recipe = {'kind': 'request', 'data': data, 'order': order, 'asn': asn, 'high_res': high_res, 'fast': fast, 'named': named,
               **({'counters': started, 'counted': counted} if started else {}),
               'copies': print_count, 'collate': collate, 'sizes': [size for _, size in kept], 'dates': _dates_set(),
               'image_colors': colors, **({'list': kept_list} if kept_list else {})}
-    return _queued(printer, run=_noting_sheet(printer, len(order)), title=title, source=_job_source('api'), labels=len(order), recipe=recipe,
+    return _queued(printer, run=_noting_sheet(printer, len(order)), title=title, source=_job_source(source), labels=len(order), recipe=recipe,
                    images=[copy for copy, _ in kept], drawn=drawn, return_format=return_format, job_id=job_id, staged=staged, picture=picture,
                    not_queued=taken.give_back if taken else None)
 
@@ -2090,12 +2113,14 @@ def _max_count(label_size=None) -> int:
     return max(current_app.config['PRINT_MAX_COUNT'], sheets.per_sheet(size) if sheets.is_paper(size) else 0)
 
 
-def _check_print_count(print_count: int, label_size=None) -> int:
+def _check_print_count(print_count: int, label_size=None, too_many: str = '') -> int:
+    """print_count, refused where it is less than 1 or more than a job takes
+    on label_size, with too_many where it is given."""
     if print_count < 1:
         raise ValueError("print_count must be greater than 0")
     max_count = _max_count(label_size)
     if print_count > max_count:
-        raise ValueError(f"print_count must not exceed {max_count}")
+        raise ValueError(too_many or f"print_count must not exceed {max_count}")
     return print_count
 
 
@@ -4644,13 +4669,22 @@ def _request_field(name: str) -> str | None:
     for key in (name, keys[0] + ''.join(f'[{key}]' for key in keys[1:])):
         if key in form:
             return form[key]
-    body = _json_body()
+    written = _json_written()
+    return _body_field(written, name) if request.environ.get('labeldesigner.json_object') else None
+
+
+def _body_field(body: dict, name: str, joined=None) -> str | None:
+    """The field name of body as text; dots reach into objects. None where it
+    is missing or no text or number, a list written by joined(name, values)
+    where it is given."""
     if name in body:
         value = body[name]
     else:
         value = body
-        for key in keys:
+        for key in name.split('.'):
             value = value.get(key) if isinstance(value, dict) else None
+    if joined and isinstance(value, list):
+        return joined(name, value)
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         return None
     return str(value)
@@ -5149,6 +5183,33 @@ def homebox(name: str | None = None):
         return _refused('Print job', e, refusals.PRINT_FAILED)
     return _queued(printer, run=_noting_sheet(printer, 1), title=_job_title({'name': name}, drawn), source=_job_source('homebox'),
                    labels=1, recipe=_image_recipe([label], high_res, fast), images=[label.image], drawn=drawn, not_queued=taken.give_back)
+
+
+# --- Kept ---------------------------------------------------------------------
+# Kept's label webhook posts the data of a thing, container or place as JSON.
+# Its name is a field of the body, so the saved label is named in the path.
+@bp.route('/api/kept/<name>', methods=['POST'])
+def kept_print(name: str):
+    """Print the saved label name with its blanks filled from what Kept's
+    label webhook sends, copies as Kept asks. A test of the webhook makes
+    the job as it would print and prints nothing."""
+    # Its numbers as written, e.g. a quantity of 2.50
+    body = _json_written()
+    if not isinstance(body, dict):
+        return _refused('Kept label', ValueError(kept_labels.NOT_JSON), refusals.INVALID_INPUT)
+
+    def respond(data, image_bytes):
+        try:
+            value = body.get('copies')
+            copies = kept_labels.copies(value, isinstance(value, _Written))
+        except ValueError as e:
+            return _refused('Kept label', e, refusals.INVALID_INPUT)
+        # Every field fills its blank, also those named like a parameter, e.g. name
+        filled = {**_blank_values(data.get('blanks')),
+                  **{blank: value for blank in _blank_names(data) if (value := _body_field(body, blank, kept_labels.joined)) is not None}}
+        return _print_stored_label(data, _get_repo_dir(), image_bytes, filled, named=True, source='kept', copies=copies,
+                                   too_many=kept_labels.TOO_MANY_COPIES, check_only=body.get('test') is True)
+    return _saved_response(respond, 'Failed to load file', name)
 
 
 def _image_job(img: Image.Image, device: str, model: str, settings: dict, data: dict, copies: int,
