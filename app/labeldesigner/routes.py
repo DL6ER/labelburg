@@ -13,7 +13,7 @@ import functools
 import dataclasses
 from collections import OrderedDict
 from io import BytesIO
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 from . import adding, bp, codes, counters, demos, icons, ipp, own_fonts, paperless, print_list, print_queue, print_store, printer_settings, problem_report, refusals, scan, sheets, tape, unknown
 from .refusals import IMAGE_MODE_REFUSED, UNKNOWN_MODEL
 from app import get_fonts, labels_folder, own_fonts_folder
@@ -4994,11 +4994,16 @@ def _homebox_printer() -> tuple[str, str, dict, tape.Tape]:
     settings and the tape loaded in it, as its status tells it."""
     status = get_ptr_status(current_app.config, _added_printers())
     printers = status.get('printers') or [status]
-    chosen = next((p for p in printers if p.get('path') == status.get('selected')), printers[0])
-    device = chosen.get('path')
-    model = _demo_model(_kept_settings()) if is_simulation(device) else drivers.resolve(device, chosen.get('model'))[1]
+    return _printer_of(next((p for p in printers if p.get('path') == status.get('selected')), printers[0]))
+
+
+def _printer_of(state: dict) -> tuple[str, str, dict, tape.Tape]:
+    """The device of a printer of the status, its model as prints resolve
+    it, its settings and the tape loaded in it."""
+    device = state.get('path')
+    model = _demo_model(_kept_settings()) if is_simulation(device) else drivers.resolve(device, state.get('model'))[1]
     settings = _settings_of(device)
-    return device, model, settings, _tape_of(chosen, model, settings)
+    return device, model, settings, _tape_of(state, model, settings)
 
 
 def _as_set_for_printer(data: dict, settings: dict, model: str) -> dict:
@@ -5104,21 +5109,35 @@ FRIDGE_ASSISTANT_NO_PRINTER = 'No printer of this name'
 FRIDGE_ASSISTANT_ASPECT = 101 / 54
 
 
-def _fridge_assistant_printers() -> list[tuple[str, dict, str, str, dict, tape.Tape]]:
-    """The printers of the label designer, each with its name, status,
-    device, model, settings and the tape loaded in it, the one it starts
-    with first. A name several printers have is followed by the address."""
+class _FridgePrinter(NamedTuple):
+    name: str
+    device: str
+    model: str
+    settings: dict
+    label_size: str
+    high_res: bool
+
+
+def _fridge_assistant_printers() -> list[_FridgePrinter]:
+    """The printers of the label designer with the label in each, the one it
+    starts with first. A name several printers have is followed by the
+    address, a printer that cannot print here is left out."""
     status = get_ptr_status(current_app.config, _added_printers())
-    listed = status.get('printers') or [status]
-    listed = sorted(listed, key=lambda p: p.get('path') != status.get('selected'))
+    listed = sorted(status.get('printers') or [status], key=lambda p: p.get('path') != status.get('selected'))
     printers = []
     for state in listed:
-        device = state.get('path')
-        model = _demo_model(_kept_settings()) if is_simulation(device) else drivers.resolve(device, state.get('model'))[1]
-        settings = _settings_of(device)
-        printers.append((_printer_name(device, model), state, device, model, settings, _tape_of(state, model, settings)))
-    names = [p[0] for p in printers]
-    return [(f'{name} ({p[2]})' if names.count(name) > 1 else name, *p[1:]) for name, p in zip(names, printers)]
+        try:
+            device, model, settings, loaded = _printer_of(state)
+            data = _as_set_for_printer(_sized({}, loaded), settings, model)
+            _fridge_assistant_canvas(data['label_size'], _high_res(data))
+        except LabelsBusy:
+            raise
+        except Exception as e:
+            _log_refused_request('Fridge Assistant printer', e)
+            continue
+        printers.append(_FridgePrinter(_printer_name(device, model), device, model, settings, data['label_size'], _high_res(data)))
+    names = [p.name for p in printers]
+    return [p._replace(name=f'{p.name} ({p.device})') if names.count(p.name) > 1 else p for p in printers]
 
 
 def _fridge_assistant_canvas(label_size: str, high_res: bool) -> tuple[int, int]:
@@ -5137,11 +5156,12 @@ def _fridge_assistant_answer(response):
     if request.endpoint not in ('labeldesigner.fridge_assistant_printers', 'labeldesigner.fridge_assistant_print'):
         return response
     answer = response.get_json(silent=True)
-    if not isinstance(answer, dict) or 'success' not in answer:
+    if not isinstance(answer, dict) or 'ok' in answer or not {'success', 'error'} & answer.keys():
         return response
-    told = {key: value for key, value in answer.items() if key not in ('success', 'message')}
-    told = {'ok': True, **told} if answer['success'] else {'ok': False, 'error': answer.get('message') or 'Failed', **told}
-    response.set_data(json.dumps(told))
+    told = {key: value for key, value in answer.items() if key not in ('success', 'message', 'error')}
+    reason = answer.get('message') or answer.get('error') or 'Failed'
+    told = {'ok': True, **told} if answer.get('success') else {'ok': False, 'error': reason, **told}
+    response.set_data(current_app.json.dumps(told))
     return response
 
 
@@ -5154,16 +5174,10 @@ def fridge_assistant_printers():
         printers = _fridge_assistant_printers()
     except LabelsBusy:
         return _busy()
-    told = []
-    for i, (name, state, device, model, settings, loaded) in enumerate(printers):
-        data = _as_set_for_printer(_sized({}, loaded), settings, model)
-        label_size, high_res = data['label_size'], _high_res(data)
-        try:
-            width, height = _fridge_assistant_canvas(label_size, high_res)
-        except (LookupError, AttributeError):
-            continue
-        told.append({'name': name, 'default': i == 0, 'connected': not state.get('errors'),
-                     'native_px': [width, height], 'dpi': label_dpi(label_size, high_res), 'label': label_size})
+    # Every printer is told connected: Fridge Assistant prints only on one
+    # that is, and the queue of the printer holds the label until it prints
+    told = [{'name': p.name, 'default': i == 0, 'connected': True, 'native_px': list(_fridge_assistant_canvas(p.label_size, p.high_res)),
+             'dpi': label_dpi(p.label_size, p.high_res), 'label': p.label_size} for i, p in enumerate(printers)]
     return jsonify({'printers': told})
 
 
@@ -5181,19 +5195,22 @@ def fridge_assistant_print():
         return _busy()
     wanted = request.form.get('printer')
     if wanted:
-        printers = [p for p in printers if wanted in (p[0], p[2])]
-        if not printers:
-            return _fail(FRIDGE_ASSISTANT_NO_PRINTER, 404)
-    _, _, device, model, settings, loaded = printers[0]
-    data = _as_set_for_printer(_sized({}, loaded), settings, model)
-    label_size, high_res = data['label_size'], _high_res(data)
+        printers = [p for p in printers if wanted in (p.name, p.device)]
+    if not printers:
+        return _fail(FRIDGE_ASSISTANT_NO_PRINTER, 404)
+    chosen = printers[0]
+    device, model, settings, label_size, high_res = chosen.device, chosen.model, chosen.settings, chosen.label_size, chosen.high_res
+    data = _as_set_for_printer({'label_size': label_size}, settings, model)
+    given = (request.form.get('copies') or '1').strip()
+    copies = int(given) if given.isdigit() else 0
+    if not 1 <= copies <= _max_count(label_size):
+        return _fail(f'copies must be 1 to {_max_count(label_size)}', 400)
     try:
         img = open_image(upload, upload.filename or '', label_dpi(label_size, high_res))
     except Exception as e:
         _log_refused_request('Fridge Assistant label', e)
         return _fail(FRIDGE_ASSISTANT_NO_IMAGE, 400)
     try:
-        copies = _check_print_count(_whole_or(request.form.get('copies'), 1), label_size)
         device, model = _printer(device, model, shown=True)
         printer = _queue(model, device, label_size)
         printer.cut, printer.half_cut, printer.chain = _cutting(data.get)

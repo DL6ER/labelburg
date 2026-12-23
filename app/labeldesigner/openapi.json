@@ -4998,7 +4998,7 @@
                           },
                           "connected": {
                             "type": "boolean",
-                            "description": "Whether the printer reports no error."
+                            "description": "Always true: the queue of the printer holds the label until it prints."
                           },
                           "native_px": {
                             "type": "array",
@@ -5092,7 +5092,7 @@
             }
           },
           "400": {
-            "description": "No picture in `file`, too many or too few copies, or the printer cannot print the label, `error` says why.",
+            "description": "No picture in `file`, `copies` not a whole number from 1 to `PRINT_MAX_COUNT`, or the printer cannot print the label, `error` says why.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5115,7 +5115,7 @@
             }
           },
           "404": {
-            "description": "No printer of this name.",
+            "description": "No printer of this name, or none that can print here.",
             "content": {
               "application/json": {
                 "schema": {

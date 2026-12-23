@@ -86,7 +86,23 @@ def test_printers_tell_the_one_the_label_designer_starts_with_first(client, monk
     other = _state(path=OTHER, errors=['No answer'])
     _reports(monkeypatch, other, _state(media_width=29, media_length=90), selected=NETWORK)
     told = client.get(PRINTERS_URL).get_json()['printers']
-    assert [(p['default'], p['connected'], p['native_px']) for p in told] == [(True, True, [306, 991]), (False, False, [696, 1302])]
+    # Each is told connected: Fridge Assistant would pass over the default one
+    # with an error, and the queue holds its label until it prints
+    assert [(p['default'], p['connected'], p['native_px']) for p in told] == [(True, True, [306, 991]), (False, True, [696, 1302])]
+
+
+def test_a_printer_that_cannot_print_here_is_left_out(client, monkeypatch):
+    _reports(monkeypatch, _state(path='tcp://192.0.2.12'), _state(media_width=29, media_length=90))
+    original = routes._printer_of
+
+    def printer_of(state):
+        if state['path'] == 'tcp://192.0.2.12':
+            raise ValueError('Not a printer of this driver')
+        return original(state)
+    monkeypatch.setattr(routes, '_printer_of', printer_of)
+    [told] = client.get(PRINTERS_URL).get_json()['printers']
+    # The next one is the default, and prints without a name
+    assert told['default'] and told['native_px'] == [306, 991]
 
 
 def test_fridge_assistant_prints_its_picture(client, labels_printed, monkeypatch):
@@ -124,7 +140,8 @@ def test_fridge_assistant_names_the_printer(client, labels_printed, monkeypatch)
     ({}, 400, 'Send the label as a picture in the field file'),
     ({'file': (io.BytesIO(b'not a picture'), 'label.png')}, 400, 'Send the label as a picture in the field file'),
     ({'file': (_png((696, 1302)), 'label.png'), 'printer': 'zebra'}, 404, 'No printer of this name'),
-    ({'file': (_png((696, 1302)), 'label.png'), 'copies': '0'}, 400, 'print_count must be greater than 0'),
+    ({'file': (_png((696, 1302)), 'label.png'), 'copies': '0'}, 400, 'copies must be 1 to 100'),
+    ({'file': (_png((696, 1302)), 'label.png'), 'copies': 'two'}, 400, 'copies must be 1 to 100'),
 ])
 def test_fridge_assistant_is_told_why_it_is_refused(client, labels_printed, form, status, error):
     response = client.post(PRINT_URL, data=form, content_type='multipart/form-data')
