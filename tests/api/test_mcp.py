@@ -893,3 +893,28 @@ def test_wrong_passwords_refuse_only_the_password(client):
         client.post('/signin', data={'password': 'wrong'})
     assert client.post('/signin', data={'password': 'password'}).status_code == 429
     assert call(client, 'tools/list', Authorization='Bearer token')[0] == 200
+
+
+def test_lines_as_a_table_with_a_rule_and_a_box(client):
+    form = mcp_tools.Tools._text_label(['Prices', 'Name | Price'], '62', 60, None, 'QR', table=True, rules=[1], boxes=[2])
+    assert form['table'] == 1
+    assert [(line.get('rule', False), line.get('box', False)) for line in json.loads(form['text'])] == [(True, False), (False, True)]
+    plain = mcp_tools.Tools._text_label(['Prices', 'Name | Price'], '62', 60, None, 'QR')
+    assert 'table' not in plain and all(set(line) == {'text', 'size'} for line in json.loads(plain['text']))
+
+    def shown(**more):
+        result = tool(client, 'preview_label', lines=['Prices', 'Name | Price', 'Apples | 1.20'], label_size='62', **more)
+        assert not result.get('isError'), result
+        return result['content'][1]['data']
+    assert len({shown(), shown(table=True), shown(rules=[1]), shown(boxes=[1])}) == 4
+    tools = {t['name']: t for t in call(client, 'tools/list')[1]['result']['tools']}
+    for name in ('preview_label', 'print_text'):
+        assert {'table', 'rules', 'boxes'} <= set(tools[name]['inputSchema']['properties'])
+
+
+@pytest.mark.parametrize('numbers', [[0], [3], [-1, 1]])
+def test_rules_and_boxes_name_lines_given(client, tmp_path, numbers):
+    for key in ('rules', 'boxes'):
+        result = tool(client, 'print_text', printer='Kitchen', label_size='62', count=1, lines=['Prices', 'Apples'], **{key: numbers})
+        assert result['isError'] and 'rules and boxes take the numbers of lines given, 1 to 2' in result['content'][0]['text']
+    assert printed(tmp_path) == 0

@@ -129,3 +129,10 @@ def test_every_request_but_the_webhook_may_be_refused_without_the_password():
             assert operation['responses']['401'] == {'$ref': '#/components/responses/PasswordRequired'}, (method, path)
             assert operation['responses']['429'] == {'$ref': '#/components/responses/TooManyTries'}, (method, path)
 
+
+
+def test_rules_boxes_and_tables_are_documented():
+    spec = json.load(open(SPEC))
+    schemas = spec['components']['schemas']
+    assert {'rule', 'box'} <= set(schemas['TextLine']['properties'])
+    assert schemas['Label']['properties']['table']['enum'] == [0, 1]

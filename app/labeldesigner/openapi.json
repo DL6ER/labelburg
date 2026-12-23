@@ -5643,6 +5643,16 @@
             "default": false,
             "description": "The text of the line underlined, in the color of the line."
           },
+          "rule": {
+            "type": "boolean",
+            "default": false,
+            "description": "A line across the room of the text under the line, as thick as its `underline`, in the color of the line, also on an empty line. Under the last of the lines a long line wraps into. Not on the rows of a table (`table`)."
+          },
+          "box": {
+            "type": "boolean",
+            "default": false,
+            "description": "A box around the text of the line, as thick as its `underline`, in the color of the line, with room inside. One box around the lines a long line wraps into. With `inverted` the box is filled. Not on the rows of a table (`table`). The `border_thickness` of the label is a frame around all of it."
+          },
           "outline": {
             "type": "boolean",
             "default": false,
@@ -5749,6 +5759,15 @@
             ],
             "default": 0,
             "description": "1 prints the label mirror-inverted, left and right swapped as the text reads, e.g., on clear tape stuck on the inside of a window to be read through the glass. The preview shows it mirrored as well."
+          },
+          "table": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "default": 0,
+            "description": "1 makes tables of the text: lines with `|` between their cells, one after the other, are the rows of a table, e.g., `Name | Price` and `Apples | 1.20`. Its columns are as wide as their widest cell, with lines between the cells and around them, as thick as the `underline` of the largest row, in the color of each row. A `|` at the start and at the end of a line is left out. The cells are aligned as their row, the table as its first row; right-to-left, as the first row reads, the first cell is on the right. An `inverted` row is white on black, e.g., a heading. Rows do not wrap (`text_wrap`), `checkbox`, `rule` and `box` do not apply to them. 0: `|` is a character like any other."
           },
           "image_text_gap": {
             "type": "integer",

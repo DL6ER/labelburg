@@ -367,15 +367,29 @@ class Tools:
                             f'Ask the user to load {_named([saved["label_size"]])}.')
 
     @staticmethod
-    def _text_label(lines: list[str], label_size: str, font_size: int, code: str | None, code_type: str) -> dict:
-        form = {'label_size': label_size, 'text_fit': 'shrink', 'text_wrap': 1,
-                'text': json.dumps([{'text': line, 'size': str(font_size)} for line in lines])}
+    def _text_label(lines: list[str], label_size: str, font_size: int, code: str | None, code_type: str,
+                    table: bool = False, rules: list[int] | None = None, boxes: list[int] | None = None) -> dict:
+        """The request of lines of text and a code. With table, lines with |
+        between their cells are the rows of a table; rules and boxes are the
+        numbers of the lines, 1 for the first, with a line under them and a
+        box around them."""
+        from mcp.server.mcpserver.exceptions import ToolError
+        for numbers in (rules or [], boxes or []):
+            if any(not 1 <= n <= len(lines) for n in numbers):
+                raise ToolError(f'rules and boxes take the numbers of lines given, 1 to {len(lines)}')
+        text = [dict({'text': line, 'size': str(font_size)}, **({'rule': True} if n in (rules or []) else {}),
+                     **({'box': True} if n in (boxes or []) else {}))
+                for n, line in enumerate(lines, 1)]
+        form = {'label_size': label_size, 'text_fit': 'shrink', 'text_wrap': 1, 'text': json.dumps(text)}
+        if table:
+            form['table'] = 1
         if code:
             form.update(print_type='qrcode_text' if lines else 'qrcode', code_text=code, barcode_type=code_type)
         return form
 
     def preview_label(self, name: str | None, blanks: dict | None, lines: list[str] | None, label_size: str | None,
-                      font_size: int, code: str | None, code_type: str, printer: str | None) -> dict:
+                      font_size: int, code: str | None, code_type: str, printer: str | None, table: bool = False,
+                      rules: list[int] | None = None, boxes: list[int] | None = None) -> dict:
         from mcp.server.mcpserver.exceptions import ToolError
         found = self._printer(printer) if printer else None
         device = found['path'] if found else None
@@ -394,7 +408,7 @@ class Tools:
             return {'path': '/repository/preview', 'json': body}
         if not (lines or code) or not label_size:
             raise ToolError('Give the name of a saved label, or lines or a code and a label size')
-        form = self._text_label(lines or [], label_size, font_size, code, code_type)
+        form = self._text_label(lines or [], label_size, font_size, code, code_type, table, rules, boxes)
         if device:
             form['printer'] = device
         return {'path': '/preview', 'data': form}
@@ -465,7 +479,8 @@ class Tools:
 
     def print_text(self, lines: list[str], printer: str, label_size: str | None, count: int, font_size: int,
                    code: str | None, code_type: str, sheet_start: str | None = None,
-                   small_code_ok: bool = False) -> tuple[str, list[dict], list[bytes]]:
+                   small_code_ok: bool = False, table: bool = False, rules: list[int] | None = None,
+                   boxes: list[int] | None = None) -> tuple[str, list[dict], list[bytes]]:
         from mcp.server.mcpserver.exceptions import ToolError
         logger.info('MCP print_text on %s, count %d', printer, count)
         if not (lines or code):
@@ -473,7 +488,7 @@ class Tools:
         self._cap(count)
         found, label_size = self._expected(printer, label_size)
         printer = found.get('name') or found['path']
-        form = dict(self._text_label(lines, label_size, font_size, code, code_type), printer=found['path'], print_count=count)
+        form = dict(self._text_label(lines, label_size, font_size, code, code_type, table, rules, boxes), printer=found['path'], print_count=count)
         spec = {'path': '/preview', 'data': form}
         self.checked(spec, small_code_ok)
         image = self._printed('/print', data=dict(form, source='mcp', **_starts(label_size, sheet_start, 1)[0]))
@@ -551,8 +566,8 @@ def _server(app):
         tool.__doc__ += f' Code types: {", ".join(BARCODE_TYPES)}.'
         return tool
 
-    def preview(name, blanks, lines, label_size, font_size, code, code_type, printer):
-        spec = tools.preview_label(name, blanks, lines, label_size, font_size, code, code_type, printer)
+    def preview(name, blanks, lines, label_size, font_size, code, code_type, printer, table, rules, boxes):
+        spec = tools.preview_label(name, blanks, lines, label_size, font_size, code, code_type, printer, table, rules, boxes)
         headers = {}
         image = tools.shown(spec, headers)
         warning = headers.get('X-Label-Warning')
@@ -581,14 +596,19 @@ def _server(app):
     @coded
     def preview_label(name: str | None = None, blanks: dict[str, str] | None = None, lines: list[str] | None = None,
                       label_size: str | None = None, font_size: int = 60, code: str | None = None,
-                      code_type: str = 'QR', printer: str | None = None, ctx: Context = None) -> list:
+                      code_type: str = 'QR', printer: str | None = None, table: bool = False,
+                      rules: list[int] | None = None, boxes: list[int] | None = None, ctx: Context = None) -> list:
         """The image of a label: of a saved label by name with its blanks
         filled in, or of lines of text and/or a code (QR, or a barcode type
         like EAN13 or CODE128) on label_size, e.g. 62 or 29x90, without it on
         the one loaded in printer. Font size
-        in dots at 300 dpi, the text shrinks to fit. Returns its address and
-        its image, and what the label designer warns about, e.g. text cut off."""
-        return shown(ctx, lambda: preview(name, blanks, lines, label_size, font_size, code, code_type, printer))
+        in dots at 300 dpi, the text shrinks to fit. With table, lines with |
+        between their cells are the rows of a table, e.g. "Name | Price".
+        rules and boxes are the numbers of lines, 1 for the first, with a line
+        across the label under them and with a box around them. Returns its
+        address and its image, and what the label designer warns about, e.g.
+        text cut off."""
+        return shown(ctx, lambda: preview(name, blanks, lines, label_size, font_size, code, code_type, printer, table, rules, boxes))
 
     @server.tool(annotations=printing, meta=confirm)
     def print_label(name: str, printer: str, count: int, label_size: str | None = None,
@@ -612,7 +632,8 @@ def _server(app):
     @coded
     def print_text(printer: str, count: int, label_size: str | None = None, lines: list[str] | None = None,
                    font_size: int = 60, code: str | None = None, code_type: str = 'QR', sheet_start: str | None = None,
-                   small_code_ok: bool = False, ctx: Context = None) -> list:
+                   small_code_ok: bool = False, table: bool = False, rules: list[int] | None = None,
+                   boxes: list[int] | None = None, ctx: Context = None) -> list:
         """Print lines of text and/or a code (QR, e.g. a URL or
         WIFI:T:WPA;S:<name>;P:<password>;;, or a barcode type like EAN13 or
         CODE128) on printer, count labels. label_size, e.g. 62, 100x30 or
@@ -623,11 +644,12 @@ def _server(app):
         may be too small to scan: set it only after the user was told about
         it and still wants the print. On a sheet of labels, sheet_start is
         the label to start at, 1 for a new sheet or next where the last
-        print ended; without it label 1.
+        print ended; without it label 1. table, rules and boxes as for
+        preview_label.
         The labels are added to the queue of the printer, which prints them
         in turn. Returns the first label as it will print."""
         return shown(ctx, lambda: tools.print_text(lines or [], printer, label_size, count, font_size, code, code_type, sheet_start,
-                                                   small_code_ok))
+                                                   small_code_ok, table, rules, boxes))
 
     return server
 
