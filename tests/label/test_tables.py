@@ -254,3 +254,39 @@ def test_a_table_stands_out_in_a_picture(client):
     plain, table = shown('0'), shown('1')
     changed = ImageChops.difference(plain, table).point(lambda v: 255 if v > 100 else 0)
     assert ImageChops.multiply(changed, table.point(lambda v: 255 if v > 200 else 0)).getbbox()
+
+
+def test_the_rows_are_told(client):
+    assert client.post(PREVIEW, data={'text': json.dumps(TABLE)}).headers.get('X-Label-Table-Rows') is None
+    response = preview(client, [line('Prices')] + TABLE + [line('Total')], table='1')
+    assert response.headers['X-Label-Table-Rows'] == '1,2,3'
+
+
+def test_a_bar_in_the_value_of_a_blank_is_a_character(client):
+    blanks = json.dumps({'Product': 'Nuts | Bolts'})
+    # The line is no row, nor does the value add a cell to one
+    plain = preview(client, [line('{{blank:Product}}')], blanks=blanks)
+    assert image(preview(client, [line('{{blank:Product}}')], table='1', blanks=blanks)).tobytes() == image(plain).tobytes()
+    response = preview(client, [line('Item | {{blank:Product}}'), line('Screws | 3')], table='1', blanks=blanks)
+    columns, rows = grid(image(response))
+    assert len(columns) == 3 and len(rows) == 3
+    assert response.headers['X-Label-Table-Rows'] == '0,1'
+
+
+def test_a_code_of_the_text_keeps_its_bars(client):
+    def code(table):
+        response = preview(client, [line('a | b')], print_type='qrcode_text', code_text='', table=table)
+        box = next(part['box'] for part in parts(response) if part['part'] == 'code')
+        return image(response).crop(box).tobytes()
+    assert code('1') == code('0')
+
+
+def test_an_empty_last_line_leaves_the_table_as_it_was(client):
+    plain = preview(client, TABLE, table='1')
+    assert image(preview(client, TABLE + [line('')], table='1')).tobytes() == image(plain).tobytes()
+
+
+def test_a_rule_kept_by_an_empty_row_changes_nothing(client):
+    lines = [line('a | b'), line('|'), line('Below')]
+    plain = preview(client, lines, table='1')
+    assert image(preview(client, [lines[0], dict(lines[1], rule=True), lines[2]], table='1')).tobytes() == image(plain).tobytes()

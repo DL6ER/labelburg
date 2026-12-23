@@ -250,3 +250,34 @@ def test_rule_and_box_stand_out_in_a_picture(client):
         # Black lines with a white outline on the dark picture
         light = img.convert('L').point(lambda v: 255 if v > 200 else 0)
         assert ImageChops.multiply(changed, light).getbbox()
+
+
+def test_a_box_around_a_line_that_wraps_stays_in_the_room(client):
+    response = preview(client, [line('H' * 40, 60, box=True)], text_wrap='1', text_fit='none')
+    img = image(response)
+    frame = ink(img)
+    assert frame[0] >= 20 and frame[2] <= img.width - 20
+    assert not response.headers.get('X-Label-Warning')
+
+
+@pytest.mark.parametrize('spacing', ['100', '150'])
+def test_a_white_on_black_box_around_a_line_that_wraps_is_filled_all_over(client, spacing):
+    text = 'The quick brown fox jumps over the lazy dog'
+    img = image(preview(client, [line(text, 60, box=True, inverted=True, line_spacing=spacing)], text_wrap='1', text_fit='none'))
+    x0, y0, x1, y1 = ink(img)
+    # Black just inside its edges, from its top to its bottom
+    for x in (x0 + 6, x1 - 7):
+        assert all(img.getpixel((x, y)) == (0, 0, 0) for y in range(y0, y1))
+    assert y1 - y0 > 2 * 60
+
+
+def test_boxes_one_after_the_other_keep_a_distance(client):
+    response = preview(client, [line('Kitchen', box=True), line('Kitchen', box=True)])
+    img = image(response)
+    first, second = (ink(img, (0, part['box'][1], img.width, part['box'][3])) for part in parts(response))
+    assert first[3] + 5 < second[1]
+    # Also from the lines before and after them
+    response = preview(client, [line('Above', 40), line('Kitchen', box=True), line('Below', 40)])
+    img = image(response)
+    above, boxed, below = (ink(img, (0, part['box'][1], img.width, part['box'][3])) for part in parts(response))
+    assert above[3] + 5 < boxed[1] and boxed[3] + 5 < below[1]

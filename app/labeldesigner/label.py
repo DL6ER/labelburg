@@ -59,6 +59,9 @@ GLOW_RADIUS = 0.12
 BOX_ROOM_X = 0.25
 BOX_ROOM_Y = 0.08
 RULE_GAP = 0.2
+# Stands for each | written between the cells of a row of a table, a
+# noncharacter no text has, so that the values of blanks keep theirs
+CELL = '\ufdd0'
 # The parts of a label that can be placed in any order, side by side as the
 # text reads (row) or one below the other (column)
 PARTS = ('image', 'code', 'text')
@@ -216,6 +219,12 @@ def check_letter_spacing(value) -> float:
 def _line_direction(text: str) -> str | None:
     """'rtl' or 'ltr' for text laid out with Raqm, see _direction()."""
     return bidi.direction(text) or ('ltr' if any(_within(char, SHAPED) for char in text) else None)
+
+
+def _marked_cells(text: str) -> str:
+    """text with each | outside its templates as CELL."""
+    pieces = re.split(r'(\{\{.*?\}\})', text)
+    return ''.join(piece if k % 2 else piece.replace('|', CELL) for k, piece in enumerate(pieces))
 
 
 def _raqm(font) -> bool:
@@ -673,6 +682,8 @@ class SimpleLabel:
         # From where to where across the text has its room once laid out,
         # which the rule under a line spans
         self._text_room: tuple | None = None
+        # The lines given that are rows of a table, once laid out
+        self.table_rows: list[int] = []
 
     @property
     def label_content(self):
@@ -751,7 +762,7 @@ class SimpleLabel:
         for index, line in enumerate(copy.deepcopy(self.input_text)):
             # Only the templates and wrapping set them, not the request, and
             # laying out the text, see _joined()
-            for key in ('unmarked', 'todo_continued', 'direction', 'cells', 'box_above', 'box_below', 'rule_y'):
+            for key in ('unmarked', 'todo_continued', 'direction', 'cells', 'box_above', 'box_below', 'box_before', 'box_after', 'rule_y'):
                 line.pop(key, None)
             # Which line given it is, also once wrapped or broken into
             # several, see _place_lines()
@@ -761,6 +772,8 @@ class SimpleLabel:
                 logger.warning(
                     f"Text line is very long (> {WARNING_TEXT_LENGTH} characters), "
                     "this may lead to long processing times.")
+            if self._table and isinstance(text_val, str):
+                text_val = _marked_cells(text_val)
             text_val = self._expand_templates(text_val, line, marks=self._mark_blanks)
 
             # The limits apply to the text after expanding the templates
@@ -913,13 +926,13 @@ class SimpleLabel:
     def _shown_marks(self, lines: list) -> str:
         """What a preview shows in a code that would be empty when printed:
         the blanks still to fill in, of the code or else of the text."""
-        return self._shown_code or "\n".join(line.get('text', '') for line in lines)
+        return self._shown_code or "\n".join(line.get('text', '') for line in lines).replace(CELL, '|')
 
     @staticmethod
     def _printed_text(line: dict) -> str:
         """The text of a line as printed: a preview may show marks for its
         blanks."""
-        return line.get('unmarked', line.get('text', ''))
+        return line.get('unmarked', line.get('text', '')).replace(CELL, '|')
 
     def dates_shown(self) -> list[str]:
         """The dates and times the label shows, made for its time: of
@@ -1123,6 +1136,7 @@ class SimpleLabel:
         else:
             layout = self._lay_out_beside(img, code, with_text, width, height)
         (width, height), bboxes, textsize, text_offset, image_offset, code_offset, no_room, crowded = layout
+        self.table_rows = sorted({entry[2]['line_index'] for entry in bboxes if 'cells' in entry[2]})
         what = self._main_part()
         grows_wide, grows_high = self._grows()
 
@@ -1568,7 +1582,7 @@ class SimpleLabel:
         # Drawn, each line with the box of what it draws, see _place_lines()
         placed = []
         # The boxes around lines, each drawn with the last part of its line
-        frames = self._frames(bboxes, text_offset, left, right) if do_draw else {}
+        boxes, frames = self._frames(bboxes, text_offset, left, right) if do_draw else ({}, {})
 
         # Iterate over lines of text
         for i, line in enumerate(lines):
@@ -1621,24 +1635,16 @@ class SimpleLabel:
                 before = None if halos else img.crop(region)
             if do_draw and INVERT_LINE and not halos:
                 # Draw a filled rectangle
-                if anchor == "lt":
-                    min_bbox_x = text_offset[0] + left
-                    max_bbox_x = text_offset[0] + bboxes[i][0][2]
-                elif anchor == "mt":
-                    center_x = (left + right) // 2
-                    min_bbox_x = text_offset[0] + center_x - (bboxes[i][0][2] - bboxes[i][0][0]) // 2
-                    max_bbox_x = text_offset[0] + center_x + (bboxes[i][0][2] - bboxes[i][0][0]) // 2
-                elif anchor == "rt":
-                    max_bbox_x = text_offset[0] + right
-                    min_bbox_x = max_bbox_x - (bboxes[i][0][2] - bboxes[i][0][0])
+                min_bbox_x, max_bbox_x = self._span(align, bboxes[i][0], left, right, text_offset[0])
+                max_bbox_x -= 1
                 # As high as the line was measured, see below
                 y_min = bboxes[i][0][1] + text_offset[1]
                 y_max = self._bottom(line, bboxes[i][0]) + text_offset[1]
-                # Boxed, it fills its box
+                # Boxed, its box is filled once, around all its parts
                 if boxed:
-                    min_bbox_x, max_bbox_x = self._span(align, bboxes[i][0], left, right, text_offset[0])
-                    max_bbox_x, y_max = max_bbox_x - 1, y_max - 1
-                draw.rectangle((min_bbox_x, y_min, max_bbox_x, y_max), fill=color)
+                    min_bbox_x, y_min, max_bbox_x, y_max = boxes[i][0], boxes[i][1], boxes[i][2] - 1, boxes[i][3] - 1
+                if not line.get('box_above'):
+                    draw.rectangle((min_bbox_x, y_min, max_bbox_x, y_max), fill=color)
                 extents.append((min_bbox_x, max_bbox_x + 1))
                 # Overwrite font color with white on colored background
                 color = (255, 255, 255)
@@ -1687,11 +1693,13 @@ class SimpleLabel:
                 if underline:
                     bbox = (bbox[0], bbox[1], bbox[2], max(bbox[3], underline[1]))
                 if boxed:
-                    # The parts a line wrapped into share its box
+                    # The parts a line wrapped into share its box, which
+                    # keeps a distance to the lines around it
                     room_x, room_y = self._box_room(line)
                     above, below = (0 if line.get(key) else room_y for key in ('box_above', 'box_below'))
-                    text_y += above
-                    bbox = (bbox[0], bbox[1], bbox[2] + 2 * room_x, bbox[3] + above + below)
+                    before, after = line.get('box_before', 0), line.get('box_after', 0)
+                    text_y += before + above
+                    bbox = (bbox[0], bbox[1], bbox[2] + 2 * room_x, bbox[3] + before + above + below + after)
                 if self._ruled(line):
                     # Below the last line, the rule ends the text
                     gap = self._rule_gap(line)
@@ -1831,22 +1839,31 @@ class SimpleLabel:
         return [piece for line in lines for piece in ([line] if self._table_row(line) else self._wrap_line(draw, line))]
 
     def _table_row(self, line) -> bool:
-        """Whether a line is a row of a table, see _tabled()."""
-        return self._table and '|' in str(line.get('text', ''))
+        """Whether a line is a row of a table, one written with | between
+        its cells, see _tabled()."""
+        return self._table and CELL in str(line.get('text', ''))
 
     def _joined(self, draw, lines) -> list:
         """The lines as laid out with what they share with the lines next to
         them: the rows of tables laid out, see _tabled(), one box around the
-        parts a boxed line wrapped or broke into, the rule under the last."""
+        parts a boxed line wrapped or broke into, the rule under the last.
+        A box keeps a distance to the lines it follows and is followed by,
+        a rule under it takes that room."""
         lines = self._tabled(draw, lines)
+        shown = [i for i, line in enumerate(lines) if self._shows_something(line)]
         joined = []
         for i, line in enumerate(lines):
             def same(j):
                 return 0 <= j < len(lines) and lines[j].get('line_index') == line.get('line_index')
             more = {}
+            last = not same(i + 1)
             if self._boxed(line):
                 more = {'box_above': same(i - 1) and self._boxed(lines[i - 1]), 'box_below': same(i + 1) and self._boxed(lines[i + 1])}
-            if line.get('rule') and same(i + 1):
+                if not more['box_above'] and shown and shown[0] < i:
+                    more['box_before'] = self._rule_gap(line)
+                if not more['box_below'] and not (last and self._ruled(line)) and shown and shown[-1] > i:
+                    more['box_after'] = self._rule_gap(line)
+            if line.get('rule') and not last:
                 more['rule'] = False
             joined.append(dict(line, **more) if more else line)
         return joined
@@ -1857,13 +1874,15 @@ class SimpleLabel:
         are the rows of a table, see _table_rows()."""
         if not self._table:
             return lines
+        shown = [i for i, line in enumerate(lines) if self._shows_something(line)]
         tabled, rows = [], []
-        for line in lines + [None]:
+        for i, line in enumerate(lines + [None]):
             if line is not None and self._table_row(line):
                 rows.append(line)
                 continue
             if rows:
-                tabled += self._table_rows(draw, rows, follows=bool(tabled), followed=line is not None)
+                start = i - len(rows)
+                tabled += self._table_rows(draw, rows, follows=bool(shown) and shown[0] < start, followed=bool(shown) and shown[-1] >= i)
                 rows = []
             if line is not None:
                 tabled.append(line)
@@ -1875,9 +1894,9 @@ class SimpleLabel:
         the spaces around them. A | at the start and at the end only opens
         and closes the row."""
         text = text.strip()
-        text = text[1:] if text.startswith('|') else text
-        text = text[:-1] if text.endswith('|') else text
-        return [cell.strip() for cell in text.split('|')]
+        text = text[1:] if text.startswith(CELL) else text
+        text = text[:-1] if text.endswith(CELL) else text
+        return [cell.strip() for cell in text.split(CELL)]
 
     def _table_rows(self, draw, rows, follows: bool, followed: bool) -> list:
         """The rows of a table, each with its layout in "cells": its texts,
@@ -1921,7 +1940,7 @@ class SimpleLabel:
             areas = [(width - start - wide, wide) for start, wide in areas]
             lines = [width - stroke - at for at in lines]
         place = rows[0].get('align', 'center')
-        gap = max(1, round(max(self._line_size(row) for row in rows) * RULE_GAP))
+        gap = max(self._rule_gap(row) for row in rows)
         last = len(rows) - 1
         return [dict(row, cells={'texts': cells, 'areas': areas, 'lines': lines, 'width': width, 'stroke': stroke,
                                  'room': max(1, round(self._line_size(row) * BOX_ROOM_Y)), 'top': top, 'bottom': bottom,
@@ -1993,36 +2012,36 @@ class SimpleLabel:
 
     @staticmethod
     def _span(align, box, left, right, x) -> tuple:
-        """From where to where across a line of box is placed at x, aligned
+        """From where to where across a line of box is drawn at x, aligned
         as align with the other lines of the text, which reach from left to
-        right: e.g. its box or a row of a table."""
+        right: its white on black, its box or a row of a table."""
         wide = box[2] - box[0]
         if align == 'left':
-            return x + box[0], x + box[2]
+            return x + left, x + box[2] + 1
         if align == 'center':
-            start = x + (left + right) // 2 - wide // 2
-            return start, start + wide
-        return x + right - wide, x + right
+            middle = x + (left + right) // 2
+            return middle - wide // 2, middle + wide // 2 + 1
+        return x + right - wide, x + right + 1
 
-    def _frames(self, bboxes, text_offset, left, right) -> dict:
-        """The bars of the box around each boxed line of the text placed at
-        text_offset, around the parts it wrapped into as well, by the index
-        of its last part."""
-        frames, joined = {}, None
+    def _frames(self, bboxes, text_offset, left, right) -> tuple[dict, dict]:
+        """The boxes around the boxed lines of the text placed at
+        text_offset, around all the parts a line wrapped into: the box of
+        each part, and the bars of each box by the index of its last part."""
+        boxes, frames, parts = {}, {}, []
         for i, (box, _, line) in enumerate(bboxes):
             if not self._boxed(line):
                 continue
             x0, x1 = self._span(line.get('align', 'center'), box, left, right, text_offset[0])
-            frame = (x0, box[1] + text_offset[1], x1, self._bottom(line, box) + text_offset[1])
-            if joined and line.get('box_above'):
-                frame = (min(joined[0], frame[0]), joined[1], max(joined[2], frame[2]), frame[3])
-            joined = frame
-            if not line.get('box_below'):
-                stroke = self._stroke(line)
-                x0, y0, x1, y1 = frame
-                frames[i] = [(x0, y0, x1 - 1, y0 + stroke - 1), (x0, y1 - stroke, x1 - 1, y1 - 1),
-                             (x0, y0, x0 + stroke - 1, y1 - 1), (x1 - stroke, y0, x1 - 1, y1 - 1)]
-        return frames
+            frame = (x0, box[1] + text_offset[1] + line.get('box_before', 0), x1, self._bottom(line, box) + text_offset[1])
+            parts = parts + [(i, frame)] if parts and line.get('box_above') else [(i, frame)]
+            if line.get('box_below'):
+                continue
+            x0, y0, x1, y1 = min(f[0] for _, f in parts), parts[0][1][1], max(f[2] for _, f in parts), frame[3]
+            boxes.update((k, (x0, y0, x1, y1)) for k, _ in parts)
+            stroke = self._stroke(line)
+            frames[i] = [(x0, y0, x1 - 1, y0 + stroke - 1), (x0, y1 - stroke, x1 - 1, y1 - 1),
+                         (x0, y0, x0 + stroke - 1, y1 - 1), (x1 - stroke, y0, x1 - 1, y1 - 1)]
+        return boxes, frames
 
     def _rule_bar(self, line, box, text_offset, left, right) -> tuple:
         """The bar of the rule under a line of box: across the room for the
@@ -2038,8 +2057,11 @@ class SimpleLabel:
         return max(1, round(self._line_size(line) * RULE_GAP))
 
     def _bottom(self, line, box) -> int:
-        """Where a line of box ends, above the rule under it."""
-        return box[1] + line['rule_y'] - self._rule_gap(line) if 'rule_y' in line else box[3]
+        """Where a line of box ends: above the rule under it and the
+        distance of its box to the next line."""
+        if 'rule_y' in line:
+            return box[1] + line['rule_y'] - self._rule_gap(line)
+        return box[3] - line.get('box_after', 0)
 
     def _stroke(self, line) -> int:
         """How thick the rule under a line, its box and the lines of its
@@ -2070,8 +2092,9 @@ class SimpleLabel:
         text = str(line.get('text', ''))
         direction = self._direction(line)
         font = self._get_font(line['path'], self._line_size(line), measuring=True, raqm=direction is not None)
-        # A to-do box takes room in front of the text
-        room = self._wrap_width - (self._checkbox_space(line) if line.get('checkbox') else 0)
+        # A to-do box takes room in front of the text, a box around it
+        # takes room on both sides
+        room = self._wrap_width - (self._checkbox_space(line) if line.get('checkbox') else 0) - (2 * self._box_room(line)[0] if self._boxed(line) else 0)
 
         def fits(piece):
             box = self._draw_line(draw, (0, 0), piece, font, "lt", measuring=True, letter_spacing=self._letter_spacing(line), direction=direction)
@@ -2239,7 +2262,7 @@ class SimpleLabel:
             return None
         size = self._line_size(line)
         top = y + self._baseline(draw, line['text'], font) + max(1, round(size * .1))
-        return top, top + max(1, round(size / 16))
+        return top, top + self._stroke(line)
 
     def _line_size(self, line) -> int:
         """Font size of a line, made smaller when the text is shrunk to fit."""
@@ -2275,7 +2298,7 @@ class SimpleLabel:
     def _shows_something(cls, line) -> bool:
         """Whether a line puts anything on the label: text, a to-do box,
         white on black or a rule under it."""
-        return cls._has_words(line) or bool(line.get('checkbox')) or bool(line.get('inverted')) or bool(line.get('rule'))
+        return cls._has_words(line) or bool(line.get('checkbox')) or bool(line.get('inverted')) or cls._ruled(line)
 
     def _checkbox_space(self, line) -> int:
         """Room for the checkbox in front of a line: the box and a gap."""

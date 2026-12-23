@@ -326,6 +326,12 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-Label-Table-Rows": {
+                "description": "The lines of `text` that are rows of a table (`table`), by their index, separated by commas, e.g., `1,2,3`. Left out without tables.",
+                "schema": {
+                  "type": "string"
+                }
               }
             },
             "content": {
@@ -5651,7 +5657,7 @@
           "box": {
             "type": "boolean",
             "default": false,
-            "description": "A box around the text of the line, as thick as its `underline`, in the color of the line, with room inside. One box around the lines a long line wraps into. With `inverted` the box is filled. Not on the rows of a table (`table`). The `border_thickness` of the label is a frame around all of it."
+            "description": "A box around the text of the line, as thick as its `underline`, in the color of the line, with room inside. One box around the lines a long line wraps into, at a distance from the lines around it. With `inverted` the box is filled. Not on the rows of a table (`table`). The `border_thickness` of the label is a frame around all of it."
           },
           "outline": {
             "type": "boolean",
@@ -5767,7 +5773,7 @@
               1
             ],
             "default": 0,
-            "description": "1 makes tables of the text: lines with `|` between their cells, one after the other, are the rows of a table, e.g., `Name | Price` and `Apples | 1.20`. Its columns are as wide as their widest cell, with lines between the cells and around them, as thick as the `underline` of the largest row, in the color of each row. A `|` at the start and at the end of a line is left out. The cells are aligned as their row, the table as its first row; right-to-left, as the first row reads, the first cell is on the right. An `inverted` row is white on black, e.g., a heading. Rows do not wrap (`text_wrap`), `checkbox`, `rule` and `box` do not apply to them. 0: `|` is a character like any other."
+            "description": "1 makes tables of the text: lines with `|` between their cells, one after the other, are the rows of a table, e.g., `Name | Price` and `Apples | 1.20`. Its columns are as wide as their widest cell, with lines between the cells and around them, as thick as the `underline` of the largest row, in the color of each row. A `|` at the start and at the end of a line is left out, one in the value of a blank or another template is a character. The lines that are rows come in `X-Label-Table-Rows`. The cells are aligned as their row, the table as its first row; right-to-left, as the first row reads, the first cell is on the right. An `inverted` row is white on black, e.g., a heading. Rows do not wrap (`text_wrap`), `checkbox`, `rule` and `box` do not apply to them. 0: `|` is a character like any other."
           },
           "image_text_gap": {
             "type": "integer",

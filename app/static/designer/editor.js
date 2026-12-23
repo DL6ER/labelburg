@@ -1161,12 +1161,14 @@ function lineMenu(btn, i) {
     const el = document.createElement('div');
     el.className = 'menu line-menu';
     const spacing = +(l.line_spacing || 100);
-    const row = d.table === '1' && String(l.text).includes('|') ? ` disabled title="${esc(TABLE_ROW)}"` : '';
+    // The server tells which lines are rows of a table; set before, they can be turned off
+    const row = ((ui.last && ui.last.rows) || []).includes(i);
+    const off = key => row && !l[key] ? ` disabled title="${esc(TABLE_ROW)}"` : '';
     el.innerHTML = `<button type="button" data-act="invert" class="${l.inverted ? 'on' : ''}">${icon('contrast')}<span>White on black</span>${l.inverted ? icon('check') : ''}</button>
         <button type="button" data-act="todo" class="${l.checkbox ? 'on' : ''}">${icon('todo')}<span>To-do box</span><small>in front</small>${l.checkbox ? icon('check') : ''}</button>
         <button type="button" data-act="caps" class="${l.caps ? 'on' : ''}">${icon('caps')}<span>All capitals</span>${l.caps ? icon('check') : ''}</button>
-        <button type="button" data-act="rule" class="${l.rule ? 'on' : ''}"${row}>${icon('rule')}<span>Line under it</span><small>across the label</small>${l.rule ? icon('check') : ''}</button>
-        <button type="button" data-act="box" class="${l.box ? 'on' : ''}"${row}>${icon('box')}<span>Box around it</span>${l.box ? icon('check') : ''}</button>
+        <button type="button" data-act="rule" class="${l.rule ? 'on' : ''}"${off('rule')}>${icon('rule')}<span>Line under it</span><small>across the label</small>${l.rule ? icon('check') : ''}</button>
+        <button type="button" data-act="box" class="${l.box ? 'on' : ''}"${off('box')}>${icon('box')}<span>Box around it</span>${l.box ? icon('check') : ''}</button>
         ${inPicture(d) ? `<button type="button" data-act="outline" class="${l.outline ? 'on' : ''}">${icon('outline')}<span>Outline</span><small>stands out</small>${l.outline ? icon('check') : ''}</button>
         <button type="button" data-act="glow" class="${l.glow ? 'on' : ''}">${icon('sun')}<span>Glow</span><small>stands out</small>${l.glow ? icon('check') : ''}</button>` : ''}
         <div class="mi">${icon('spacing')}<span>Line spacing</span><span class="az sm"><button type="button" class="azb" data-sp="-1" aria-label="Less">${icon('minus', '')}</button><span class="anum" data-spv>${esc(spacing)} %</span><button type="button" class="azb" data-sp="1" aria-label="More">${icon('plus', '')}</button></span></div>

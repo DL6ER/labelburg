@@ -748,6 +748,7 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
             printedAs: colorsOf(r.headers.get('X-Label-Colors')), labelSize: r.headers.get('X-Label-Size') || asked.label_size, sheet: sheetOf(r.headers.get('X-Label-Sheet')),
             imageColors: r.headers.get('X-Image-Colors') || '',
             tapeColors: (r.headers.get('X-Label-Tape-Colors') || '').split(',').filter(Boolean), listFilled: namesOf(r.headers.get('X-List-Filled')),
+            rows: (r.headers.get('X-Label-Table-Rows') || '').split(',').filter(Boolean).map(Number),
             along: runsAlong(asked)
         };
     })();
