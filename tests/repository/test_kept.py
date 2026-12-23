@@ -1,6 +1,8 @@
 """Saved labels printed by Kept: its label webhook posts the data of a thing
 as JSON, which fills the blanks of the same name."""
 
+import json
+
 import pytest
 
 from app.labeldesigner import kept
@@ -79,8 +81,8 @@ def test_blanks_kept_sends_nothing_for_keep_their_defaults(printed):
 def test_a_test_of_the_webhook_prints_nothing(printed):
     response = printed.client.post(URL, json=dict(KEPT_REQUEST, test=True))
     assert response.status_code == 200
-    assert response.get_json() == {'success': True, 'printed': False, 'label': 'Kept'}
-    assert printed.queued == []
+    real, _ = printed(KEPT_REQUEST)
+    assert response.get_json() == {'success': True, 'queued': False, 'labels': 1, 'title': real.get_json()['title']}
 
 
 def test_an_unknown_saved_label_is_not_found(printed):
@@ -101,7 +103,7 @@ def test_kept_sends_json(printed, request_kwargs):
     assert printed.queued == []
 
 
-@pytest.mark.parametrize('copies', [0, -1, '2', True, 1.5, [2]])
+@pytest.mark.parametrize('copies', [0, -1, '2', True, 1.5, [2], {'n': 2}])
 def test_copies_are_whole_numbers(printed, copies):
     response = printed.client.post(URL, json=dict(KEPT_REQUEST, copies=copies))
     assert response.status_code == 400
@@ -124,6 +126,24 @@ def test_copies_follow_the_most_labels_of_a_job(printed):
     assert printed.queued == []
 
 
+def test_copies_follow_the_label_the_saved_one_is_placed_on(printed, monkeypatch):
+    from app.labeldesigner import routes
+    # Saved for 62 mm tape, placed on the die-cut labels in the printer
+    assert printed.client.post('/labeldesigner/api/settings', data={'printer': 'simulation', 'label_size': '29x90'}).status_code == 200
+    asked, most = [], routes._max_count
+    monkeypatch.setattr(routes, '_max_count', lambda label_size=None: asked.append(label_size) or most(label_size))
+    printed(dict(KEPT_REQUEST, copies=2))
+    assert asked[0] == '29x90'
+
+
+def test_only_copies_count(printed):
+    _, labels = printed(KEPT_REQUEST, url=f'{URL}?print_count=5')
+    assert len(labels) == 1
+    printed.client.application.config['PRINT_MAX_COUNT'] = 2
+    response = printed.client.post(f'{URL}?print_count=1', json=dict(KEPT_REQUEST, copies=3, print_count=1))
+    assert response.get_json() == {'success': False, 'message': kept.TOO_MANY_COPIES}
+
+
 def test_numbers_are_printed_as_written_and_empty_lists_keep_defaults(printed):
     label = dict(KEPT_LABEL, text=[{'font': 'DejaVu Sans,Book', 'size': '40', 'text': '{{blank:quantity}}|{{blank:own_codes}}'}],
                  fields={'own_codes': {'default': 'none'}})
@@ -142,6 +162,44 @@ def test_a_test_of_the_webhook_is_refused_as_the_print_on_a_full_line(printed, m
     assert test.status_code == real.status_code == 503
     assert test.get_json() == real.get_json()
     assert printed.queued == []
+
+
+def test_a_test_of_the_webhook_takes_nothing(printed):
+    label = dict(KEPT_LABEL, text=[{'font': 'DejaVu Sans,Book', 'size': '40', 'text': 'Box {{counter:1:continue}}'}])
+    assert printed.client.post(SAVE_URL, json=label).status_code == 200
+    for _ in range(2):
+        assert printed.client.post(URL, json=dict(KEPT_REQUEST, test=True)).get_json()['queued'] is False
+    assert [printed(KEPT_REQUEST)[1][0][0] for _ in range(2)] == [['Box 1'], ['Box 2']]
+
+
+def test_a_test_of_the_webhook_takes_no_archive_serial_numbers(printed):
+    import os
+    from app.labeldesigner import paperless
+    label = dict(KEPT_LABEL, text=[{'font': 'DejaVu Sans,Book', 'size': '40', 'text': 'ASN {{asn}}'}])
+    assert printed.client.post(SAVE_URL, json=label).status_code == 200
+    state = os.path.join(printed.client.application.config['LABEL_REPOSITORY_DIR'], paperless.STATE_FILE)
+    for _ in range(2):
+        assert printed.client.post(URL, json=dict(KEPT_REQUEST, test=True, copies=3)).get_json()['labels'] == 3
+    assert not os.path.exists(state)
+    printed(dict(KEPT_REQUEST, copies=3))
+    assert paperless._read(state) == 4
+
+
+def test_a_test_of_the_webhook_draws_every_label(printed):
+    response = printed.client.post(URL, json=dict(KEPT_REQUEST, test=True, copies=5))
+    assert response.get_json()['labels'] == 5
+    assert len(printed.queued) == 5
+
+
+def test_copies_of_more_digits_than_python_reads_are_refused(printed):
+    body = json.dumps(dict(KEPT_REQUEST, copies=0)).replace('"copies": 0', '"copies": ' + '9' * 5000)
+    response = printed.client.post(URL, data=body, content_type='application/json')
+    assert response.get_json() == {'success': False, 'message': kept.COPIES_REFUSED}
+    assert printed.queued == []
+
+
+def test_an_unknown_label_is_not_found_before_copies_are_read(printed):
+    assert printed.client.post('/labeldesigner/api/kept/Nothing', json=dict(KEPT_REQUEST, copies=0)).status_code == 404
 
 
 def test_kept_sends_the_password_in_its_header(printed):

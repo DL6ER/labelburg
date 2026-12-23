@@ -379,17 +379,36 @@ def test_connections_name_the_header_where_the_mcp_endpoint_asks_for_a_token(des
     assert 'kept-secret-token' not in designer.content()
 
 
+def test_connections_name_the_saved_label_of_kept(designer, server):
+    open_settings(designer, 'connections')
+    kept = designer.locator('.set-conn', has_text='Kept prints')
+    assert 'Save a label as "Kept" first.' in kept.inner_text()
+    answer = designer.request.post(server + '/labeldesigner/api/repository/save', headers={'Content-Type': 'application/json'},
+                                   data=json.dumps({'name': 'kept labels', 'title': 'Kept', 'label_size': '62', 'replace': True,
+                                                    'text': [{'text': '{{blank:name}}', 'size': '40', 'font': 'DejaVu Sans,Book'}]}))
+    assert answer.ok
+    try:
+        designer.goto(server + '/labeldesigner/')
+        designer.wait_for_selector('#field .ln')
+        open_settings(designer, 'connections')
+        assert kept.locator('code').all_inner_texts() == [f'{server}/labeldesigner/api/kept/kept_labels']
+        assert 'first' not in kept.inner_text()
+    finally:
+        designer.request.post(server + '/labeldesigner/api/repository/delete', form={'name': 'kept_labels.json'})
+
+
 def test_connections_have_the_addresses_of_this_server(designer, server):
     open_settings(designer, 'connections')
     codes = designer.locator('.set-conn code').all_inner_texts()
     assert f'{server}/labeldesigner/api/homebox' in codes
     assert f'{server}/labeldesigner/api/repository/print?name=Grocy.json' in codes
+    assert f'{server}/labeldesigner/api/kept/Kept' in codes
     assert f'{server}/mcp' in codes
     assert 'Authorization: Bearer <token>' not in codes
     assert f'{server}/labeldesigner/api/webhook/print' in codes
     assert any('/api/demos/print?id=office/015-paperless-asn' in c for c in codes)
     # MCP first, with a robot, then the others
-    assert designer.locator('.set-conn h3').all_inner_texts() == ['MCP for direct AI connections', 'Homebox', 'Grocy', 'Paperless-ngx', 'Webhook']
+    assert designer.locator('.set-conn h3').all_inner_texts() == ['MCP for direct AI connections', 'Homebox', 'Grocy', 'Kept', 'Paperless-ngx', 'Webhook']
     assert designer.locator('.set-conn >> nth=0 >> .set-conn-h > svg.ic').count() == 1
     assert designer.locator('.set-conn-h > svg.ic').count() == 1
     assert 'cannot reach a server in your home network' in designer.inner_text('.set-conn >> nth=0')

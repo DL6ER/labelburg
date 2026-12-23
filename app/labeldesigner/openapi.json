@@ -4961,7 +4961,7 @@
     "/labeldesigner/api/kept/{name}": {
       "post": {
         "summary": "Print a saved label for Kept",
-        "description": "The label webhook of Kept: the saved label `name` with its blanks filled from the fields Kept sends, named like them, e.g. `[name]`, `[short_code]`, `[label_url]` for the QR code, `[location.name]` or `[details.brand]`: dots reach into objects, `path` is written with ` / ` between its parts, other lists with commas. `copies` is the number of labels. Kept's own name of a thing is `[name]` here, the saved label is named in the path. The label is printed as `/labeldesigner/api/repository/print` prints it, on the printer of `printer` in the query, else the configured one. A test of the webhook (`\"test\": true`) is refused as the print would be, and prints nothing.",
+        "description": "The label webhook of Kept: the saved label `name` with its blanks filled from the fields Kept sends, named like them, e.g. `[name]`, `[short_code]`, `[label_url]` for the QR code, `[location.name]` or `[details.brand]`: dots reach into objects, `path` is written with ` / ` between its parts, other lists with commas. `copies` is the number of labels. Kept's own name of a thing is `[name]` here, the saved label is named in the path. The label is printed as `/labeldesigner/api/repository/print` prints it, on the printer of `printer` in the query, else the configured one. A test of the webhook (`\"test\": true`) makes the job as it would print, refused where the label, the printer or its line refuses it, and queues nothing: it takes no counters or archive serial numbers and keeps nothing on disk.",
         "operationId": "keptPrint",
         "parameters": [
           {
@@ -5036,11 +5036,11 @@
                   "copies": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "How many labels to print, at most `PRINT_MAX_COUNT`. Default: 1."
+                    "description": "How many labels to print, at most `PRINT_MAX_COUNT` or a whole sheet. `print_count` of the request is not used. Default: 1."
                   },
                   "test": {
                     "type": "boolean",
-                    "description": "A test of the webhook: the label is checked as it would print, nothing is printed."
+                    "description": "A test of the webhook: the job is made as it would print, nothing is queued."
                   }
                 },
                 "additionalProperties": true
@@ -5050,7 +5050,7 @@
         },
         "responses": {
           "200": {
-            "description": "Accepted: the job waits in the line of its printer, or prints at once if the line is empty. `success` tells that the job was accepted, not that it printed: read the outcome from `/labeldesigner/api/queue/{job_id}`. For a test, `printed` is false.",
+            "description": "Accepted: the job waits in the line of its printer, or prints at once if the line is empty. `success` tells that the job was accepted, not that it printed: read the outcome from `/labeldesigner/api/queue/{job_id}`. A test of the webhook is answered with `CheckedAnswer`: the job was made as it would print, nothing is queued.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5059,7 +5059,7 @@
                       "$ref": "#/components/schemas/QueuedAnswer"
                     },
                     {
-                      "$ref": "#/components/schemas/Result"
+                      "$ref": "#/components/schemas/CheckedAnswer"
                     }
                   ]
                 }
@@ -5067,7 +5067,7 @@
             }
           },
           "400": {
-            "description": "No JSON object, `copies` no whole number or more than `PRINT_MAX_COUNT`, or the label could not be made, `message` says why.",
+            "description": "No JSON object, `copies` no whole number or more than a job takes on the label it is printed on, or the label could not be made, `message` says why.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5238,6 +5238,33 @@
             "description": "1 (also `true`) prints nothing and only returns the image. 0 (also `false`) or left out prints. Any other value is refused."
           }
         }
+      },
+      "CheckedAnswer": {
+        "type": "object",
+        "description": "The answer to a test of a webhook: the job was made as it would print, nothing is queued or taken.",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "queued": {
+            "type": "boolean",
+            "description": "Always `false`."
+          },
+          "labels": {
+            "type": "integer",
+            "description": "Number of labels the job would print."
+          },
+          "title": {
+            "type": "string",
+            "description": "What the job would print, as the queue names it."
+          }
+        },
+        "required": [
+          "success",
+          "queued",
+          "labels",
+          "title"
+        ]
       },
       "QueuedAnswer": {
         "type": "object",

@@ -28,7 +28,7 @@ In Kept, open the settings of the location, "Label webhook", and set it up with 
 
 Kept sends to an address in the home network only once an admin turns on "Allow private addresses" in Kept's Admin settings. A name for `<host>` outside the home network, e.g., `labels.example.com`, has to be listed in [`HOSTS`](setup.md#host-names) of Labelburg. The labels are printed on the configured printer; `?printer=...` at the end of the address picks another one, see the [API](api.md).
 
-"Test webhook" checks the label as it would print and prints nothing. Kept's answer means the label was accepted into the queue of the printer, not that it is printed yet; the outcome can be read at `GET /labeldesigner/api/queue/<id>`, see the [API](api.md).
+"Test webhook" makes the label as it would print and prints nothing. Kept's answer means the label was accepted into the queue of the printer, not that it is printed yet; the outcome can be read at `GET /labeldesigner/api/queue/<id>`, see the [API](api.md).
 
 ## Trying it
 

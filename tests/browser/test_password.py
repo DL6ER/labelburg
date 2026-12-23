@@ -87,6 +87,9 @@ def test_connections_name_the_password(page, server):
     host = server.removeprefix('http://')
     codes = page.locator('#setPart code').all_inner_texts()
     assert f'http://labelburg:<password>@{host}/labeldesigner/api/homebox' in codes
+    # Kept sends it in a header, its address has none
+    kept = page.locator('.set-conn', has_text='Kept prints')
+    assert kept.locator('code').all_inner_texts() == [f'{server}/labeldesigner/api/kept/Kept', 'Authorization', 'Bearer <password>']
     assert any(code.startswith('wget -q -O - --auth-no-challenge ') for code in codes)
     assert any(code.startswith('curl -X POST -H "Authorization: Bearer <password>" ') for code in codes)
     assert 'shared secret' not in page.content()
