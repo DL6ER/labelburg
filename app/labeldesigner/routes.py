@@ -1998,7 +1998,7 @@ def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, colla
     uploads = files.getlist('image') if hasattr(files, 'getlist') else []
     title = _job_title(data, drawn, upload=uploads[0].filename if uploads else None)
     if check_only:
-        return {'success': True, 'queued': False, 'labels': len(order), 'title': title}
+        return jsonify({'success': True, 'queued': False, 'labels': len(order), 'title': title})
     recipe = {'kind': 'request', 'data': data, 'order': order, 'asn': asn, 'high_res': high_res, 'fast': fast, 'named': named,
               **({'counters': started, 'counted': counted} if started else {}),
               'copies': print_count, 'collate': collate, 'sizes': [size for _, size in kept], 'dates': _dates_set(),
