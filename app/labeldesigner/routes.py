@@ -792,6 +792,7 @@ def repo_save():
         cut = _cutting(data.get)[0]
         _flag(data, 'text_wrap')
         _flag(data, 'mirror')
+        _flag(data, 'table')
         check_image_position(data.get('image_position'))
         check_parts_order(data.get('parts_order'))
         check_parts_direction(data.get('parts_direction'))
@@ -1054,7 +1055,7 @@ def _label_for_designer(data: dict, image_dir: str) -> dict:
     # Flags and the text size read as when the label is printed, e.g. "true"
     # as 1, a text size from shrink_text of labels of before. One that is
     # refused stays as it is, the preview tells why.
-    for key, default in (('image_fit', 1), ('image_crop', 0), ('image_contrast', 0), ('text_wrap', 0), ('mirror', 0)):
+    for key, default in (('image_fit', 1), ('image_crop', 0), ('image_contrast', 0), ('text_wrap', 0), ('mirror', 0), ('table', 0)):
         try:
             data[key] = '1' if _whole_or(data.get(key), default) > 0 else '0'
         except (TypeError, ValueError):
@@ -2740,6 +2741,9 @@ def _label_headers(response, label: SimpleLabel):
     parts = json.dumps(label.parts, separators=(',', ':'), sort_keys=False)
     if len(parts) <= MAX_PARTS_HEADER:
         response.headers.set('X-Label-Parts', parts)
+    # The lines that are rows of a table, which have its lines
+    if label.table_rows:
+        response.headers.set('X-Label-Table-Rows', ','.join(map(str, label.table_rows)))
     # Colors the tape prints otherwise, for the label designer to say so
     colors = json.dumps(label.printed_as, separators=(',', ':'))
     if label.printed_as and len(colors) <= MAX_COLORS_HEADER:
@@ -4293,6 +4297,7 @@ def create_label_from_request(d: dict = {}, files: dict = {}, counter: int = 0, 
         'label_length': _label_length(d.get('label_length')),
         'text_wrap': _flag(d, 'text_wrap'),
         'mirror': _flag(d, 'mirror'),
+        'table': _flag(d, 'table'),
         'image_text_gap': _image_text_gap(d.get('image_text_gap')),
         # Left out or empty: above the text across the tape, left of it along
         'image_position': check_image_position(d.get('image_position')),
@@ -4429,6 +4434,7 @@ def create_label_from_request(d: dict = {}, files: dict = {}, counter: int = 0, 
         fallback_fonts=fonts.fallbacks(),
         date_language=settings['date_language'],
         image_saturation=_saturation_for(label_size, colors),
+        table=context['table'],
     )
     # In "standard" orientation die-cut labels are landscape, so a portrait
     # image (e.g. a shipping label on a 103 x 164 mm label) came out small and
@@ -4541,7 +4547,8 @@ def _high_res(d: dict) -> bool:
 def _flag(d: dict, key: str) -> bool:
     """Whether the flag key of a request is set: 1, also true. Left out or
     empty it is not. text_wrap wraps lines wider than the label into
-    several lines, mirror prints the label mirror-inverted."""
+    several lines, mirror prints the label mirror-inverted, table makes
+    tables of lines with | between their cells."""
     try:
         return _whole_or(d.get(key), 0) != 0
     except (TypeError, ValueError):

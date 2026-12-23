@@ -282,7 +282,7 @@ export function baseDesign(size) {
         image_text_gap: '', image_position: '', parts_order: '', parts_direction: '',
         cut: '', half_cut: '', chain: '',
         cable_flag: '0', cable_diameter: '',
-        label_length: '', vertical_align: 'center', mirror: '0'
+        label_length: '', vertical_align: 'center', mirror: '0', table: '0'
     };
 }
 
@@ -339,7 +339,7 @@ export function normalize(raw) {
     if (typeof text === 'string') { try { text = JSON.parse(text); } catch (e) { text = []; } }
     d.text = (Array.isArray(text) ? text : []).map(l => Object.assign(L('', 40), l, { size: String(l.size || 40) }));
     const given = v => v !== undefined && v !== null && v !== '';
-    for (const [k, def] of [['image_fit', '1'], ['image_crop', '0'], ['text_wrap', '0'], ['mirror', '0']]) d[k] = given(raw[k]) ? String(raw[k]) : def;
+    for (const [k, def] of [['image_fit', '1'], ['image_crop', '0'], ['text_wrap', '0'], ['mirror', '0'], ['table', '0']]) d[k] = given(raw[k]) ? String(raw[k]) : def;
     d.text_fit = given(raw.text_fit) ? String(raw.text_fit) : '';
     for (const k of CUT_KEYS) d[k] = !given(raw[k]) ? '' : raw[k] === true ? '1' : raw[k] === false ? '0' : String(raw[k]);
     d.cable_flag = !given(raw.cable_flag) ? '0' : raw.cable_flag === true ? '1' : raw.cable_flag === false ? '0' : String(raw.cable_flag);
@@ -575,6 +575,7 @@ export function formFor(design, copies = 1, forPrint = false, values = null, mar
         text: l.text, size: String(l.size), font: l.font, align: l.align, inverted: !!l.inverted,
         checkbox: !!l.checkbox, color: l.color || 'black', line_spacing: String(l.line_spacing || '100'),
         ...(l.underline ? { underline: true } : {}), ...(l.caps ? { caps: true } : {}),
+        ...(l.rule ? { rule: true } : {}), ...(l.box ? { box: true } : {}),
         // Kept on the line beside the picture, they stand out only in it
         ...(l.outline && inPicture(design) ? { outline: true } : {}), ...(l.glow && inPicture(design) ? { glow: true } : {}),
         ...(+l.letter_spacing ? { letter_spacing: +l.letter_spacing } : {})
@@ -749,6 +750,7 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
             printedAs: colorsOf(r.headers.get('X-Label-Colors')), labelSize: r.headers.get('X-Label-Size') || asked.label_size, sheet: sheetOf(r.headers.get('X-Label-Sheet')),
             imageColors: r.headers.get('X-Image-Colors') || '',
             tapeColors: (r.headers.get('X-Label-Tape-Colors') || '').split(',').filter(Boolean), listFilled: namesOf(r.headers.get('X-List-Filled')),
+            rows: (r.headers.get('X-Label-Table-Rows') || '').split(',').filter(Boolean).map(Number),
             along: runsAlong(asked)
         };
     })();

@@ -1035,6 +1035,7 @@ const sizeStep = stepper(), spacingStep = stepper(), allStep = stepper();
 const ALIGNS = { left: ['left', 'Left'], center: ['center', 'Centered'], right: ['right', 'Right'] };
 // The steps of the letter spacing of a line, in parts of its size
 const LETTER_SPACINGS = [[-0.05, 'Narrow'], [0, 'Normal'], [0.1, 'Wide'], [0.2, 'Wider']];
+const TABLE_ROW = 'The table has its own lines';
 const letterSpacing = l => +l.letter_spacing || 0;
 // Another value, e.g. sent to the API, is named as the step nearest to it
 const letterSpacingName = v => LETTER_SPACINGS.reduce((a, b) => Math.abs(b[0] - v) < Math.abs(a[0] - v) ? b : a)[1];
@@ -1113,7 +1114,7 @@ export function renderToolbar() {
         <button type="button" class="tb" data-align title="Alignment: ${esc(al[1])}" aria-label="Alignment: ${esc(al[1])}">${icon(al[0])}</button>
         ${swatchHTML('data-lcolor', l.color, onTape(d), 'the line')}
         <span class="sep"></span>
-        <button type="button" class="tb${l.inverted || l.checkbox || l.caps || (inPicture(d) && (l.outline || l.glow)) || letterSpacing(l) || +l.line_spacing !== 100 ? ' dot' : ''}" data-more aria-expanded="false" title="More for this line" aria-label="More for this line">${icon('more')}</button>`;
+        <button type="button" class="tb${l.inverted || l.checkbox || l.caps || l.rule || l.box || (inPicture(d) && (l.outline || l.glow)) || letterSpacing(l) || +l.line_spacing !== 100 ? ' dot' : ''}" data-more aria-expanded="false" title="More for this line" aria-label="More for this line">${icon('more')}</button>`;
     $('[data-font]', bar).onclick = () => openFontMenu({
         owner: 'line', anchor: () => $('#ltb [data-font]'), label: `Font of line ${i + 1}`,
         state: () => { const m = S.edit.design.text[i], f = m && faceOf(m.font); return { family: m ? familyOf(m.font) : '', faces: [f] }; },
@@ -1151,8 +1152,8 @@ export function renderToolbar() {
     refreshFontMenu();
 }
 
-// "..." of a line: white on black, the to-do box, capitals, line and letter
-// spacing, removing it
+// "..." of a line: white on black, the to-do box, capitals, a line under it
+// and a box around it, line and letter spacing, removing it
 function lineMenu(btn, i) {
     const d = S.edit.design, l = d.text[i];
     const old = $('.line-menu');
@@ -1160,9 +1161,14 @@ function lineMenu(btn, i) {
     const el = document.createElement('div');
     el.className = 'menu line-menu';
     const spacing = +(l.line_spacing || 100);
+    // The server tells which lines are rows of a table; set before, they can be turned off
+    const row = ((ui.last && ui.last.rows) || []).includes(i);
+    const off = key => row && !l[key] ? ` disabled title="${esc(TABLE_ROW)}"` : '';
     el.innerHTML = `<button type="button" data-act="invert" class="${l.inverted ? 'on' : ''}">${icon('contrast')}<span>White on black</span>${l.inverted ? icon('check') : ''}</button>
         <button type="button" data-act="todo" class="${l.checkbox ? 'on' : ''}">${icon('todo')}<span>To-do box</span><small>in front</small>${l.checkbox ? icon('check') : ''}</button>
         <button type="button" data-act="caps" class="${l.caps ? 'on' : ''}">${icon('caps')}<span>All capitals</span>${l.caps ? icon('check') : ''}</button>
+        <button type="button" data-act="rule" class="${l.rule ? 'on' : ''}"${off('rule')}>${icon('rule')}<span>Line under it</span>${l.rule ? icon('check') : ''}</button>
+        <button type="button" data-act="box" class="${l.box ? 'on' : ''}"${off('box')}>${icon('box')}<span>Box around it</span>${l.box ? icon('check') : ''}</button>
         ${inPicture(d) ? `<button type="button" data-act="outline" class="${l.outline ? 'on' : ''}">${icon('outline')}<span>Outline</span><small>stands out</small>${l.outline ? icon('check') : ''}</button>
         <button type="button" data-act="glow" class="${l.glow ? 'on' : ''}">${icon('sun')}<span>Glow</span><small>stands out</small>${l.glow ? icon('check') : ''}</button>` : ''}
         <div class="mi">${icon('spacing')}<span>Line spacing</span><span class="az sm"><button type="button" class="azb" data-sp="-1" aria-label="Less">${icon('minus', '')}</button><span class="anum" data-spv>${esc(spacing)} %</span><button type="button" class="azb" data-sp="1" aria-label="More">${icon('plus', '')}</button></span></div>
@@ -1190,7 +1196,7 @@ function lineMenu(btn, i) {
             if (act === 'invert') m.inverted = !m.inverted;
             if (act === 'todo') m.checkbox = !m.checkbox;
             if (act === 'caps') { if (m.caps) delete m.caps; else m.caps = true; }
-            if (act === 'outline' || act === 'glow') { if (m[act]) delete m[act]; else m[act] = true; }
+            if (act === 'outline' || act === 'glow' || act === 'rule' || act === 'box') { if (m[act]) delete m[act]; else m[act] = true; }
         });
         again();
     });
@@ -1290,6 +1296,7 @@ export function renderAdvanced() {
                 <button type="button" class="tb${d.mirror === '1' ? ' on' : ''}" data-mirror aria-pressed="${d.mirror === '1'}" title="Mirrored, to be read through clear tape behind glass" aria-label="Mirrored">${icon('mirror')}</button></span>
             <span class="k${room ? '' : ' off'}">Position</span>${seg('valign', [['top', icon('vtop'), 'Top', !room], ['center', icon('vpos'), 'Middle', !room], ['bottom', icon('vbottom'), 'Bottom', !room]], verticalAlign(d), room ? '' : ` title="${esc(NO_ROOM)}"`)}
             <span class="k">Long lines</span>${seg('long', [['shrink', 'Shrink', 'Smaller where they do not fit'], ['wrap', 'Wrap', why || 'Wrapped into several lines', !!why], ['keep', 'Keep size', 'The lines keep their size, also where they do not fit']], longLines)}
+            <span class="k">Table</span><span class="row"><button type="button" class="auto${d.table === '1' ? ' on' : ''}" data-table aria-pressed="${d.table === '1'}">${d.table === '1' ? 'On' : 'Off'}</button><small>lines with | between cells</small></span>
             <span class="k">Frame</span><span class="row wrap">${seg('frame', [['none', 'None'], ['square', 'Square'], ['rounded', 'Rounded']], frame)}${frame !== 'none' ? swatchHTML('data-fcolor', d.border_color, onTape(d), 'the frame') : ''}<button type="button" class="custom${frameMore ? ' on' : ''}" data-fcustom aria-expanded="${!!frameMore}">Custom</button></span>
             ${frameMore ? `<span class="k"></span><span class="mm4 frame4">${FRAME_KEYS.map(([k, n]) => `<label${k === 'border_roundness' && frame !== 'rounded' ? ' class="off" title="Only for rounded frames"' : ''}><small>${esc(n)}</small><input class="in num" type="number" min="${k === 'border_thickness' ? '0.1' : '0'}" max="${k === 'border_thickness' ? '5' : '20'}" step="${k === 'border_thickness' ? '0.1' : '0.5'}" data-fk="${esc(k)}" value="${esc(dotsToMm(d[k], dpi))}"${k === 'border_roundness' && frame !== 'rounded' ? ' disabled' : ''} aria-label="${esc(n)} of the frame in mm"></label>`).join('')}<small class="unit">mm</small></span>
             <span class="k"></span><small class="muted fnote">Sides, top and bottom: the distance from the edge of the label. The margins grow so that the text stays inside.</small>` : ''}
@@ -1328,6 +1335,7 @@ export function renderAdvanced() {
     $('[data-auto]', box).onclick = () => apply(x => setTextFit(x, textFit(x) === 'fill' ? 'shrink' : 'fill'));
     $$('[data-dir]', box).forEach(b => b.onclick = () => apply(x => setRunsAlong(x, b.dataset.dir === 'along')));
     $('[data-mirror]', box).onclick = () => apply(x => { x.mirror = x.mirror === '1' ? '0' : '1'; });
+    $('[data-table]', box).onclick = () => apply(x => { x.table = x.table === '1' ? '0' : '1'; });
     $$('[data-valign]', box).forEach(b => b.onclick = () => apply(x => { x.vertical_align = b.dataset.valign; }));
     $$('[data-long]', box).forEach(b => b.onclick = () => apply(x => {
         if (b.dataset.long === 'wrap') { x.text_wrap = '1'; return; }
