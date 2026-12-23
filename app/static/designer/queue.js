@@ -3,6 +3,7 @@
 // print. Read while it has jobs or this browser waits for one of its own.
 
 import { $, API, S, QUEUE, esc, icon, jobText, lineBusy, followsLine, post, toast, queueBack, printerLabel, UNREACHABLE, previewImg } from './core.js';
+import { heldText } from './printing.js';
 
 // --- As markup, for this panel and the list of every printer -------------------
 
@@ -11,7 +12,6 @@ export function printingText(job) {
     const how = job.progress ? jobText(job.progress) : '';
     return `Printing ${job.title}${how ? ', ' + how.charAt(0).toLowerCase() + how.slice(1) : ''}`;
 }
-export const heldText = line => `Not printed: ${line.held.replace(/\.$/, '')}. ${line.waiting.length} waiting.`;
 // A job waiting: its first label, title, labels, where it came from in plain
 // words, how it was sent on hover
 export function jobRow(job) {

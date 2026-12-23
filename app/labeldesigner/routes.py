@@ -1758,10 +1758,8 @@ def repo_print():
 
 @bp.route('/print/<name>', methods=['GET'])
 def print_link(name):
-    """The page of the print link of a saved label: its preview, its blanks
-    and a Print button, which prints it through /api/repository/print on the
-    printer the label designer starts with. Opening it never prints. Blanks
-    named in the query start filled with their values."""
+    """The print link of a saved label: a page that prints it with one tap,
+    never on opening, its blanks filled from the query."""
     repo = _get_repo_dir()
     try:
         with _reading(repo):
@@ -1774,13 +1772,16 @@ def print_link(name):
     except Exception as e:
         current_app.logger.exception(e)
         return render_template('error.html', title='Label cannot be opened', message='Open it in the label designer to see why.'), 500
-    return render_template('print_link.html', title=_title_of(data, data['name']), name=data['name'], fields=fields)
+    page = make_response(render_template('print_link.html', title=_title_of(data, data['name']), name=data['name'], fields=fields,
+                                         version=_asset_version()))
+    # Its blanks start as of today, also the page opened again tomorrow
+    page.headers['Cache-Control'] = 'no-store'
+    return page
 
 
 def _link_fields(data: dict, given) -> list[dict]:
-    """The blanks of a saved label as its print link shows them: name, type,
-    the value it starts with (start, as printing without it fills it in), the
-    value shown, of given where it names the blank, and the choices."""
+    """The blanks of a saved label as the print link shows them: start is the
+    value printing fills in, value the one shown, of given where it names it."""
     try:
         settings = _blank_fields(data.get('fields'))
     except ValueError:
@@ -1794,7 +1795,7 @@ def _link_fields(data: dict, given) -> list[dict]:
     with_given = SimpleLabel(blanks={**stored, **{name: given[name] for name in names if name in given}}, blank_fields=settings)
 
     def start_of(label: SimpleLabel, name: str) -> str | None:
-        # One printing refuses, e.g., none of the choices, as it is saved
+        # None where printing refuses it, e.g., none of the choices
         try:
             return label.blank_start(name).replace('\r\n', '\n').replace('\r', '\n')
         except ValueError:
@@ -1807,12 +1808,14 @@ def _link_fields(data: dict, given) -> list[dict]:
         start = start_of(as_saved, name)
         start = stored.get(name, '') if start is None else start
         value = start_of(with_given, name)
-        value = start if value is None else value
+        # Refused as given, it is shown so: a choice unchosen, Print refuses it
+        value = (given[name] if name in given else start) if value is None else value
         # A date field shows days only, other values of a date blank are text
         if kind == 'date' and any(v and iso_date(v) is None for v in (start, value)):
             kind = 'text'
+        choices = [str(choice) for choice in field.get('choices') or []] if kind == 'choice' else []
         fields.append({'name': name, 'type': kind, 'start': start, 'value': value, 'lines': '\n' in start or '\n' in value,
-                       'choices': [str(choice) for choice in field.get('choices') or []] if kind == 'choice' else []})
+                       'choices': choices, 'unchosen': kind == 'choice' and value not in choices})
     return fields
 
 
@@ -4596,7 +4599,7 @@ def _blank_fields(value) -> dict:
 # Parameters of the requests for stored labels, never values of blanks of
 # the same name
 STORED_LABEL_PARAMETERS = ('name', 'id', 'printer', 'model', 'print_count', 'list', 'cut', 'cut_once', 'half_cut', 'chain',
-                           'high_res', 'fast_printing', 'collate', 'leaves_first', 'mirror', 'blanks', 'return_format')
+                           'high_res', 'fast_printing', 'collate', 'leaves_first', 'mirror', 'blanks', 'return_format', 'source')
 
 
 def _requested_blanks(data: dict) -> dict[str, str]:

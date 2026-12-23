@@ -1,5 +1,6 @@
 """The page of the print link of a saved label on a phone: its preview, its
 blanks and the Print button."""
+import base64
 import json
 from urllib.parse import parse_qs
 
@@ -148,3 +149,76 @@ def test_following_the_job_ends(phone, answer, told):
         phone.wait_for_timeout(30)
     assert phone.inner_text('#linkResult') == told
     assert phone.is_enabled('#linkPrint')
+
+
+def _remember(page, picked, shown=None):
+    """The printer picked in the label designer of this browser, and the one it showed."""
+    page.evaluate("([picked, shown]) => { localStorage.setItem('designer_printer', JSON.stringify(picked));"
+                  " if (shown) localStorage.setItem('designer_next_printer', JSON.stringify(shown)); }", [picked, shown])
+
+
+PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAG6Ls5wAAAABJRU5ErkJggg==')
+GARAGE = {'path': 'tcp://192.0.2.99', 'name': 'Garage', 'model': 'QL-810W'}
+
+
+def _no_printer_reached(page):
+    """Previews answered here: the server must not reach the printers these tests name."""
+    page.route('**/api/repository/preview*', lambda route: route.fulfill(content_type='image/png', body=PNG))
+
+
+def test_the_preview_does_not_wait_for_the_printer(phone):
+    _remember(phone, GARAGE['path'], GARAGE)
+    _no_printer_reached(phone)
+    held = []
+    phone.route('**/api/printer_status?printer=*', lambda route: held.append(route))
+    with phone.expect_request('**/api/repository/preview*') as request:
+        phone.reload()
+    assert 'printer=tcp%3A%2F%2F192.0.2.99' in request.value.url
+    phone.wait_for_selector('#linkShot:not([hidden])')
+    assert phone.inner_text('#linkPrinter') == 'On Garage'
+    assert held and 'printer=tcp%3A%2F%2F192.0.2.99' in held[0].request.url
+    held[0].fulfill(content_type='application/json', body=json.dumps({'printers': [GARAGE]}))
+
+
+def test_a_printer_that_cannot_be_reached_is_told(phone):
+    _remember(phone, GARAGE['path'], GARAGE)
+    _no_printer_reached(phone)
+    _answer(phone, '**/api/printer_status?printer=*', {'message': 'No such printer'}, status=404)
+    phone.reload()
+    phone.wait_for_selector('#linkPrinter.bad:text-is("On Garage, cannot be reached")')
+
+
+def test_of_two_demo_printers_the_one_picked(phone):
+    shop = {'path': 'simulation', 'model': 'QL-800', 'name': 'Shop demo'}
+    _remember(phone, 'simulation', shop)
+    _answer(phone, '**/api/printer_status', {'selected': 'simulation', 'printers': [{'path': 'simulation', 'model': 'QL-800', 'name': 'Demo printer'}, shop]})
+    phone.reload()
+    phone.wait_for_selector('#linkPrinter:text-is("On Shop demo")')
+    _answer(phone, '**/api/repository/print', {'success': True, 'state': 'printed'})
+    phone.tap('#linkPrint')
+    phone.wait_for_selector('#linkResult:text-is("Printed")')
+    assert phone.inner_text('#linkPrinter') == 'On Shop demo'
+
+
+def test_a_stopped_line_is_told_with_a_hint(phone):
+    _answer(phone, '**/api/repository/print', {'success': True, 'job': 'j2', 'state': 'waiting', 'start': 1})
+    _answer(phone, '**/api/queue/j2', {'state': 'waiting'})
+    _answer(phone, '**/api/queue?printer=*', {'printing': None, 'waiting': [{'id': 'j2'}], 'held': 'The printer is out of labels.'})
+    phone.tap('#linkPrint')
+    phone.wait_for_selector('#linkResult.bad:text-is("Not printed: The printer is out of labels. 1 waiting.")')
+    assert phone.inner_text('#linkHint') == 'Continue it in the label designer.'
+    assert phone.is_enabled('#linkPrint')
+
+
+def test_a_value_none_of_the_choices_is_refused(phone, server):
+    phone.goto(server + '/labeldesigner/print/Link_freezer.json?Box=C')
+    assert phone.eval_on_selector('[data-blank="Box"]', 's => [s.value, s.selectedOptions[0].textContent]') == ['C', 'Choose']
+    phone.wait_for_selector('#linkShotNote:text-is("A value is none of the choices of its blank")')
+    phone.tap('#linkPrint')
+    phone.wait_for_selector('#linkResult.bad:text-is("A value is none of the choices of its blank")')
+
+
+def test_a_page_kept_by_the_browser_is_loaded_again(phone):
+    with phone.expect_navigation():
+        phone.evaluate("() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+    phone.wait_for_selector('#linkShot:not([hidden])')

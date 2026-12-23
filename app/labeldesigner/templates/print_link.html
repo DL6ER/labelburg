@@ -2,10 +2,8 @@
 {% block title %}{{ title }}{% endblock %}
 {% block main %}
     <main class="link-page">
-        <form class="link-card" id="linkForm" novalidate data-name="{{ name }}" data-status="{{ url_for('labeldesigner.get_printer_status') }}"
-              data-own="{{ request.script_root + '/' if request.script_root else '' }}"
-              data-preview="{{ url_for('labeldesigner.repo_preview') }}" data-print="{{ url_for('labeldesigner.repo_print') }}"
-              data-job="{{ url_for('labeldesigner.queue_job', job_id='JOB') }}">
+        <form class="link-card" id="linkForm" novalidate data-name="{{ name }}" data-api="{{ url_for('labeldesigner.index') }}api"
+              data-own="{{ request.script_root + '/' if request.script_root else '' }}">
             <h1>{{ title }}</h1>
             <div class="tpl-shot"><img id="linkShot" alt="Preview" hidden></div>
             <p class="bad" id="linkShotNote" hidden></p>
@@ -14,6 +12,7 @@
                 <label class="k" for="linkF{{ loop.index }}">{{ field.name }}</label>
                 {% if field.type == 'choice' %}
                 <select class="in" id="linkF{{ loop.index }}" data-blank="{{ field.name }}" data-start="{{ field.start }}">
+                    {% if field.unchosen %}<option value="{{ field.value }}" selected disabled>Choose</option>{% endif %}
                     {% for choice in field.choices %}<option value="{{ choice }}"{% if choice == field.value %} selected{% endif %}>{{ choice }}</option>{% endfor %}
                 </select>
                 {% elif field.lines %}
@@ -28,115 +27,156 @@
             <button class="btn primary" type="submit" id="linkPrint">Print</button>
             <small class="muted" id="linkPrinter" hidden></small>
             <p class="link-result" id="linkResult" role="status" aria-live="polite" hidden></p>
+            <small class="muted" id="linkHint" hidden></small>
         </form>
     </main>
-    <script>
+    <script type="module">
         // Opening the page never prints. Print sends the blanks changed here,
         // to the printer the label designer in this browser starts with.
-        (function () {
-            const form = document.getElementById('linkForm'), shot = document.getElementById('linkShot'), note = document.getElementById('linkShotNote');
-            const button = document.getElementById('linkPrint'), result = document.getElementById('linkResult'), named = document.getElementById('linkPrinter');
-            const fields = [...form.querySelectorAll('[data-blank]')];
-            let printer = null;
-            const blanks = () => JSON.stringify(Object.fromEntries(fields.filter(f => f.value !== f.dataset.start).map(f => [f.dataset.blank, f.value])));
-            const params = () => {
-                const p = new URLSearchParams({ name: form.dataset.name, blanks: blanks() });
-                if (printer) p.set('printer', printer.path);
-                return p;
-            };
-            const stored = key => { try { return JSON.parse(localStorage.getItem(form.dataset.own + key)); } catch (e) { return null; } };
-            const nameOf = p => p.name || String(p.model || '').split('/').pop() || 'the printer';
-            // As the label designer chooses: the printer picked there, else the
-            // one shown last, else the first one the server lists
-            async function choosePrinter() {
-                const picked = stored('designer_printer'), last = stored('designer_next_printer') || {};
-                const want = typeof picked === 'string' ? picked : last.path;
-                let list = [], selected = null;
+        import { printersIn, keptPrinter, firstPrinter, jobEnd, heldText } from "{{ url_for('static', filename='designer/printing.js') }}?v={{ version }}";
+
+        const $ = id => document.getElementById(id);
+        const form = $('linkForm'), shot = $('linkShot'), note = $('linkShotNote'), button = $('linkPrint'), result = $('linkResult'), named = $('linkPrinter'), hint = $('linkHint');
+        const API = form.dataset.api, fields = [...form.querySelectorAll('[data-blank]')];
+        const STEP = 1500, UNREACHABLE = 'The label designer could not be reached';
+        // Shown as of today also where the browser kept the page
+        addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
+
+        let printer = null;
+        const blanks = () => JSON.stringify(Object.fromEntries(fields.filter(f => f.value !== f.dataset.start).map(f => [f.dataset.blank, f.value])));
+        const params = () => {
+            const p = new URLSearchParams({ name: form.dataset.name, blanks: blanks() });
+            if (printer) p.set('printer', printer.path);
+            return p;
+        };
+        const stored = key => { try { return JSON.parse(localStorage.getItem(form.dataset.own + key)); } catch (e) { return null; } };
+        const nameOf = p => p.name || String(p.model || '').split('/').pop() || 'the printer';
+        const showPrinter = () => {
+            named.textContent = printer ? `On ${nameOf(printer)}${printer.missing ? ', cannot be reached' : ''}` : '';
+            named.classList.toggle('bad', !!(printer && printer.missing));
+            named.hidden = !printer;
+        };
+        const ask = async query => { const r = await fetch(API + '/printer_status' + query); return { ok: r.ok, data: await r.json().catch(() => ({})) }; };
+        // The printer picked in the label designer, else the one it showed last
+        function remembered() {
+            const picked = stored('designer_printer'), last = stored('designer_next_printer');
+            const want = typeof picked === 'string' ? picked : last && last.path;
+            return want ? { want, last: last && last.path === want ? last : { path: want } } : null;
+        }
+        // Without one remembered, the one the server starts with
+        async function fromAll() {
+            try {
+                const { data } = await ask('');
+                const printers = printersIn(data).filter(p => p && p.path), known = remembered();
+                const { kept, gone } = known ? keptPrinter(printers, known.want, [known.last]) : {};
+                printer = kept || (gone ? Object.assign({}, gone, { missing: true }) : firstPrinter(printers, data.selected));
+            } catch (e) { }
+            showPrinter();
+        }
+        // Asked alone, as the label designer follows the printer it shows
+        async function checkRemembered(known) {
+            try {
+                const { ok, data } = await ask('?printer=' + encodeURIComponent(known.want));
+                const { kept } = ok ? keptPrinter(printersIn(data), known.want, [known.last]) : {};
+                printer = kept || Object.assign({}, known.last, { missing: true });
+            } catch (e) { }
+            showPrinter();
+        }
+
+        let asked = 0, timer = 0;
+        async function preview() {
+            const mine = ++asked;
+            let r;
+            try { r = await fetch(API + '/repository/preview?' + params()); } catch (e) { return; }
+            if (mine !== asked) return;
+            if (!r.ok) {
+                note.textContent = (await r.json().catch(() => ({}))).message || 'No preview';
+                note.hidden = false;
+                shot.hidden = true;
+                return;
+            }
+            const blob = await r.blob();
+            if (mine !== asked) return;
+            if (shot.src) URL.revokeObjectURL(shot.src);
+            shot.src = URL.createObjectURL(blob);
+            shot.hidden = false;
+            note.hidden = true;
+        }
+        fields.forEach(f => f.addEventListener(f.tagName === 'SELECT' ? 'change' : 'input', () => { clearTimeout(timer); timer = setTimeout(preview, 300); }));
+
+        const tell = (text, bad, more = '') => {
+            result.textContent = text;
+            result.classList.toggle('bad', !!bad);
+            result.classList.toggle('ok', !bad && text === 'Printed');
+            result.hidden = false;
+            hint.textContent = more;
+            hint.hidden = !more;
+        };
+        const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const told = ([state, message]) => state === 'printed' ? ['Printed', false] : [message || (state === 'unknown' ? 'Maybe not printed' : 'Not printed'), true];
+        // The job until it ended; one behind a stopped line, or still going
+        // after a while, is left to the queue
+        async function outcome(answer) {
+            const entry = { start: answer.start, seen: answer.state, seenAt: Date.now() };
+            let waited = 0, lost = 0, followed = 0;
+            for (;;) {
+                await wait(STEP);
+                let r, data;
                 try {
-                    const data = await (await fetch(form.dataset.status)).json();
-                    list = (data.printers && data.printers.length ? data.printers : [data]).filter(p => p && p.path);
-                    selected = data.selected;
-                } catch (e) { }
-                const p = (want && (list.find(x => x.path === want) || (last.path === want ? last : { path: want })))
-                    || list.find(x => x.path === selected) || list[0];
-                if (!p) return;
-                printer = p;
-                named.textContent = 'On ' + nameOf(p);
-                named.hidden = false;
-            }
-            const messageOf = async r => { try { return (await r.json()).message || ''; } catch (e) { return ''; } };
-            let asked = 0, timer = 0;
-            async function preview() {
-                const mine = ++asked;
-                let r;
-                try { r = await fetch(form.dataset.preview + '?' + params()); } catch (e) { return; }
-                if (mine !== asked) return;
-                if (!r.ok) {
-                    note.textContent = await messageOf(r) || 'No preview';
-                    note.hidden = false;
-                    shot.hidden = true;
-                    return;
-                }
-                const blob = await r.blob();
-                if (mine !== asked) return;
-                if (shot.src) URL.revokeObjectURL(shot.src);
-                shot.src = URL.createObjectURL(blob);
-                shot.hidden = false;
-                note.hidden = true;
-            }
-            fields.forEach(f => f.addEventListener(f.tagName === 'SELECT' ? 'change' : 'input', () => { clearTimeout(timer); timer = setTimeout(preview, 300); }));
-            const tell = (text, bad) => { result.textContent = text; result.classList.toggle('bad', !!bad); result.classList.toggle('ok', !bad && text === 'Printed'); result.hidden = false; };
-            const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-            const STEP = 1500, UNREACHABLE = 'The label designer could not be reached';
-            // The job until it printed, failed or its outcome is lost; one still
-            // waiting or printing after a while is left to the queue
-            async function outcome(job) {
-                let waited = 0, lost = 0, followed = 0;
-                for (;;) {
-                    await wait(STEP);
-                    let r, data;
-                    try {
-                        r = await fetch(form.dataset.job.replace('JOB', encodeURIComponent(job)));
-                        data = await r.json().catch(() => ({}));
-                    } catch (e) {
-                        if (++lost * STEP >= 30000) return [UNREACHABLE, true];
-                        continue;
-                    }
-                    lost = 0;
-                    if (r.status === 404) return ['Maybe not printed', true];
-                    if (!r.ok) return [data.message || 'Maybe not printed', true];
-                    if (data.state === 'printed') return ['Printed', false];
-                    if (data.state === 'failed' || data.state === 'removed') return [data.message || 'Not printed', true];
-                    if (data.state === 'unknown') return [data.message || 'Maybe not printed', true];
-                    if (data.state === 'waiting' && (waited += STEP) >= 60000) return ['Waiting in the queue', false];
-                    if ((followed += STEP) >= 180000) return ['Still printing', false];
-                }
-            }
-            async function print() {
-                button.disabled = true;
-                tell('Printing...', false);
-                let told;
-                try {
-                    // Only the demo printer is chosen again, a printer may have been found meanwhile
-                    if (!printer || printer.path === 'simulation') await choosePrinter();
-                    const body = params();
-                    body.set('source', 'designer');
-                    const r = await fetch(form.dataset.print, { method: 'POST', body });
-                    let data = {};
-                    try { data = await r.json(); } catch (e) { }
-                    if (!r.ok || data.success === false) told = [data.message || 'Not printed', true];
-                    else if (data.job && data.state !== 'printed') told = await outcome(data.job);
-                    else told = ['Printed', false];
+                    r = await fetch(API + '/queue/' + encodeURIComponent(answer.job));
+                    data = await r.json().catch(() => ({}));
                 } catch (e) {
-                    told = [UNREACHABLE, true];
+                    if (++lost * STEP >= 30000) return [UNREACHABLE, true];
+                    continue;
                 }
-                tell(...told);
-                button.disabled = false;
-                // Its counters went on
-                preview();
+                lost = 0;
+                const end = jobEnd(r.status, data, entry);
+                if (end) return told(end);
+                if (!r.ok) return [data.message || 'Maybe not printed', true];
+                Object.assign(entry, { seen: data.state, seenAt: Date.now() });
+                if (data.state === 'waiting' && printer) {
+                    const line = await fetch(API + '/queue?printer=' + encodeURIComponent(printer.path)).then(l => l.json()).catch(() => ({}));
+                    if (line.held) return [heldText({ held: line.held, waiting: line.waiting || [] }), true, 'Continue it in the label designer.'];
+                }
+                if (data.state === 'waiting' && (waited += STEP) >= 60000) return ['Waiting in the queue', false];
+                if ((followed += STEP) >= 180000) return ['Still printing', false];
             }
-            form.addEventListener('submit', e => { e.preventDefault(); if (!button.disabled) print(); });
-            choosePrinter().then(preview);
-        })();
+        }
+        async function print() {
+            button.disabled = true;
+            tell('Printing...', false);
+            let end;
+            try {
+                // A printer may have been found since the demo printer was chosen
+                if (!printer || printer.path === 'simulation') await fromAll();
+                const body = params();
+                body.set('source', 'designer');
+                const r = await fetch(API + '/repository/print', { method: 'POST', body });
+                const data = await r.json().catch(() => ({}));
+                if (!r.ok || data.success === false) end = [data.message || 'Not printed', true];
+                else if (data.job && data.state !== 'printed') end = await outcome(data);
+                else end = ['Printed', false];
+            } catch (e) {
+                end = [UNREACHABLE, true];
+            }
+            tell(...end);
+            button.disabled = false;
+            // Its counters went on
+            preview();
+        }
+        form.addEventListener('submit', e => { e.preventDefault(); if (!button.disabled) print(); });
+
+        const known = remembered();
+        if (known) {
+            // Named as before at once, the preview does not wait for the printer
+            printer = known.last;
+            showPrinter();
+            preview();
+            // The demo printer is always there, the status of one printer leaves it out
+            if (known.want === 'simulation') fromAll();
+            else checkRemembered(known);
+        } else {
+            fromAll().then(preview);
+        }
     </script>
 {% endblock %}

@@ -42,8 +42,10 @@ def test_the_page_shows_the_label_and_never_prints(client, monkeypatch):
     page = response.get_data(as_text=True)
     assert '<h1>Freezer</h1>' in page
     assert 'id="linkPrint">Print</button>' in page
-    assert 'data-name="Freezer.json"' in page and 'data-status="/labeldesigner/api/printer_status"' in page
+    assert 'data-name="Freezer.json"' in page and 'data-api="/labeldesigner/api"' in page
     assert printed == []
+    # Opened again tomorrow from the cache of the browser, its dates would be of today
+    assert response.headers['Cache-Control'] == 'no-store'
 
 
 def test_named_as_the_label_designer_lists_it(client):
@@ -74,9 +76,9 @@ def test_a_date_moved_from_today_and_choices(client):
     size = _field(page, 'Size')
     assert _attr(size, 'data-start') == 'M'
     assert '<option value="L" selected>L</option>' in page
-    # A value that is none of the choices is not taken
-    page = client.get(PAGE + 'Jar.json', query_string={'Size': 'XL'}).get_data(as_text=True)
-    assert '<option value="M" selected>M</option>' in page
+    # A value that is none of the choices is left unchosen, Print refuses it
+    page = client.get(PAGE + 'Jar.json', query_string={'Size': 'm'}).get_data(as_text=True)
+    assert '<option value="m" selected disabled>Choose</option>' in page and '<option value="M">M</option>' in page
 
 
 def test_choices_keep_their_spaces(client):
@@ -94,6 +96,8 @@ def test_a_value_saved_that_printing_refuses_is_shown_as_saved(client, tmp_path)
                                     fields={'Size': {'type': 'choice', 'choices': ['S', 'M']}}, blanks={'Size': 'XL'})))
     page = client.get(PAGE + 'Hand.json').get_data(as_text=True)
     assert _attr(_field(page, 'Size'), 'data-start') == 'XL'
+    # Unchosen, as printing refuses it; left so, it is not sent and printing refuses it
+    assert '<option value="XL" selected disabled>Choose</option>' in page
 
 
 def test_a_label_that_cannot_be_read_is_told_so(client, tmp_path):
@@ -169,3 +173,20 @@ def test_blanks_that_cannot_be_read_keep_the_settings_of_the_others(client, tmp_
     path.write_text(json.dumps(dict(BLANK_LABEL, name='Odd blanks', blanks={'What': [1]})))
     page = client.get(PAGE + 'Odd_blanks.json').get_data(as_text=True)
     assert _attr(_field(page, 'Frozen on'), 'type') == 'date'
+
+
+def test_the_source_of_the_page_fills_no_blank(client, monkeypatch):
+    label = dict(BLANK_LABEL, name='Shop', text=[{**TEXT[0], 'text': '{{blank:source}}'}], fields={'source': {'type': 'text', 'default': 'Shop'}})
+    assert client.post(SAVE_URL, json=label).status_code == 200
+    printed = []
+    original = routes._print_stored_label
+
+    def spy(data, *args, **kwargs):
+        answer = original(data, *args, **kwargs)
+        printed.append(data['blanks'])
+        return answer
+    monkeypatch.setattr(routes, '_print_stored_label', spy)
+    response = client.post('/labeldesigner/api/repository/print', headers={'Origin': 'http://localhost'},
+                           data={'name': 'Shop.json', 'printer': 'simulation', 'source': 'designer', 'blanks': '{}'})
+    assert response.status_code == 200
+    assert 'source' not in printed[0]
