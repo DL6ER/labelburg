@@ -762,7 +762,7 @@ class SimpleLabel:
         for index, line in enumerate(copy.deepcopy(self.input_text)):
             # Only the templates and wrapping set them, not the request, and
             # laying out the text, see _joined()
-            for key in ('unmarked', 'todo_continued', 'direction', 'cells', 'box_above', 'box_below', 'box_before', 'box_after', 'rule_y'):
+            for key in ('unmarked', 'todo_continued', 'direction', 'row', 'cells', 'box_above', 'box_below', 'box_before', 'box_after', 'rule_y'):
                 line.pop(key, None)
             # Which line given it is, also once wrapped or broken into
             # several, see _place_lines()
@@ -781,7 +781,7 @@ class SimpleLabel:
             if len(text_val) > MAX_TEXT_LENGTH or total_length > MAX_TOTAL_TEXT_LENGTH:
                 raise TextTooLong("Text is too long")
             line['text'] = text_val
-            self.text.extend(self._split_line(line))
+            self.text.extend(map(self._row_of, self._split_line(line)))
         # The code with the same counter and date as the text, so that e.g.
         # each copy has its own number in the code as well. Icons are drawn
         # with their font, a code keeps their name. Only labels that draw a
@@ -923,16 +923,27 @@ class SimpleLabel:
         """The time the label is made for: its timestamp, or else now."""
         return datetime.datetime.fromtimestamp(self._timestamp) if self._timestamp > 0 else datetime.datetime.now()
 
+    def _row_of(self, line: dict) -> dict:
+        """line, where it is written as a row of a table (see
+        _marked_cells()), with the texts between its bars in "row" and its
+        text as written."""
+        if not self._table or CELL not in line['text']:
+            return line
+        row = dict(line, row=line['text'].split(CELL), text=line['text'].replace(CELL, '|'))
+        if 'unmarked' in row:
+            row['unmarked'] = row['unmarked'].replace(CELL, '|')
+        return row
+
     def _shown_marks(self, lines: list) -> str:
         """What a preview shows in a code that would be empty when printed:
         the blanks still to fill in, of the code or else of the text."""
-        return self._shown_code or "\n".join(line.get('text', '') for line in lines).replace(CELL, '|')
+        return self._shown_code or "\n".join(line.get('text', '') for line in lines)
 
     @staticmethod
     def _printed_text(line: dict) -> str:
         """The text of a line as printed: a preview may show marks for its
         blanks."""
-        return line.get('unmarked', line.get('text', '')).replace(CELL, '|')
+        return line.get('unmarked', line.get('text', ''))
 
     def dates_shown(self) -> list[str]:
         """The dates and times the label shows, made for its time: of
@@ -1596,23 +1607,15 @@ class SimpleLabel:
         for i, line in enumerate(lines):
             # Calculate spacing
             spacing = int(self._line_size(line)*((int(line['line_spacing']) - 100) / 100)) if 'line_spacing' in line else 0
-
-            # Get font
-            direction = self._direction(line)
-            # Right to left, the checkbox is right of the text
-            rtl = direction == 'rtl'
-            font = self._get_font(line['path'], self._line_size(line), measuring=not do_draw, raqm=direction is not None)
-            letter_spacing = self._letter_spacing(line)
+            # Boxes and tables keep their distance to the lines around them
+            if spacing < 0 and (self._ends_apart(line) or (i < last and self._starts_apart(lines[i + 1]))):
+                spacing = 0
 
             align = line.get('align', 'center')
             # A list or dict cannot be looked up, it is no alignment either
             anchor = TEXT_ANCHORS.get(align) if isinstance(align, str) else None
             if anchor is None:
                 raise ValueError(f"Unsupported alignment: {align}")
-
-            color = parse_color(line.get('color') or 'black')
-            # Rules, boxes and the lines of tables keep it on white on black lines
-            ink = color
 
             if 'cells' in line:
                 if not do_draw:
@@ -1625,6 +1628,17 @@ class SimpleLabel:
                     if shown:
                         placed.append(shown)
                 continue
+
+            # Get font
+            direction = self._direction(line)
+            # Right to left, the checkbox is right of the text
+            rtl = direction == 'rtl'
+            font = self._get_font(line['path'], self._line_size(line), measuring=not do_draw, raqm=direction is not None)
+            letter_spacing = self._letter_spacing(line)
+
+            color = parse_color(line.get('color') or 'black')
+            # Rules and boxes keep it on white on black lines
+            line_color = color
 
             # Draw checkbox if needed. The lines a to-do line wrapped into
             # start where its text starts, without a box.
@@ -1755,9 +1769,7 @@ class SimpleLabel:
                             pen = ImageDraw.Draw(mask)
                             box = self._draw_line(pen, (x - dx, y - dy), line['text'], font, anchor, fill=255, align=align, spacing=spacing,
                                                   letter_spacing=letter_spacing, direction=direction, stroke=stroke)
-                            under = [(box[0] + dx, underline[0], box[2] - 1 + dx, underline[1] - 1)] if underline else []
-                            for x0, y0, x1, y1 in bars + under:
-                                pen.rectangle((x0 - dx - stroke, y0 - dy - stroke, x1 - dx + stroke, y1 - dy + stroke), fill=255)
+                            self._bars_on(pen, bars + ([self._under_bar(box, underline, dx)] if underline else []), 255, dx, dy, stroke)
                         self._halo(img, line, color, region, letters)
                     continue
                 if checkbox:
@@ -1771,10 +1783,9 @@ class SimpleLabel:
                 extents.append((drawn[0], drawn[2]))
                 underline = self._underline(draw, line, font, y)
                 if underline:
-                    draw.rectangle((drawn[0], underline[0], drawn[2] - 1, underline[1] - 1), fill=color)
-                for bar in bars:
-                    draw.rectangle(bar, fill=ink)
-                    extents.append((bar[0], bar[2] + 1))
+                    self._bars_on(draw, [self._under_bar(drawn, underline)], color)
+                self._bars_on(draw, bars, line_color)
+                extents += [(bar[0], bar[2] + 1) for bar in bars]
 
                 # Shift text around if requested
                 if "shift" in line:
@@ -1786,14 +1797,13 @@ class SimpleLabel:
                             self._draw_line(draw, (x + x_shift, y + y_shift), new_random_text, font, anchor, fill=color, align=align,
                                             spacing=spacing, letter_spacing=letter_spacing)
 
-                # Faint edges of letters left out, as they look on the preview
-                ink = ImageChops.difference(before, img.crop(region)).point(lambda v: 255 if v > 127 else 0).getbbox()
-                if ink:
-                    placed.append((line, (region[0] + ink[0], region[1] + ink[1], region[0] + ink[2], region[1] + ink[3]), True))
-                else:
-                    room = bboxes[i][0]
-                    placed.append((line, (min(start for start, _ in extents), room[1] + text_offset[1],
-                                          max(end for _, end in extents), room[3] + text_offset[1]), False))
+                room = bboxes[i][0]
+                shown = self._drawn_part(line, before, img, region, (min(start for start, _ in extents), room[1] + text_offset[1],
+                                                                    max(end for _, end in extents), room[3] + text_offset[1]))
+                # Its box also where it drew black on black, white on black
+                if boxed:
+                    shown = shown[0], tuple(f(a, b) for f, a, b in zip((min, min, max, max), shown[1], boxes[i])), True
+                placed.append(shown)
 
         if do_draw:
             self._place_lines(placed)
@@ -1849,16 +1859,17 @@ class SimpleLabel:
     def _table_row(self, line) -> bool:
         """Whether a line is a row of a table, one written with | between
         its cells, see _tabled()."""
-        return self._table and CELL in str(line.get('text', ''))
+        return self._table and 'row' in line
 
     def _joined(self, draw, lines) -> list:
         """The lines as laid out with what they share with the lines next to
         them: the rows of tables laid out, see _tabled(), one box around the
         parts a boxed line wrapped or broke into, the rule under the last.
         A box keeps a distance to the lines it follows and is followed by,
-        a rule under it takes that room."""
-        lines = self._tabled(draw, lines)
+        a rule under it takes that room. A box, a table or a rule right after
+        another keeps the distance of the first."""
         shown = [i for i, line in enumerate(lines) if self._shows_something(line)]
+        lines = self._tabled(draw, lines, shown)
         joined = []
         for i, line in enumerate(lines):
             def same(j):
@@ -1873,16 +1884,27 @@ class SimpleLabel:
                     more['box_after'] = self._rule_gap(line)
             if line.get('rule') and not last:
                 more['rule'] = False
-            joined.append(dict(line, **more) if more else line)
+            line = dict(line, **more) if more else line
+            if joined and self._gap_after(joined[-1]):
+                if line.get('box_before'):
+                    line = dict(line, box_before=0)
+                elif 'cells' in line and line['cells']['above']:
+                    line = dict(line, cells=dict(line['cells'], above=0))
+            joined.append(line)
         return joined
 
-    def _tabled(self, draw, lines) -> list:
+    def _gap_after(self, line) -> bool:
+        """Whether a line keeps a distance to the next one: a rule under it,
+        the end of a box or of a table followed by more lines."""
+        return self._ruled(line) or bool(line.get('box_after')) or ('cells' in line and line['cells']['below'] > 0)
+
+    def _tabled(self, draw, lines, shown: list[int]) -> list:
         """The lines with the rows of their tables laid out: where the text
         has tables, lines with | between their cells one after the other
-        are the rows of a table, see _table_rows()."""
+        are the rows of a table, see _table_rows(). shown are the lines that
+        show something, by index."""
         if not self._table:
             return lines
-        shown = [i for i, line in enumerate(lines) if self._shows_something(line)]
         tabled, rows = [], []
         for i, line in enumerate(lines + [None]):
             if line is not None and self._table_row(line):
@@ -1897,14 +1919,13 @@ class SimpleLabel:
         return tabled
 
     @staticmethod
-    def _cells(text: str) -> list[str]:
-        """The cells of a row of a table: the texts between its |, without
-        the spaces around them. A | at the start and at the end only opens
-        and closes the row."""
-        text = text.strip()
-        text = text[1:] if text.startswith(CELL) else text
-        text = text[:-1] if text.endswith(CELL) else text
-        return [cell.strip() for cell in text.split(CELL)]
+    def _cells(row: list[str]) -> list[str]:
+        """The cells of a row of a table, the texts between its bars (see
+        _row_of()), without the spaces around them. A | at the start and at
+        the end only opens and closes the row."""
+        cells = [cell.strip() for cell in row]
+        cells = cells[1:] if len(cells) > 1 and not cells[0] else cells
+        return cells[:-1] if len(cells) > 1 and not cells[-1] else cells
 
     def _table_rows(self, draw, rows, follows: bool, followed: bool) -> list:
         """The rows of a table, each with its layout in "cells": its texts,
@@ -1914,7 +1935,7 @@ class SimpleLabel:
         lines as thick as the largest row asks for. Right to left, as the
         first row reads, the first cell is on the right. The table keeps a
         distance to the lines it follows and is followed by."""
-        texts = [self._cells(row['text']) for row in rows]
+        texts = [self._cells(row['row']) for row in rows]
         count = max(len(cells) for cells in texts)
         texts = [cells + [''] * (count - len(cells)) for cells in texts]
         stroke = max(self._stroke(row) for row in rows)
@@ -1952,7 +1973,7 @@ class SimpleLabel:
         last = len(rows) - 1
         return [dict(row, cells={'texts': cells, 'areas': areas, 'lines': lines, 'width': width, 'stroke': stroke,
                                  'room': max(1, round(self._line_size(row) * BOX_ROOM_Y)), 'top': top, 'bottom': bottom,
-                                 'last': k == last, 'place': place,
+                                 'first': k == 0, 'last': k == last, 'place': place,
                                  'above': gap if k == 0 and follows else 0, 'below': gap if k == last and followed else 0})
                 for k, (row, cells, (top, bottom)) in enumerate(zip(rows, texts, heights))]
 
@@ -1990,33 +2011,48 @@ class SimpleLabel:
                 at = x + start + {'left': 0, 'center': wide / 2, 'right': wide}[align]
                 texts.append((dict(line, text=text), font, (at, baseline + text_offset[1] - self._baseline(draw, text, font)), direction))
 
-        def write(pen, dx, dy, fill, stroke=0):
+        def write(pen, dx, dy, fill, lines_fill, stroke=0):
+            # The cells with their underlines, and the lines of the table
             for cell, font, (at, y), direction in texts:
                 drawn = self._draw_line(pen, (at - dx, y - dy), cell['text'], font, anchor, fill=fill, letter_spacing=self._letter_spacing(line),
                                         direction=direction, stroke=stroke)
-                underline = self._underline(pen, cell, font, y - dy)
+                underline = self._underline(pen, cell, font, y)
                 if underline:
-                    pen.rectangle((drawn[0] - stroke, underline[0] - stroke, drawn[2] - 1 + stroke, underline[1] - 1 + stroke), fill=fill)
+                    self._bars_on(pen, [self._under_bar(drawn, underline, dx)], fill, dx, dy, stroke)
+            self._bars_on(pen, bars, lines_fill, dx, dy, stroke)
 
         if halos:
             if not line.get('inverted') and (line.get('outline') or line.get('glow')):
-                def letters(mask, dx, dy, stroke):
-                    pen = ImageDraw.Draw(mask)
-                    write(pen, dx, dy, 255, stroke)
-                    for x0, y0, x1, y1 in bars:
-                        pen.rectangle((x0 - dx - stroke, y0 - dy - stroke, x1 - dx + stroke, y1 - dy + stroke), fill=255)
-                self._halo(img, line, color, region, letters)
+                self._halo(img, line, color, region, lambda mask, dx, dy, stroke: write(ImageDraw.Draw(mask), dx, dy, 255, 255, stroke))
             return None
         before = img.crop(region)
         if line.get('inverted'):
             draw.rectangle((x, top, x + width - 1, bottom - 1), fill=color)
-        write(draw, 0, 0, (255, 255, 255) if line.get('inverted') else color)
-        for bar in bars:
-            draw.rectangle(bar, fill=color)
+        write(draw, 0, 0, (255, 255, 255) if line.get('inverted') else color, color)
+        return self._drawn_part(line, before, img, region, (x, top, x + width, bottom))
+
+    @staticmethod
+    def _drawn_part(line, before, img, region, room) -> tuple:
+        """line with the box of what it drew in region of img, before as it
+        was, and whether it drew anything: else its room, see _place_lines().
+        Faint edges of letters are left out, as they look on the preview."""
         ink = ImageChops.difference(before, img.crop(region)).point(lambda v: 255 if v > 127 else 0).getbbox()
         if ink:
             return line, (region[0] + ink[0], region[1] + ink[1], region[0] + ink[2], region[1] + ink[3]), True
-        return line, (x, top, x + width, bottom), False
+        return line, room, False
+
+    @staticmethod
+    def _bars_on(pen, bars, fill, dx=0, dy=0, stroke=0) -> None:
+        """Draws bars (x0, y0, x1, y1, both ends drawn) of a picture into
+        what pen draws on, which starts at dx, dy, stroke bolder all around."""
+        for x0, y0, x1, y1 in bars:
+            pen.rectangle((x0 - dx - stroke, y0 - dy - stroke, x1 - dx + stroke, y1 - dy + stroke), fill=fill)
+
+    @staticmethod
+    def _under_bar(drawn, underline, dx=0) -> tuple:
+        """The bar of the underline (see _underline()) of text drawn at drawn,
+        which starts at dx."""
+        return drawn[0] + dx, underline[0], drawn[2] - 1 + dx, underline[1] - 1
 
     @staticmethod
     def _span(align, box, left, right, x) -> tuple:
@@ -2083,10 +2119,19 @@ class SimpleLabel:
         return stroke + round(size * BOX_ROOM_X), stroke + round(size * BOX_ROOM_Y)
 
     def _boxed(self, line) -> bool:
-        """Whether a line has a box around it: one that shows text, a to-do
-        box or white on black, and no row of a table."""
-        return (bool(line.get('box')) and 'cells' not in line
-                and (self._has_words(line) or bool(line.get('checkbox')) or bool(line.get('inverted'))))
+        """Whether a line has a box around it: one that draws something of
+        its own (see _draws()), no row of a table."""
+        return bool(line.get('box')) and 'cells' not in line and self._draws(line)
+
+    def _starts_apart(self, line) -> bool:
+        """Whether a line starts a box or a table, which keep a distance to
+        the line before them."""
+        return line['cells']['first'] if 'cells' in line else self._boxed(line) and not line.get('box_above')
+
+    def _ends_apart(self, line) -> bool:
+        """Whether a line ends a box or a table, which keep a distance to
+        the line after them."""
+        return line['cells']['last'] if 'cells' in line else self._boxed(line) and not line.get('box_below')
 
     @staticmethod
     def _ruled(line) -> bool:
@@ -2293,8 +2338,11 @@ class SimpleLabel:
     @staticmethod
     def _as_drawn(line: dict) -> dict:
         """line with its text as drawn: in capitals where caps is set, e.g.
-        "ß" as "SS". The line given keeps the text, for a code that takes it."""
-        return dict(line, text=line['text'].upper()) if line.get('caps') else line
+        "ß" as "SS", the cells of a row too. The line given keeps the text,
+        for a code that takes it."""
+        if not line.get('caps'):
+            return line
+        return dict(line, text=line['text'].upper(), **({'row': [cell.upper() for cell in line['row']]} if 'row' in line else {}))
 
     @staticmethod
     def _has_words(line) -> bool:
@@ -2303,10 +2351,15 @@ class SimpleLabel:
         return bool(str(line.get('text', '')).strip())
 
     @classmethod
+    def _draws(cls, line) -> bool:
+        """Whether a line draws text, a to-do box or white on black."""
+        return cls._has_words(line) or bool(line.get('checkbox')) or bool(line.get('inverted'))
+
+    @classmethod
     def _shows_something(cls, line) -> bool:
-        """Whether a line puts anything on the label: text, a to-do box,
-        white on black or a rule under it."""
-        return cls._has_words(line) or bool(line.get('checkbox')) or bool(line.get('inverted')) or cls._ruled(line)
+        """Whether a line puts anything on the label: what it draws (see
+        _draws()) or a rule under it."""
+        return cls._draws(line) or cls._ruled(line)
 
     def _checkbox_space(self, line) -> int:
         """Room for the checkbox in front of a line: the box and a gap."""

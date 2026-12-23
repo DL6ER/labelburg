@@ -9,7 +9,8 @@ from tests.browser.test_styles import first_line, lines
 def test_line_under_it_and_box_around_it_reach_the_preview(editor):  # noqa: F811
     type_label(editor, 'Kitchen')
     editor.click('#ltb [data-more]')
-    assert editor.inner_text('.line-menu [data-act="rule"] span') == 'Line under it'
+    # No hint: the line spans the room of the text, which is not always the label
+    assert editor.inner_text('.line-menu [data-act="rule"]') == 'Line under it'
     assert editor.inner_text('.line-menu [data-act="box"] span') == 'Box around it'
     line = lines(changed_preview(editor, lambda: editor.click('.line-menu [data-act="rule"]')))[0]
     assert line['rule'] is True and 'box' not in line

@@ -374,6 +374,8 @@ class Tools:
         numbers of the lines, 1 for the first, with a line under them and a
         box around them."""
         from mcp.server.mcpserver.exceptions import ToolError
+        if (rules or boxes) and not lines:
+            raise ToolError('rules and boxes are for lines given, there are none')
         for numbers in (rules or [], boxes or []):
             if any(not 1 <= n <= len(lines) for n in numbers):
                 raise ToolError(f'rules and boxes take the numbers of lines given, 1 to {len(lines)}')
@@ -394,6 +396,8 @@ class Tools:
         found = self._printer(printer) if printer else None
         device = found['path'] if found else None
         saved = self._saved(name) if name else None
+        if saved and (table or rules or boxes):
+            raise ToolError('table, rules and boxes are for lines given, a saved label keeps its own')
         if saved:
             self._filled(saved, [blanks or {}])
         if found:

@@ -290,3 +290,24 @@ def test_a_rule_kept_by_an_empty_row_changes_nothing(client):
     lines = [line('a | b'), line('|'), line('Below')]
     plain = preview(client, lines, table='1')
     assert image(preview(client, [lines[0], dict(lines[1], rule=True), lines[2]], table='1')).tobytes() == image(plain).tobytes()
+
+
+def test_a_table_keeps_its_distance_with_less_line_spacing(client):
+    response = preview(client, [line('Prices', 60, line_spacing='50'), line('a | b'), line('c | d')], table='1')
+    title, row = (part['box'] for part in parts(response)[:2])
+    assert title[3] + 5 < row[1]
+
+
+def test_one_distance_between_a_rule_and_a_table(client):
+    img = image(preview(client, [line('Prices', 60, rule=True), line('a | b'), line('c | d')], table='1'))
+    x0, _, x1, _ = ink(img)
+    rule = runs([y for y in range(img.height) if all(img.getpixel((x, y)) == (0, 0, 0) for x in range(20, img.width - 20))])[0]
+    table = grid(img.crop((0, rule[1] + 1, img.width, img.height)))[1][0][0] + rule[1] + 1
+    # The distance of the rule, round(60 * RULE_GAP), not that of the table on top
+    assert table - rule[1] - 1 == round(60 * label.RULE_GAP)
+
+
+def test_rows_in_capitals(client):
+    upper = preview(client, [line('NAME | PRICE')], table='1')
+    caps = preview(client, [line('Name | Price', caps=True)], table='1')
+    assert image(caps).tobytes() == image(upper).tobytes()

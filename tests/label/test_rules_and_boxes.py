@@ -281,3 +281,15 @@ def test_boxes_one_after_the_other_keep_a_distance(client):
     img = image(response)
     above, boxed, below = (ink(img, (0, part['box'][1], img.width, part['box'][3])) for part in parts(response))
     assert above[3] + 5 < boxed[1] and boxed[3] + 5 < below[1]
+
+
+def test_boxes_keep_their_distance_with_less_line_spacing(client):
+    response = preview(client, [line('One', box=True, line_spacing='50'), line('Two', box=True)])
+    first, second = (part['box'] for part in parts(response))
+    assert first[3] + 5 < second[1]
+
+
+def test_a_white_on_black_box_is_picked_all_over(client):
+    text = 'The quick brown fox jumps over the lazy dog'
+    response = preview(client, [line(text, 60, box=True, inverted=True)], text_wrap='1', text_fit='none')
+    assert parts(response)[0]['box'] == list(ink(image(response)))

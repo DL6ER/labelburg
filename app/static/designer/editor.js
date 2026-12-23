@@ -1167,7 +1167,7 @@ function lineMenu(btn, i) {
     el.innerHTML = `<button type="button" data-act="invert" class="${l.inverted ? 'on' : ''}">${icon('contrast')}<span>White on black</span>${l.inverted ? icon('check') : ''}</button>
         <button type="button" data-act="todo" class="${l.checkbox ? 'on' : ''}">${icon('todo')}<span>To-do box</span><small>in front</small>${l.checkbox ? icon('check') : ''}</button>
         <button type="button" data-act="caps" class="${l.caps ? 'on' : ''}">${icon('caps')}<span>All capitals</span>${l.caps ? icon('check') : ''}</button>
-        <button type="button" data-act="rule" class="${l.rule ? 'on' : ''}"${off('rule')}>${icon('rule')}<span>Line under it</span><small>across the label</small>${l.rule ? icon('check') : ''}</button>
+        <button type="button" data-act="rule" class="${l.rule ? 'on' : ''}"${off('rule')}>${icon('rule')}<span>Line under it</span>${l.rule ? icon('check') : ''}</button>
         <button type="button" data-act="box" class="${l.box ? 'on' : ''}"${off('box')}>${icon('box')}<span>Box around it</span>${l.box ? icon('check') : ''}</button>
         ${inPicture(d) ? `<button type="button" data-act="outline" class="${l.outline ? 'on' : ''}">${icon('outline')}<span>Outline</span><small>stands out</small>${l.outline ? icon('check') : ''}</button>
         <button type="button" data-act="glow" class="${l.glow ? 'on' : ''}">${icon('sun')}<span>Glow</span><small>stands out</small>${l.glow ? icon('check') : ''}</button>` : ''}

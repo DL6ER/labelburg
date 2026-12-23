@@ -912,6 +912,14 @@ def test_lines_as_a_table_with_a_rule_and_a_box(client):
         assert {'table', 'rules', 'boxes'} <= set(tools[name]['inputSchema']['properties'])
 
 
+def test_table_rules_and_boxes_need_lines_given(client, tmp_path):
+    result = tool(client, 'preview_label', name='QR-Example.json', table=True)
+    assert result['isError'] and 'table, rules and boxes are for lines given, a saved label keeps its own' in result['content'][0]['text']
+    result = tool(client, 'print_text', printer='Kitchen', label_size='62', count=1, code='x', rules=[1])
+    assert result['isError'] and 'rules and boxes are for lines given, there are none' in result['content'][0]['text']
+    assert printed(tmp_path) == 0
+
+
 @pytest.mark.parametrize('numbers', [[0], [3], [-1, 1]])
 def test_rules_and_boxes_name_lines_given(client, tmp_path, numbers):
     for key in ('rules', 'boxes'):

@@ -32,7 +32,7 @@ from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICT
 from .drivers.labels import FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
 from .dates import LANGUAGES as DATE_LANGUAGES
-from .label import BLANK_TEMPLATE, CELL, CODE_PRINT_TYPES, IMAGE_CONTENTS, MAX_TEXT_LENGTH, SimpleLabel, LabelContent, LabelOrientation, LabelType, TextTooLong, check_blank_choice, check_blank_choices, check_image_position, check_image_size, check_letter_spacing, check_parts_direction, check_parts_order, check_vertical_align, datetime_codes, parse_color, shift_date, DATE_OFFSET, iso_date
+from .label import BLANK_TEMPLATE, CODE_PRINT_TYPES, IMAGE_CONTENTS, MAX_TEXT_LENGTH, SimpleLabel, LabelContent, LabelOrientation, LabelType, TextTooLong, check_blank_choice, check_blank_choices, check_image_position, check_image_size, check_letter_spacing, check_parts_direction, check_parts_order, check_vertical_align, datetime_codes, parse_color, shift_date, DATE_OFFSET, iso_date
 from .label_names import (LABELS, MODELS, PRINTED_COLORS, check_cut, label_dpi, label_length_problem, label_name, label_of, label_palette,
                           label_saturation, label_size_problem, length_limits, saturates,
                           MARGIN_SIDES, configured_margins)
@@ -1510,7 +1510,7 @@ def _job_title(data: dict, drawn: Drawn | None = None, fallback: str = 'Label', 
     the first line of the first label as printer.check() drew it, its icons
     left out, else its code as printed, else the name of the file of its
     picture (upload), else the name it is saved under, else fallback."""
-    texts = [str(item.get('text', '')).replace(CELL, '|') for item in (drawn.label.text or [] if drawn else []) if isinstance(item, dict)]
+    texts = [str(item.get('text', '')) for item in (drawn.label.text or [] if drawn else []) if isinstance(item, dict)]
     code = str(getattr(drawn.label, 'code_text', '') or '') if drawn else ''
     # Nor do the lines such a code holds, also one that took the lines
     whole = code or '\n'.join(texts)
