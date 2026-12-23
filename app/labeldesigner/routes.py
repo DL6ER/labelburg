@@ -5092,3 +5092,126 @@ def homebox(name: str | None = None):
         return _refused('Print job', e, refusals.PRINT_FAILED)
     return _queued(printer, run=_noting_sheet(printer, 1), title=_job_title({'name': name}, drawn), source=_job_source('homebox'),
                    labels=1, recipe=_image_recipe([label], high_res, fast), images=[label.image], drawn=drawn, not_queued=taken.give_back)
+
+
+# --- Fridge Assistant ---------------------------------------------------------
+# Fridge Assistant (a Home Assistant integration) prints through its label
+# printer add-on: GET printers tells each printer with the size of its label in
+# pixels, which it draws its label for, POST print sends that picture.
+FRIDGE_ASSISTANT_NO_IMAGE = 'Send the label as a picture in the field file'
+FRIDGE_ASSISTANT_NO_PRINTER = 'No printer of this name'
+# Fridge Assistant's own label is 54 x 101 mm, the length of one on endless tape
+FRIDGE_ASSISTANT_ASPECT = 101 / 54
+
+
+def _fridge_assistant_printers() -> list[tuple[str, dict, str, str, dict, tape.Tape]]:
+    """The printers of the label designer, each with its name, status,
+    device, model, settings and the tape loaded in it, the one it starts
+    with first. A name several printers have is followed by the address."""
+    status = get_ptr_status(current_app.config, _added_printers())
+    listed = status.get('printers') or [status]
+    listed = sorted(listed, key=lambda p: p.get('path') != status.get('selected'))
+    printers = []
+    for state in listed:
+        device = state.get('path')
+        model = _demo_model(_kept_settings()) if is_simulation(device) else drivers.resolve(device, state.get('model'))[1]
+        settings = _settings_of(device)
+        printers.append((_printer_name(device, model), state, device, model, settings, _tape_of(state, model, settings)))
+    names = [p[0] for p in printers]
+    return [(f'{name} ({p[2]})' if names.count(name) > 1 else name, *p[1:]) for name, p in zip(names, printers)]
+
+
+def _fridge_assistant_canvas(label_size: str, high_res: bool) -> tuple[int, int]:
+    """The label in pixels as printed: across the tape and along it, on
+    endless tape as long as Fridge Assistant's own label is in proportion."""
+    across, along = _get_label_dimensions(label_size, high_res)
+    if _label_type(label_of(label_size).form_factor) == LabelType.ENDLESS_LABEL:
+        along = round(across * FRIDGE_ASSISTANT_ASPECT)
+    return across, along
+
+
+@bp.after_request
+def _fridge_assistant_answer(response):
+    """The answers to Fridge Assistant as it reads them, also a refused
+    password: ok, else the reason in error."""
+    if request.endpoint not in ('labeldesigner.fridge_assistant_printers', 'labeldesigner.fridge_assistant_print'):
+        return response
+    answer = response.get_json(silent=True)
+    if not isinstance(answer, dict) or 'success' not in answer:
+        return response
+    told = {key: value for key, value in answer.items() if key not in ('success', 'message')}
+    told = {'ok': True, **told} if answer['success'] else {'ok': False, 'error': answer.get('message') or 'Failed', **told}
+    response.set_data(json.dumps(told))
+    return response
+
+
+@bp.route('/api/fridge-assistant/printers', methods=['GET'])
+def fridge_assistant_printers():
+    """The printers as Fridge Assistant asks its label printer add-on for
+    them: each with its name, the size of its label in pixels and its
+    resolution, the one the label designer starts with the default."""
+    try:
+        printers = _fridge_assistant_printers()
+    except LabelsBusy:
+        return _busy()
+    told = []
+    for i, (name, state, device, model, settings, loaded) in enumerate(printers):
+        data = _as_set_for_printer(_sized({}, loaded), settings, model)
+        label_size, high_res = data['label_size'], _high_res(data)
+        try:
+            width, height = _fridge_assistant_canvas(label_size, high_res)
+        except (LookupError, AttributeError):
+            continue
+        told.append({'name': name, 'default': i == 0, 'connected': not state.get('errors'),
+                     'native_px': [width, height], 'dpi': label_dpi(label_size, high_res), 'label': label_size})
+    return jsonify({'printers': told})
+
+
+@bp.route('/api/fridge-assistant/print', methods=['POST'])
+def fridge_assistant_print():
+    """Print the picture Fridge Assistant sends in file, copies times, on the
+    printer it names, else the one the label designer starts with. Quality,
+    cutting and which end leaves first are as set for the printer."""
+    upload = request.files.get('file')
+    if upload is None:
+        return _fail(FRIDGE_ASSISTANT_NO_IMAGE, 400)
+    try:
+        printers = _fridge_assistant_printers()
+    except LabelsBusy:
+        return _busy()
+    wanted = request.form.get('printer')
+    if wanted:
+        printers = [p for p in printers if wanted in (p[0], p[2])]
+        if not printers:
+            return _fail(FRIDGE_ASSISTANT_NO_PRINTER, 404)
+    _, _, device, model, settings, loaded = printers[0]
+    data = _as_set_for_printer(_sized({}, loaded), settings, model)
+    label_size, high_res = data['label_size'], _high_res(data)
+    try:
+        img = open_image(upload, upload.filename or '', label_dpi(label_size, high_res))
+    except Exception as e:
+        _log_refused_request('Fridge Assistant label', e)
+        return _fail(FRIDGE_ASSISTANT_NO_IMAGE, 400)
+    try:
+        copies = _check_print_count(_whole_or(request.form.get('copies'), 1), label_size)
+        device, model = _printer(device, model, shown=True)
+        printer = _queue(model, device, label_size)
+        printer.cut, printer.half_cut, printer.chain = _cutting(data.get)
+        check_cut(printer.cut, printer.model)
+        printer.leaves_first = _leaves_first(data.get('leaves_first'))
+        _on_sheet(printer, data.get, settings)
+        if _label_type(label_of(label_size).form_factor) == LabelType.ENDLESS_LABEL:
+            orientation = _along_endless_tape(img, label_size, high_res)
+        else:
+            across, along = _get_label_dimensions(label_size, high_res)
+            orientation = LabelOrientation.STANDARD if (img.width >= img.height) == (across >= along) else LabelOrientation.ROTATED
+        image_mode = {'color': 'colored', 'red': 'red_and_black'}.get(_palette(label_size), 'grayscale')
+        label, fast = _image_label(img, label_size, orientation, image_mode, high_res=high_res), _whole(data.get('fast_printing') or 0) != 0
+        for _ in range(copies):
+            printer.add_label_to_queue(label, high_res=high_res, fast=fast)
+        drawn = printer.check()
+    except Exception as e:
+        return _refused('Print job', e, refusals.PRINT_FAILED)
+    return _queued(printer, run=_noting_sheet(printer, copies), title=_job_title({}, drawn, fallback='Fridge Assistant'),
+                   source=_job_source('fridge_assistant'), labels=copies,
+                   recipe=dict(_image_recipe([label], high_res, fast), copies=copies), images=[label.image], drawn=drawn)

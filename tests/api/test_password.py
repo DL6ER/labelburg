@@ -168,7 +168,10 @@ def test_every_route_but_the_open_ones_asks_for_the_password(client):
         response = client.open(path, method=method)
         assert response.status_code == 401, (method, path)
         assert response.headers['WWW-Authenticate'] == 'Bearer'
-        assert response.get_json() == {'success': False, 'message': 'Wrong or missing password'}
+        # Fridge Assistant reads the reason in error
+        refused = ({'ok': False, 'error': 'Wrong or missing password'} if '/fridge-assistant/' in path
+                   else {'success': False, 'message': 'Wrong or missing password'})
+        assert response.get_json() == refused, (method, path)
     # Also pages a script asks for, images and what is not there
     for path, headers in (('/labeldesigner/', {}), ('/labeldesigner/api/demos/preview?id=x', {'Accept': 'image/avif,image/*'}),
                           ('/nothing-here', {}), ('/labeldesigner/', {'Sec-Fetch-Mode': 'cors', **PAGE})):
