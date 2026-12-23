@@ -149,6 +149,19 @@ small, .small { font-size: 12px; }
 .signin .in { width: 100%; font-size: 14px; padding: 8px 10px; }
 .signin .bad { margin: 0; color: var(--bad); font-weight: 600; }
 .signin .btn { margin-top: 6px; }
+.link-page { display: grid; justify-items: center; align-items: start; padding: 20px 16px; }
+.link-card { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 420px; padding: 24px 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--sh); }
+.link-card h1 { margin: 0; font-size: 22px; overflow-wrap: anywhere; }
+.link-card .bad { margin: 0; color: var(--bad); }
+.link-card .tpl-shot img { max-height: 40vh; }
+.link-field { display: flex; flex-direction: column; gap: 4px; }
+.link-field .in { width: 100%; font: inherit; font-size: 16px; padding: 9px 10px; }
+.link-field textarea.in { resize: vertical; }
+.link-card .btn.primary { justify-content: center; font-size: 17px; padding: 14px; margin-top: 4px; }
+.link-card .btn.primary:disabled { opacity: .6; }
+.link-card > small { text-align: center; }
+.link-result { margin: 0; font-size: 16px; font-weight: 600; text-align: center; overflow-wrap: anywhere; }
+.link-result.ok { color: var(--ok); }
 .ed { height: 100%; }
 .stage { position: relative; height: 100%; overflow: auto; display: flex; background-color: var(--stage); background-image: radial-gradient(var(--dots) 1px, transparent 1px); background-size: 18px 18px; }
 .center { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: safe center; padding: 112px 24px 64px; transition: margin-right .18s ease; }

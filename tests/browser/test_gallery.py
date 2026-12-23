@@ -541,14 +541,14 @@ def test_use_from_anywhere_and_the_links_to_the_gallery(editor, server):  # noqa
     open_saved(editor, 'Gallery box')
     editor.click('#tplLinks')
     link = editor.input_value('#tplLink')
-    assert link.endswith(f'/labeldesigner/#fill/{name}?What=Chili')
+    assert link == f'{server}/labeldesigner/print/{name}'
     editor.wait_for_function("() => document.querySelector('#tplSticker').src.startsWith('blob:')")
     # Named, its first line says nothing of it
     with editor.expect_request('**/api/print') as request:
         editor.click('#tplPrintSticker')
     assert sent(request.value)['title'] == 'Gallery box sticker'
     editor.wait_for_selector('#toast:has-text("Printed the sticker")')
-    # The link opens the label in the gallery, its blank filled in
+    # A link of before opens the label in the gallery, its blank filled in
     editor.goto(f'{server}/labeldesigner/#fill/{name}?What=Beans')
     editor.wait_for_selector('#tplFields [data-blank="What"]')
     assert editor.input_value('#tplFields [data-blank="What"]') == 'Beans'
