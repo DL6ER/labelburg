@@ -96,6 +96,7 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(printer, '_bluetooth_searches', 0)
     monkeypatch.setattr(printer, '_searches_listed', 0)
     monkeypatch.setattr(printer, '_last_states', {})
+    monkeypatch.setattr(printer, '_last_told', None)
     monkeypatch.setattr(printer, '_status_queries', {})
     monkeypatch.setattr(devices, 'status_cache', {})
     monkeypatch.setattr(brother_network, '_told_models', {})

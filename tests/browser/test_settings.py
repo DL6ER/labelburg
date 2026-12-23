@@ -384,12 +384,13 @@ def test_connections_have_the_addresses_of_this_server(designer, server):
     codes = designer.locator('.set-conn code').all_inner_texts()
     assert f'{server}/labeldesigner/api/homebox' in codes
     assert f'{server}/labeldesigner/api/repository/print?name=Grocy.json' in codes
+    assert f'{server}/labeldesigner/api/fridge-assistant' in codes
     assert f'{server}/mcp' in codes
     assert 'Authorization: Bearer <token>' not in codes
     assert f'{server}/labeldesigner/api/webhook/print' in codes
     assert any('/api/demos/print?id=office/015-paperless-asn' in c for c in codes)
     # MCP first, with a robot, then the others
-    assert designer.locator('.set-conn h3').all_inner_texts() == ['MCP for direct AI connections', 'Homebox', 'Grocy', 'Paperless-ngx', 'Webhook']
+    assert designer.locator('.set-conn h3').all_inner_texts() == ['MCP for direct AI connections', 'Homebox', 'Grocy', 'Fridge Assistant', 'Paperless-ngx', 'Webhook']
     assert designer.locator('.set-conn >> nth=0 >> .set-conn-h > svg.ic').count() == 1
     assert designer.locator('.set-conn-h > svg.ic').count() == 1
     assert 'cannot reach a server in your home network' in designer.inner_text('.set-conn >> nth=0')

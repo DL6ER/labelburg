@@ -2,12 +2,16 @@
 printers and the size of their labels in pixels, draws its label for it and
 sends the picture to be printed."""
 
+import concurrent.futures
 import io
+import threading
+import time
 
 import pytest
 from PIL import Image
 
 from app.labeldesigner import printer, routes
+from app.labeldesigner.drivers import devices
 from tests.helpers import make_client, outcome, pixels
 
 PRINTERS_URL = '/labeldesigner/api/fridge-assistant/printers'
@@ -44,7 +48,7 @@ def labels_printed(monkeypatch):
     labels = []
 
     def add(self, label, high_res=False, fast=False):
-        label.high_res = high_res
+        label.high_res, label.fast = high_res, fast
         labels.append((self.label_size, label))
     monkeypatch.setattr(printer.PrinterQueue, 'add_label_to_queue', add)
     monkeypatch.setattr(printer.PrinterQueue, 'process_queue', lambda self: '')
@@ -97,12 +101,101 @@ def test_a_printer_that_cannot_print_here_is_left_out(client, monkeypatch):
 
     def printer_of(state):
         if state['path'] == 'tcp://192.0.2.12':
-            raise ValueError('Not a printer of this driver')
+            raise devices.OtherPrinterOnly()
         return original(state)
     monkeypatch.setattr(routes, '_printer_of', printer_of)
     [told] = client.get(PRINTERS_URL).get_json()['printers']
-    # The next one is the default, and prints without a name
+    # The next one is the default
     assert told['default'] and told['native_px'] == [306, 991]
+
+
+def test_printers_that_fail_are_told_as_a_failure(client, labels_printed, monkeypatch):
+    # Not an empty list, which Fridge Assistant would take for no printer
+    monkeypatch.setattr(routes, '_printer_of', lambda state: (_ for _ in ()).throw(RuntimeError('A bug')))
+    failed = {'ok': False, 'error': 'The printers could not be listed, the log of the server names the reason'}
+    response = client.get(PRINTERS_URL)
+    assert response.status_code == 500 and response.get_json() == failed
+    response = _print(client, (696, 1302))
+    assert response.status_code == 500 and response.get_json() == failed
+    assert labels_printed == []
+
+
+def test_names_stay_the_same_when_a_printer_cannot_print_here(client, labels_printed, monkeypatch):
+    # Fridge Assistant prints on the name it was told
+    _reports(monkeypatch, _state(), _state(path=OTHER, media_width=29, media_length=90))
+    names = [p['name'] for p in client.get(PRINTERS_URL).get_json()['printers']]
+    original = routes._printer_of
+    monkeypatch.setattr(routes, '_printer_of', lambda state: (_ for _ in ()).throw(devices.OtherPrinterOnly())
+                        if state['path'] == NETWORK else original(state))
+    assert [p['name'] for p in client.get(PRINTERS_URL).get_json()['printers']] == names[1:]
+    assert outcome(client, _print(client, (306, 991), printer=names[1])) == ('printed', '')
+
+
+@pytest.fixture
+def slow_status(monkeypatch):
+    """The status query takes until released, in a pool of this test only."""
+    release = threading.Event()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(routes, '_fridge_assistant_status_pool', pool)
+    monkeypatch.setattr(routes, '_fridge_assistant_asking', None)
+    monkeypatch.setattr(routes, 'FRIDGE_ASSISTANT_WAIT', 0.05)
+    asked = []
+
+    def slow(config, added=()):
+        asked.append(1)
+        release.wait(5)
+        return {**_state(), 'printers': [_state()], 'selected': NETWORK}
+    monkeypatch.setattr(routes, 'get_ptr_status', slow)
+    yield asked
+    release.set()
+    pool.shutdown(wait=True)
+
+
+def test_printers_are_told_as_last_where_asking_takes_too_long(client, monkeypatch, slow_status):
+    monkeypatch.setattr(routes, 'last_ptr_status', lambda: {**_state(media_width=62), 'printers': [_state(media_width=62)], 'selected': NETWORK})
+    began = time.monotonic()
+    for _ in range(3):
+        [printer] = client.get(PRINTERS_URL).get_json()['printers']
+        assert printer['native_px'] == [696, 1302]
+    # Within the time Fridge Assistant waits, and asked once for all of them
+    assert time.monotonic() - began < 2 and slow_status == [1]
+
+
+def test_printers_not_told_yet_are_looked_for(client, slow_status):
+    response = client.get(PRINTERS_URL)
+    assert response.status_code == 503
+    assert response.get_json() == {'ok': False, 'error': 'Still looking for printers, try again in a moment'}
+
+
+def test_print_without_a_name_goes_to_the_next_printer_that_can_print(client, labels_printed, monkeypatch):
+    _reports(monkeypatch, _state(path='tcp://192.0.2.12'), _state(media_width=29, media_length=90))
+    original = routes._printer_of
+    monkeypatch.setattr(routes, '_printer_of', lambda state: (_ for _ in ()).throw(devices.OtherPrinterOnly())
+                        if state['path'] == 'tcp://192.0.2.12' else original(state))
+    assert client.get(PRINTERS_URL).get_json()['printers'][0]['label'] == '29x90'
+    assert outcome(client, _print(client, (306, 991))) == ('printed', '')
+    assert labels_printed[0][0] == '29x90'
+
+
+def test_a_printer_without_a_model_is_named_by_its_address(client, monkeypatch):
+    _reports(monkeypatch, _state(model=None, errors=['No answer']))
+    assert [p['name'] for p in client.get(PRINTERS_URL).get_json()['printers']] == [NETWORK]
+
+
+def test_a_picture_across_a_die_cut_label_is_turned_to_fill_it(client, labels_printed, monkeypatch):
+    # Drawn for a label of the other way round, e.g. Fridge Assistant's own
+    _reports(monkeypatch, _state(media_width=29, media_length=90))
+    assert outcome(client, _print(client, (991, 306))) == ('printed', '')
+    [(_, label)] = labels_printed
+    printed = io.BytesIO()
+    label.generate().save(printed, 'PNG')
+    # Turned with the picture, which fills it as drawn
+    assert Image.open(printed).size == (991, 306)
+
+
+def test_the_print_takes_the_printer_settings_not_the_form(client, labels_printed, monkeypatch):
+    assert outcome(client, _print(client, (696, 1302), cut='bogus', fast_printing='1')) == ('printed', '')
+    assert labels_printed[0][1].fast is False
 
 
 def test_fridge_assistant_prints_its_picture(client, labels_printed, monkeypatch):
@@ -142,6 +235,8 @@ def test_fridge_assistant_names_the_printer(client, labels_printed, monkeypatch)
     ({'file': (_png((696, 1302)), 'label.png'), 'printer': 'zebra'}, 404, 'No printer of this name'),
     ({'file': (_png((696, 1302)), 'label.png'), 'copies': '0'}, 400, 'copies must be 1 to 100'),
     ({'file': (_png((696, 1302)), 'label.png'), 'copies': 'two'}, 400, 'copies must be 1 to 100'),
+    ({'file': (_png((696, 1302)), 'label.png'), 'copies': '\u00b2'}, 400, 'copies must be 1 to 100'),
+    ({'file': (_png((696, 1302)), 'label.png'), 'copies': '101'}, 400, 'copies must be 1 to 100'),
 ])
 def test_fridge_assistant_is_told_why_it_is_refused(client, labels_printed, form, status, error):
     response = client.post(PRINT_URL, data=form, content_type='multipart/form-data')

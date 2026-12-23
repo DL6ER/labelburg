@@ -127,6 +127,12 @@ def test_every_request_but_the_webhook_may_be_refused_without_the_password():
                 assert operation['security'] == [{'webhookPassword': []}]
                 continue
             assert 'security' not in operation, (method, path)
+            if '/fridge-assistant/' in path:
+                # Answered as Fridge Assistant reads it
+                for status in ('401', '429'):
+                    assert operation['responses'][status]['content']['application/json']['schema'] == {
+                        '$ref': '#/components/schemas/FridgeAssistantAnswer'}, (method, path)
+                continue
             assert operation['responses']['401'] == {'$ref': '#/components/responses/PasswordRequired'}, (method, path)
             assert operation['responses']['429'] == {'$ref': '#/components/responses/TooManyTries'}, (method, path)
 

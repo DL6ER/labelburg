@@ -4961,7 +4961,7 @@
     "/labeldesigner/api/fridge-assistant/printers": {
       "get": {
         "summary": "Printers for Fridge Assistant",
-        "description": "What Fridge Assistant asks its label printer add-on for, with `/labeldesigner/api/fridge-assistant` as the address of the add-on: each printer of the label designer with the size of the label in it in pixels, which Fridge Assistant draws its label for. The one the label designer starts with comes first and is the default. A die-cut label is told as printed, across the tape first; on endless tape a label is as long as Fridge Assistant's own label of 54 x 101 mm is in proportion. The resolution is that of the quality set for the printer. With `LABELBURG_PASSWORD` set, Fridge Assistant sends it in the address, `http://labelburg:<password>@<host>:8013/...`; a refusal is answered as Fridge Assistant reads it, `{\"ok\": false, \"error\": \"Wrong or missing password\"}`.",
+        "description": "What Fridge Assistant asks its label printer add-on for, with `/labeldesigner/api/fridge-assistant` as the address of the add-on: each printer of the label designer with the size of the label in it in pixels, which Fridge Assistant draws its label for. The one the label designer starts with comes first and is the default. A die-cut label is told as printed, across the tape first; on endless tape a label is as long as Fridge Assistant's own label of 54 x 101 mm is in proportion. The resolution is that of the quality set for the printer. Where the printers take longer than 5 s to answer, e.g. while the label designer looks for printers, they are told as last answered, within the 8 s Fridge Assistant waits. With `LABELBURG_PASSWORD` set, Fridge Assistant sends it in the address, `http://labelburg:<password>@<host>:8013/...`; a refusal is answered as Fridge Assistant reads it, `{\"ok\": false, \"error\": \"Wrong or missing password\"}`.",
         "operationId": "fridgeAssistantPrinters",
         "parameters": [],
         "responses": {
@@ -5026,13 +5026,53 @@
             }
           },
           "401": {
-            "$ref": "#/components/responses/PasswordRequired"
+            "description": "Wrong or missing password, as Fridge Assistant reads it: `{\"ok\": false, \"error\": \"Wrong or missing password\"}`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "`Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The printers could not be listed, the log of the server names the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
           },
           "429": {
-            "$ref": "#/components/responses/TooManyTries"
+            "description": "Five wrong passwords from this address within a minute, `error` is `Too many tries. Try again in a minute.`",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until it may be tried again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
           },
           "503": {
-            "description": "Another label is being saved, try again.",
+            "description": "Another label is being saved, or the printers did not answer within 5 s and were never told before, e.g. just after the start while the label designer looks for printers. The same request may succeed later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5102,7 +5142,22 @@
             }
           },
           "401": {
-            "$ref": "#/components/responses/PasswordRequired"
+            "description": "Wrong or missing password, as Fridge Assistant reads it: `{\"ok\": false, \"error\": \"Wrong or missing password\"}`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "`Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
           },
           "403": {
             "description": "Sent by a browser from another website.",
@@ -5115,7 +5170,17 @@
             }
           },
           "404": {
-            "description": "No printer of this name, or none that can print here.",
+            "description": "No printer of this name, or none that can print here: without a name, the first one that can is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The printers could not be listed, the log of the server names the reason.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5125,7 +5190,22 @@
             }
           },
           "429": {
-            "$ref": "#/components/responses/TooManyTries"
+            "description": "Five wrong passwords from this address within a minute, `error` is `Too many tries. Try again in a minute.`",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until it may be tried again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
           },
           "503": {
             "description": "The line of the printer is full, or its waiting jobs hold too many large images, `error` says which. The same request may succeed later.",
