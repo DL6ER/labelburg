@@ -25,6 +25,7 @@ from PIL import Image
 from werkzeug.datastructures import FileStorage
 from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from . import drivers
+from . import kept as kept_labels
 from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resolution_problem, transports, usbip
 from .drivers.devices import flock_within, look_again
 from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICTURE_NOT_MADE, Drawn, PrinterQueue, clear_demo_pictures, configured_printers, cut_shortest, demo_picture, device_state,
@@ -1677,11 +1678,11 @@ def _saved_lines(data: dict) -> list:
     return text if isinstance(text, list) else []
 
 
-def _saved_response(respond, failure: str):
-    """respond(data, image_bytes) for the saved label the request names and
-    the content of its image, else why there is none: failure where it
-    cannot be read."""
-    name = _requested_name()
+def _saved_response(respond, failure: str, name: str | None = None):
+    """respond(data, image_bytes) for the saved label name, else the one the
+    request names, and the content of its image, else why there is none:
+    failure where it cannot be read."""
+    name = name or _requested_name()
     if not name:
         return _fail('No name specified', 400)
     try:
@@ -1812,7 +1813,7 @@ def _stored_as_printed(data: dict, device: str, model: str) -> tuple[dict, dict]
 
 
 def _print_stored_label(data: dict, image_dir: str, image_bytes: bytes | None = None, blanks: dict[str, str] | None = None,
-                        return_format=None, named: bool = False, with_list: bool = False):
+                        return_format=None, named: bool = False, with_list: bool = False, source: str = 'api'):
     """Print a stored label whose image is in image_dir, or image_bytes where
     it was read with the label, like /api/print, of a saved one (named) kept
     with the name it is saved under. With blanks, they fill the blanks
@@ -1829,7 +1830,7 @@ def _print_stored_label(data: dict, image_dir: str, image_bytes: bytes | None = 
     except Exception as e:
         return _refused('Print job', e, refusals.PRINT_FAILED)
     return _print_job(printer, data, {}, print_count, collate, high_res, fast, return_format or _requested('return_format'),
-                      named=data.get('name') if named else None, listed=listed, image_dir=image_dir, image_bytes=image_bytes)
+                      named=data.get('name') if named else None, listed=listed, source=source, image_dir=image_dir, image_bytes=image_bytes)
 
 
 def _requested_list():
@@ -1861,7 +1862,7 @@ def _stored_job(data: dict) -> tuple[PrinterQueue, dict, bool, bool]:
 
 def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, collate: bool, high_res: bool, fast: bool,
                return_format, named: str | None = None, listed: list | None = None, picture: bool = False,
-               counted: str | None = None, **stored):
+               counted: str | None = None, source: str = 'api', **stored):
     """Queue print_count copies of the label, of each of its images, see
     _copies(), to be printed. stored tells where the image of a stored label
     is, see load_label_images(). named is the saved label printed, kept with
@@ -1915,7 +1916,7 @@ def _print_job(printer: PrinterQueue, data: dict, files, print_count: int, colla
               **({'counters': started, 'counted': counted} if started else {}),
               'copies': print_count, 'collate': collate, 'sizes': [size for _, size in kept], 'dates': _dates_set(),
               'image_colors': colors, **({'list': kept_list} if kept_list else {})}
-    return _queued(printer, run=_noting_sheet(printer, len(order)), title=title, source=_job_source('api'), labels=len(order), recipe=recipe,
+    return _queued(printer, run=_noting_sheet(printer, len(order)), title=title, source=_job_source(source), labels=len(order), recipe=recipe,
                    images=[copy for copy, _ in kept], drawn=drawn, return_format=return_format, job_id=job_id, staged=staged, picture=picture,
                    not_queued=taken.give_back if taken else None)
 
@@ -4570,22 +4571,26 @@ def _blank_names(data: dict) -> list[str]:
     return names
 
 
-def _request_field(name: str) -> str | None:
+def _request_field(name: str, body: dict | None = None, joined=None) -> str | None:
     """The request field named like a blank, as text, from the form or query or
     else a JSON body; dots reach into objects, in a form as brackets, e.g.,
-    stock_entry[best_before_date]. None where it is missing or no text or number."""
+    stock_entry[best_before_date]. None where it is missing or no text or number.
+    With body, of that object only, and joined(name, values) writes a list."""
     keys = name.split('.')
-    form = _address_or_form()
-    for key in (name, keys[0] + ''.join(f'[{key}]' for key in keys[1:])):
-        if key in form:
-            return form[key]
-    body = _json_body()
+    if body is None:
+        form = _address_or_form()
+        for key in (name, keys[0] + ''.join(f'[{key}]' for key in keys[1:])):
+            if key in form:
+                return form[key]
+        body = _json_body()
     if name in body:
         value = body[name]
     else:
         value = body
         for key in keys:
             value = value.get(key) if isinstance(value, dict) else None
+    if joined and isinstance(value, list):
+        return joined(name, value)
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         return None
     return str(value)
@@ -5092,3 +5097,44 @@ def homebox(name: str | None = None):
         return _refused('Print job', e, refusals.PRINT_FAILED)
     return _queued(printer, run=_noting_sheet(printer, 1), title=_job_title({'name': name}, drawn), source=_job_source('homebox'),
                    labels=1, recipe=_image_recipe([label], high_res, fast), images=[label.image], drawn=drawn, not_queued=taken.give_back)
+
+
+# --- Kept ---------------------------------------------------------------------
+# Kept's label webhook posts the data of a thing, container or place as JSON.
+# Its name is a field of the body, so the saved label is named in the path.
+@bp.route('/api/kept/<name>', methods=['POST'])
+def kept_print(name: str):
+    """Print the saved label name with its blanks filled from what Kept's
+    label webhook sends, copies as Kept asks. A test of the webhook checks
+    the label as it would print and prints nothing."""
+    try:
+        # Its numbers as written, e.g. a quantity of 2.50
+        body = json.loads(request.get_data(cache=True), parse_int=_Written, parse_float=_Written)
+    except (ValueError, RecursionError):
+        body = None
+    if not isinstance(body, dict):
+        return _refused('Kept label', ValueError(kept_labels.NOT_JSON), refusals.INVALID_INPUT)
+
+    def respond(data, image_bytes):
+        try:
+            copies = kept_labels.copies(_as_numbers(body.get('copies')), _max_count(data.get('label_size')))
+        except ValueError as e:
+            return _refused('Kept label', e, refusals.INVALID_INPUT)
+        data['print_count'] = copies
+        filled = {name: value for name in _blank_names(data)
+                  if (value := _request_field(name, body, kept_labels.joined)) is not None}
+        if body.get('test') is not True:
+            return _print_stored_label(data, _get_repo_dir(), image_bytes, filled, named=True, source='kept')
+        try:
+            printer, placed, _, _ = _stored_job({**data, 'blanks': _with_blanks(data, filled)})
+            _check_print_count(copies, placed['label_size'])
+        except Exception as e:
+            return _refused('Kept label', e, refusals.PRINT_FAILED)
+        if full := print_queue.full(printer.device_specifier):
+            return _line_full(printer, full)
+        try:
+            _preview_label(data, _get_repo_dir(), image_bytes, False, True, filled)
+        except Exception as e:
+            return _preview_refused(e)
+        return {'success': True, 'printed': False, 'label': name}
+    return _saved_response(respond, 'Failed to load file', name)

@@ -69,7 +69,7 @@ Their labels and connections: [Printers](docs/printers.md).
 - **Everywhere:** on phones too, installed like an app, in dark mode.
 - **Several printers:** on USB, the network or Bluetooth, most found by themselves, the others added in the Settings.
 - **[Scan to print](docs/scan.md):** a barcode scanner or the camera prints a label for each code.
-- **Other programs:** [Grocy](docs/grocy.md), [Homebox](docs/homebox.md), [Part-DB](docs/part-db.md), [Bambuddy](docs/bambuddy.md), [Home Assistant](docs/home-assistant.md), [Paperless-ngx](docs/paperless.md) and [AI assistants](docs/mcp.md) print through Labelburg.
+- **Other programs:** [Grocy](docs/grocy.md), [Homebox](docs/homebox.md), [Kept](docs/kept.md), [Part-DB](docs/part-db.md), [Bambuddy](docs/bambuddy.md), [Home Assistant](docs/home-assistant.md), [Paperless-ngx](docs/paperless.md) and [AI assistants](docs/mcp.md) print through Labelburg.
 
 All features in detail, with screenshots: [Features](docs/features.md).
 

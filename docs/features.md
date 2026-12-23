@@ -14,7 +14,7 @@ What the label designer does, in detail.
 - **Several printers:** use several printers at once, each with a name of your choice and the same settings in every browser, or try everything without a printer on the demo printer, as any printer Labelburg supports.
 - **Password:** an optional password for a shared network, see [Setup](setup.md#password).
 - **Scan to print:** hold a code under a barcode scanner or the camera and its label prints, see [Scan to print](scan.md).
-- **Other programs:** e.g., [Grocy](grocy.md), [Homebox](homebox.md), [Part-DB](part-db.md) and [Bambuddy](bambuddy.md) can print their labels through Labelburg, [Home Assistant](home-assistant.md) prints yours from a button, an NFC tag or by voice, labels with the next archive serial number for [Paperless-ngx](paperless.md) stick on your paper documents, and [AI assistants](mcp.md) can find, fill in and print your labels for you.
+- **Other programs:** e.g., [Grocy](grocy.md), [Homebox](homebox.md), [Kept](kept.md), [Part-DB](part-db.md) and [Bambuddy](bambuddy.md) can print their labels through Labelburg, [Home Assistant](home-assistant.md) prints yours from a button, an NFC tag or by voice, labels with the next archive serial number for [Paperless-ngx](paperless.md) stick on your paper documents, and [AI assistants](mcp.md) can find, fill in and print your labels for you.
 
 ## More about the label designer
 

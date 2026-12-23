@@ -4958,6 +4958,163 @@
         }
       }
     },
+    "/labeldesigner/api/kept/{name}": {
+      "post": {
+        "summary": "Print a saved label for Kept",
+        "description": "The label webhook of Kept: the saved label `name` with its blanks filled from the fields Kept sends, named like them, e.g. `[name]`, `[short_code]`, `[label_url]` for the QR code, `[location.name]` or `[details.brand]`: dots reach into objects, `path` is written with ` / ` between its parts, other lists with commas. `copies` is the number of labels. Kept's own name of a thing is `[name]` here, the saved label is named in the path. The label is printed as `/labeldesigner/api/repository/print` prints it, on the printer of `printer` in the query, else the configured one. A test of the webhook (`\"test\": true`) is refused as the print would be, and prints nothing.",
+        "operationId": "keptPrint",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "Name of the saved label, with or without `.json`, e.g. `Kept`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "printer",
+            "in": "query",
+            "description": "Printer to use, as for `/labeldesigner/api/repository/print`. Default: `PRINTER_PRINTER`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Name of the thing, container or place."
+                  },
+                  "short_code": {
+                    "type": "string",
+                    "description": "Its short ID, e.g. `K7D2QX`."
+                  },
+                  "label_url": {
+                    "type": "string",
+                    "description": "What the QR code of the label opens."
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "thing",
+                      "container",
+                      "place"
+                    ]
+                  },
+                  "path": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Where it is, the location first."
+                  },
+                  "location": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "details": {
+                    "type": "object"
+                  },
+                  "copies": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "How many labels to print, at most `PRINT_MAX_COUNT`. Default: 1."
+                  },
+                  "test": {
+                    "type": "boolean",
+                    "description": "A test of the webhook: the label is checked as it would print, nothing is printed."
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted: the job waits in the line of its printer, or prints at once if the line is empty. `success` tells that the job was accepted, not that it printed: read the outcome from `/labeldesigner/api/queue/{job_id}`. For a test, `printed` is false.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/QueuedAnswer"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Result"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No JSON object, `copies` no whole number or more than `PRINT_MAX_COUNT`, or the label could not be made, `message` says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "404": {
+            "description": "No saved label of this name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          },
+          "500": {
+            "description": "The request was refused, `message` says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The line of the printer is full, or its waiting jobs hold too many large images, `message` says which. The same request may succeed later. Also when another label was being saved or deleted for longer than 10 seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/labeldesigner/api/openapi.json": {
       "get": {
         "summary": "This description of the API",
