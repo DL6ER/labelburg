@@ -2,6 +2,8 @@
 // as the API stores them, previews and printing. The requests are those the
 // API documents in openapi.json.
 
+import { printersIn, keptPrinter, firstPrinter, jobEnd } from './printing.js';
+
 export const C = window.DESIGNER_CONFIG;
 export const BASE = C.base;
 export const API = BASE + '/api';
@@ -979,7 +981,6 @@ export function detectTape() {
 export const tapeState = () => JSON.stringify([S.tape, S.tapeAssumed, S.tapeUnknown, S.printer && S.printer.path, S.printer && S.printer.model, shownColors()]);
 
 // The printers of a status, a status of one printer alone lists none
-const printersIn = data => Array.isArray(data.printers) ? data.printers : [data];
 // The printers shown at path, the one chosen first: it may be missing from
 // the list, and several may share a path, e.g. demo printers
 export const byPath = path => [S.printer, ...S.printers].filter(o => o && o.path === path);
@@ -1048,8 +1049,8 @@ export async function refreshPrinters(look = false) {
         const shown = S.printer, last = load(own('designer_next_printer'), null);
         const want = load(own('designer_printer'), null) || (shown && shown.path) || (last && last.path) || null;
         // Several simulators share a path, the one shown keeps its name
-        const name = [shown, last].find(o => o && o.path === want);
-        let kept = want && (printers.find(p => p.path === want && (!name || p.name === name.name)) || printers.find(p => p.path === want));
+        const { kept: found, gone: name } = keptPrinter(printers, want, [shown, last]);
+        let kept = found;
         if (!kept && name) {
             // What it told of its roll, tape and battery is old, a weak Wi-Fi is told still, see devices.hint()
             kept = Object.assign({}, name, { status_type: 'Error', errors: ['The printer does not answer'], job: undefined, missing: true,
@@ -1061,7 +1062,7 @@ export async function refreshPrinters(look = false) {
         S.printerHints = Array.isArray(data.hints) ? data.hints : [];
         // Label printers found that Labelburg cannot print on, see settings.js
         S.unknownPrinters = Array.isArray(data.unknown) ? data.unknown : [];
-        S.printer = kept || printers.find(p => p.path === data.selected) || printers[0] || null;
+        S.printer = kept || firstPrinter(printers, data.selected);
         if (S.printer && !S.printer.missing) {
             const { path, name: shownName, model, tape, settings } = S.printer;
             storeQuiet(own('designer_next_printer'), { path, name: shownName, model, tape, settings });
@@ -1442,8 +1443,6 @@ async function sendJob(entry, printer, request, onDone, onAccepted = null, turn 
 // moves on and ends; followJobs() reads them all
 const followed = new Map();
 let followTimer = 0, followReading = false;
-// A job read longer ago may have printed since, e.g. while the tab was hidden
-const SEEN_FRESH = 5000;
 export const followsLine = path => [...followed.keys()].some(e => e.path === path);
 
 // Follows the job of entry ({ job, start, seen, seenAt, path }) until it is
@@ -1483,16 +1482,9 @@ async function askJob(entry) {
     try {
         const r = await fetch(API + '/queue/' + encodeURIComponent(entry.job));
         const data = await r.json().catch(() => ({}));
-        if (r.status === 404) {
-            const stale = !(Date.now() - (entry.seenAt || 0) < SEEN_FRESH);
-            if (!data.start || data.start === entry.start) endJob(entry, 'unknown', 'Its outcome is no longer known');
-            else if (entry.seen === 'printing' || stale) endJob(entry, 'unknown', 'The label designer was restarted while it printed');
-            else endJob(entry, 'failed', 'The label designer was restarted before it printed');
-        } else if (data.state === 'printed') endJob(entry, 'printed');
-        else if (data.state === 'failed' || data.state === 'removed') endJob(entry, 'failed', data.message || 'It was not printed');
-        else if (data.state === 'unknown') endJob(entry, 'unknown', data.message);
+        const end = jobEnd(r.status, data, entry);
+        if (end) endJob(entry, ...end);
         else if (data.state) sawJob(entry, data.state);
-        else if (entry.seen === 'failed') endJob(entry, 'failed', 'It was not printed');
     } catch (e) {
         // The next one asks again, unless the answer told the outcome already
         if (entry.seen === 'failed') endJob(entry, 'failed', 'It was not printed');

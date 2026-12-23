@@ -52,7 +52,7 @@ THREADS_INHERIT_CONTEXT = bool(getattr(sys.flags, 'thread_inherit_context', 0))
 # Where a job comes from in plain words, and how it was sent for a hover text
 SOURCES = {'designer': ('', ''), 'api': ('another program', 'Sent over the API'), 'homebox': ('Homebox', ''), 'kept': ('Kept', ''),
            'webhook': ('another program', 'Sent over the webhook'), 'mcp': ('an AI assistant', 'Sent over MCP'), 'calibration': ('', ''),
-           'feed': ('', '')}
+           'feed': ('', ''), 'fridge_assistant': ('Fridge Assistant', '')}
 
 
 class Full(Exception):

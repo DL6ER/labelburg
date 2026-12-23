@@ -8,7 +8,7 @@ import {
     savedItem, demoItem, itemDesign, thumbUrl, drawThumb, preview, defaults, blanksOf, fieldType, blankChoices, valuesNow,
     printJob, entryName, saveLabel, loadSaved, postJSON, post, openLayer, closeLayer, templateOf, dateFormat, baseDesign, setWide, originOf, savedNow,
     sheetNote, untold, loadPrinted, keptSub, printKeptAgain, announceKept, keptLabel, IMAGE_GONE, blankRequest, isPaper, takesSheets, maxCopies, onTape,
-    previewImg, showPreview, savedOf
+    previewImg, showPreview, savedOf, BASE
 } from './core.js';
 import { perCopyOf } from './media.js';
 import { paperLine, openSheet, sheetShown, chosenSheet } from './sheet.js';
@@ -430,7 +430,7 @@ async function showDetail(item, values = null, hand = {}) {
         ctx.openEditor({ title: item.kind === 'look' ? typedLines()[0] || item.title : item.title, design, values, origin });
     };
     if (saved) {
-        $('#tplLinks').onclick = () => linksPanel(item, work.design);
+        $('#tplLinks').onclick = () => linksPanel(item);
         $('#tplTags').onclick = () => tagsPanel(item);
         $('#tplRemove').onclick = () => removeLabel(item);
     }
@@ -463,20 +463,18 @@ function blankField(item, name, value, i) {
 
 // --- Links, tags and removing a saved label --------------------------------------------
 
-function linksPanel(item, design) {
+// The print link opens a page of its own that prints the label with one tap
+function linksPanel(item) {
     const box = $('#tplMore');
-    const blanks = blanksOf(design);
-    const url = `${location.origin}${location.pathname}#fill/${encodeURIComponent(item.id)}`;
-    const sample = !blanks.length ? '' : fieldType({ design }, blanks[0]) === 'choice' ? blankChoices({ design }, blanks[0])[0] || '' : blanks[0] === 'What' ? 'Chili' : 'Example';
-    const example = blanks.length ? `${url}?${encodeURIComponent(blanks[0])}=${encodeURIComponent(sample)}` : url;
+    const url = `${location.origin}${BASE}/print/${encodeURIComponent(item.id)}`;
     const sticker = setWide(Object.assign(baseDesign(S.tape), {
         print_type: 'qrcode_text', code_text: url, qrcode_size: '12', margin_left: '30', margin_right: '30',
         text: [L('Scan to print a', 56, false, 'left'), L(item.title + ' label', 84, true, 'left')]
     }), true);
     box.innerHTML = `<div class="tpl-panel" id="tplLinksBox"><h4>Use from anywhere</h4>
-        <label class="k" for="tplLink">Link${blanks.length ? `, <b>?${esc(blanks[0])}=...</b> fills in a blank` : ''}</label>
-        <span class="row"><input class="in" id="tplLink" readonly value="${esc(example)}"><button class="btn soft sm" type="button" id="tplCopy">Copy</button></span>
-        <p class="muted small">For bookmarks, NFC tags and Stream Deck buttons; on the phone "Add to Home screen" opens straight into this label.</p>
+        <label class="k" for="tplLink">Print link</label>
+        <span class="row"><input class="in" id="tplLink" readonly value="${esc(url)}"><button class="btn soft sm" type="button" id="tplCopy">Copy</button></span>
+        <p class="muted small">Open it on a phone and tap Print.</p>
         <div class="tpl-shot small"><img alt="Sticker" id="tplSticker"></div>
         <button class="btn soft sm" type="button" id="tplPrintSticker">${icon('printer')}Print the QR sticker</button>
         <p class="muted small">With a barcode scanner or the camera, each code scanned is filled into this label and printed.</p>

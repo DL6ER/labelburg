@@ -875,6 +875,11 @@ function connections() {
             note: kept ? '' : 'Save a label as "Kept" first.',
         },
         {
+            name: 'Fridge Assistant', doc: 'docs/fridge-assistant.md',
+            what: 'Fridge Assistant in Home Assistant prints its stickers here, made for the label in your printer.',
+            rows: [['Label Printer add-on URL', `${signed}/api/fridge-assistant`]],
+        },
+        {
             name: 'Paperless-ngx', doc: 'docs/paperless.md',
             what: 'Labels with the next archive serial number (ASN), to stick on paper before it is scanned. Each label gets the next free number.',
             rows: [['Print three ASN labels', `curl -X POST${C.password ? ' -H "Authorization: Bearer <password>"' : ''} '${root}/api/demos/print?id=${asn}&print_count=3'`]],

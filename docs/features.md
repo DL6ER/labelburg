@@ -13,8 +13,9 @@ What the label designer does, in detail.
 - **Easy to use:** a preview that shows the label as it will come out, templates that show the text you type in them, search, undo and dark mode. It works on phones and can be installed like an app, which on Android also takes pictures, PDFs and links from the share menu.
 - **Several printers:** use several printers at once, each with a name of your choice and the same settings in every browser, or try everything without a printer on the demo printer, as any printer Labelburg supports.
 - **Password:** an optional password for a shared network, see [Setup](setup.md#password).
+- **Print link:** a saved label has a link to a small page of its own with its preview, its blanks and one Print button, e.g., for the home screen of a phone or an NFC tag. Choose the label under Templates, then "Use from anywhere". Opening the link never prints, and `?Box=3` at its end fills in the blank "Box".
 - **Scan to print:** hold a code under a barcode scanner or the camera and its label prints, see [Scan to print](scan.md).
-- **Other programs:** e.g., [Grocy](grocy.md), [Homebox](homebox.md), [Kept](kept.md), [Part-DB](part-db.md) and [Bambuddy](bambuddy.md) can print their labels through Labelburg, [Home Assistant](home-assistant.md) prints yours from a button, an NFC tag or by voice, labels with the next archive serial number for [Paperless-ngx](paperless.md) stick on your paper documents, and [AI assistants](mcp.md) can find, fill in and print your labels for you.
+- **Other programs:** e.g., [Grocy](grocy.md), [Homebox](homebox.md), [Kept](kept.md), [Part-DB](part-db.md), [Bambuddy](bambuddy.md) and [Fridge Assistant](fridge-assistant.md) can print their labels through Labelburg, [Home Assistant](home-assistant.md) prints yours from a button, an NFC tag or by voice, labels with the next archive serial number for [Paperless-ngx](paperless.md) stick on your paper documents, and [AI assistants](mcp.md) can find, fill in and print your labels for you.
 
 ## More about the label designer
 
