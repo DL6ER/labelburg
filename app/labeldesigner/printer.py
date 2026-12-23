@@ -2,6 +2,7 @@
 detection of printers. What depends on the protocol of a printer is in its
 driver (drivers/)."""
 
+import copy
 import collections
 import concurrent.futures
 import contextlib
@@ -855,9 +856,26 @@ def device_state(device: str, model: str) -> dict:
     return state
 
 
+# The status get_ptr_status() told last
+_last_told = None
+
+
 def get_ptr_status(config: Config, added=()):
     """The status of the printers: the configured or detected ones, then the
     ones added in the Settings, added as (model, device, name)."""
+    global _last_told
+    status = _ptr_status(config, added)
+    # Kept as told: the routes add to the status they answer with
+    _last_told = copy.deepcopy(status)
+    return status
+
+
+def last_ptr_status() -> dict | None:
+    """The status get_ptr_status() told last, None before it told one."""
+    return copy.deepcopy(_last_told)
+
+
+def _ptr_status(config: Config, added=()):
     # Simple in-memory cache for detected printers
     global _last_scan_ts, _scan_began, _searches_listed, _cached_printers, _cached_hints, _cached_unknown
 

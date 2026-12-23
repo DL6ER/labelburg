@@ -4958,6 +4958,268 @@
         }
       }
     },
+    "/labeldesigner/api/fridge-assistant/printers": {
+      "get": {
+        "summary": "Printers for Fridge Assistant",
+        "description": "What Fridge Assistant asks its label printer add-on for, with `/labeldesigner/api/fridge-assistant` as the address of the add-on: each printer of the label designer with the size of the label in it in pixels, which Fridge Assistant draws its label for. The one the label designer starts with comes first and is the default. A die-cut label is told as printed, across the tape first; on endless tape a label is as long as Fridge Assistant's own label of 54 x 101 mm is in proportion. The resolution is that of the quality set for the printer. Where the printers take longer than 5 s to answer, e.g. while the label designer looks for printers, they are told as last answered, within the 8 s Fridge Assistant waits. With `LABELBURG_PASSWORD` set, Fridge Assistant sends it in the address, `http://labelburg:<password>@<host>:8013/...`; a refusal is answered as Fridge Assistant reads it, `{\"ok\": false, \"error\": \"Wrong or missing password\"}`.",
+        "operationId": "fridgeAssistantPrinters",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The printers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "printers"
+                  ],
+                  "properties": {
+                    "printers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "default",
+                          "connected",
+                          "native_px",
+                          "dpi",
+                          "label"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "description": "Name of the printer, as the label designer names it, followed by its address where several printers have the name."
+                          },
+                          "default": {
+                            "type": "boolean",
+                            "description": "Whether the label designer starts with this printer."
+                          },
+                          "connected": {
+                            "type": "boolean",
+                            "description": "Always true: the queue of the printer holds the label until it prints."
+                          },
+                          "native_px": {
+                            "type": "array",
+                            "items": {
+                              "type": "integer"
+                            },
+                            "minItems": 2,
+                            "maxItems": 2,
+                            "description": "Width and height of the label in pixels, the width across the tape."
+                          },
+                          "dpi": {
+                            "type": "integer",
+                            "description": "Resolution of the label."
+                          },
+                          "label": {
+                            "type": "string",
+                            "description": "Label size of the tape in the printer, as `label_size` names it."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong or missing password, as Fridge Assistant reads it: `{\"ok\": false, \"error\": \"Wrong or missing password\"}`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "`Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The printers could not be listed, the log of the server names the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Five wrong passwords from this address within a minute, `error` is `Too many tries. Try again in a minute.`",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until it may be tried again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another label is being saved, or the printers did not answer within 5 s and were never told before, e.g. just after the start while the label designer looks for printers. The same request may succeed later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/fridge-assistant/print": {
+      "post": {
+        "summary": "Print a label of Fridge Assistant",
+        "description": "What Fridge Assistant sends its label printer add-on to print: the picture it drew for the label of the printer, `copies` times, on the printer it names, else the one the label designer starts with. A picture of another size is fitted to the label. The quality, the cutting and which end leaves first are as set for the printer. Answered as Fridge Assistant reads it: `ok`, else the reason in `error`.",
+        "operationId": "fridgeAssistantPrint",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The label as a picture, e.g. PNG."
+                  },
+                  "copies": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 1,
+                    "description": "How many to print."
+                  },
+                  "printer": {
+                    "type": "string",
+                    "description": "Name of the printer as `/labeldesigner/api/fridge-assistant/printers` tells it, or its address."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted: the job waits in the line of its printer, or prints at once if the line is empty, with `job` and the other fields of `QueuedAnswer`. Read the outcome from `/labeldesigner/api/queue/{job_id}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No picture in `file`, `copies` not a whole number from 1 to `PRINT_MAX_COUNT`, or the printer cannot print the label, `error` says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong or missing password, as Fridge Assistant reads it: `{\"ok\": false, \"error\": \"Wrong or missing password\"}`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "`Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sent by a browser from another website.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No printer of this name, or none that can print here: without a name, the first one that can is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The printers could not be listed, the log of the server names the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Five wrong passwords from this address within a minute, `error` is `Too many tries. Try again in a minute.`",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until it may be tried again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The line of the printer is full, or its waiting jobs hold too many large images, `error` says which. The same request may succeed later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/labeldesigner/api/openapi.json": {
       "get": {
         "summary": "This description of the API",
@@ -5140,6 +5402,23 @@
             "description": "`true` where the picture of what the job prints is kept, see `/labeldesigner/api/demo/{job_id}/picture.png`: for a job on the demo printer that asks for it (`picture=1`) while printed labels are kept."
           }
         }
+      },
+      "FridgeAssistantAnswer": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the job was accepted into the line of its printer, not that it printed."
+          },
+          "error": {
+            "type": "string",
+            "description": "Why it was refused, where `ok` is false."
+          }
+        },
+        "additionalProperties": true
       },
       "QueueJob": {
         "type": "object",
