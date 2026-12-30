@@ -3,6 +3,7 @@ DYMO's "LabelWriter 550 Series Printers Technical Reference Manual" (2021)
 lays it out, the status exchange after each label it waits for, the 32
 bytes of status, how the printers are recognized, and printing on USB and on
 the network."""
+import contextlib
 import json
 import socket
 import threading
@@ -14,7 +15,7 @@ import pytest
 from app.labeldesigner import drivers
 from app.labeldesigner.drivers import devices, dymo
 from app.labeldesigner.drivers.dymo import lw5, protocol
-from tests.helpers import make_client, outcome
+from tests.helpers import make_client, outcome, stop_serving
 from tests.printing.test_dymo import _Label
 from tests.printing.test_usb_jobs import Clock
 
@@ -518,7 +519,7 @@ class FakeNetworkLw5(Lw5):
         super().__init__(**kwargs)
         self.server = socket.create_server(('127.0.0.1', 0))
         self.port = self.server.getsockname()[1]
-        self.received = b''
+        self.received, self.taken = b'', []
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self):
@@ -527,7 +528,8 @@ class FakeNetworkLw5(Lw5):
                 conn, _ = self.server.accept()
             except OSError:
                 return
-            with conn:
+            self.taken.append(conn)
+            with conn, contextlib.suppress(OSError):
                 while data := conn.recv(65536):
                     self.received += data
                     self.feed(data)
@@ -538,7 +540,7 @@ class FakeNetworkLw5(Lw5):
                         conn.sendall(reply[10:])
 
     def close(self):
-        self.server.close()
+        stop_serving(self.server, *self.taken)
 
 
 @pytest.fixture

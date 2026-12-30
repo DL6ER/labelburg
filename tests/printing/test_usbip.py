@@ -16,7 +16,7 @@ from app.labeldesigner.drivers.brother import usb
 from app.labeldesigner.drivers.escpos import protocol as escpos
 from app.labeldesigner.drivers.vc500w import DRIVER as VC500W
 from app.labeldesigner.drivers.vc500w import protocol as vc500w
-from tests.helpers import make_client, outcome, within
+from tests.helpers import close_shared, make_client, outcome, within
 from tests.printing.test_vc500w import FakeVC500W
 from tests.printing.test_usb_jobs import COMPLETED, PHASE_CHANGE, PRINTING, REPLY, WAITING, status
 from tests.printing.usbip_host import QL1100_ID, VC500W_ID, FakeHost, SharedDevice, TricklingHost, config_descriptor
@@ -929,6 +929,26 @@ def test_status_request_sent_anew_late_still_goes_out(host, monkeypatch):
     while ql.received != b'\x1biS' and time.monotonic() < deadline:
         time.sleep(0.01)
     assert ql.received == b'\x1biS'
+
+
+def test_printers_are_closed_while_a_query_is_collected(host, monkeypatch):
+    # Python collects a query in a reference cycle at any time, also right after its printer was closed
+    query, close = backends.open_printer(host.address()), usbip.SharedPrinter.close
+
+    def closed(printer_):
+        close(printer_)
+        query.dispose()
+    monkeypatch.setattr(usbip.SharedPrinter, 'close', closed)
+    close_shared(usbip._printers)
+    assert usbip._printers == {} and query.dev.broken
+
+
+def test_printers_are_closed_while_another_thread_lets_the_last_one_go():
+    class Emptied(dict):
+        def __len__(self):
+            # As it was before the other thread took it out
+            return 1
+    close_shared(Emptied())
 
 
 def test_connection_that_failed_is_let_go_once_released(host):
