@@ -4,6 +4,7 @@ data), on the network and through a pseudo terminal in place of usblp, and
 printing and status through the label designer."""
 import base64
 import collections
+import errno
 import io
 import json
 import os
@@ -22,7 +23,7 @@ from app import create_app
 from app.labeldesigner import drivers, print_store, printer
 from app.labeldesigner.label import LabelOrientation
 from app.labeldesigner.label_names import LABELS
-from app.labeldesigner.drivers import devices, progress
+from app.labeldesigner.drivers import devices, progress, usbip
 from app.labeldesigner.drivers.brother import network
 from app.labeldesigner.drivers.brother import usb
 from app.labeldesigner.drivers.vc500w import image as vc_image
@@ -1399,6 +1400,38 @@ def test_a_printer_that_never_stops_sending_is_given_up():
         assert time.monotonic() - started < 3
     finally:
         host.close()
+
+
+def test_a_shared_printer_that_is_gone_while_it_is_opened_is_let_go():
+    device = SharedDevice(product=0x2112, device_id=VC500W_ID, interfaces=((7, 4), (7, 2)))
+    host = FakeHost(device)
+    try:
+        # Imported, but its first read fails
+        device.printer.close()
+        with pytest.raises(OSError):
+            vc500w.Connection(host.address())
+        assert usbip.key(host.address()) not in usbip._printers
+    finally:
+        host.close()
+
+
+def test_a_device_whose_first_read_fails_is_closed(monkeypatch):
+    # usblp opens a printer once only: left open, it would stay busy
+    master, slave = os.openpty()
+    closed = []
+    real = vc500w._Device.close
+
+    def failing(self, size):
+        raise OSError(errno.EIO, 'Input/output error')
+    monkeypatch.setattr(vc500w._Device, 'recv', failing)
+    monkeypatch.setattr(vc500w._Device, 'close', lambda self: closed.append(self) or real(self))
+    try:
+        with pytest.raises(OSError):
+            vc500w.Connection(os.ttyname(slave))
+        assert len(closed) == 1
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 def test_a_device_that_never_stops_sending_is_closed(monkeypatch):
