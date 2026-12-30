@@ -177,7 +177,8 @@ def test_what_the_label_designer_offers(model, half_cut):
 def test_tapes_of_each_print_head():
     assert [label.identifier for label in drivers.BROTHER.labels if drivers.BROTHER.fits(label, 'PT-P710BT')] == \
         ['pt6', 'pt9', 'pt12', 'pt18', 'pt24']
-    assert [label.identifier for label in drivers.BROTHER.labels if drivers.BROTHER.fits(label, 'PT-P910BT')] == ['18', 'pt36']
+    assert [label.identifier for label in drivers.BROTHER.labels if drivers.BROTHER.fits(label, 'PT-P910BT')] == \
+        ['18', 'pt3.5', 'pt6-360', 'pt9-360', 'pt12-360', 'pt24-360', 'pt36']
 
 
 def test_status_names_the_pt_p910bt_by_its_model_code():

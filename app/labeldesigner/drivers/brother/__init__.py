@@ -130,11 +130,13 @@ class BrotherRaster(Driver):
     def label_for(self, label_size, model):
         # A label of the same paper prints on the printer's own roll of it: on
         # a TD printer a label of another driver or a DK label, on a QL
-        # printer that of an RD roll
+        # printer that of an RD roll, on a P-touch printer the same TZe tape
         if model in labels_td.MODELS:
             return diecut.label_for(label_size, labels_td.LABELS, model, labels_td.DK_PAPERS)
         if label_size in labels_td.BY_ID:
             return diecut.label_for(label_size, tables.LABELS, model, labels_td.DK_PAPERS)
+        if label_size in tables.PTOUCH_LABELS:
+            return tables.tze_tape(label_size, model)
         return label_size
 
     def capabilities(self, model):

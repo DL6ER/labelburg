@@ -207,7 +207,7 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
             else:
                 im = im.point(lambda x: 0 if x < THRESHOLD else 255, mode='1')
 
-        tape = label.tape_size
+        tape = (label.told_width, label.tape_size[1])
         if alone:
             # Neither cut nor chain printed, as ptouch-print prints by default
             raster.add_alone(im, tape[0], label.feed_margin)

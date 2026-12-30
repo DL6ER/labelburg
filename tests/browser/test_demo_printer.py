@@ -58,6 +58,15 @@ def test_the_demo_printer_names_its_roll_without_a_warning(designer):
     assert designer.inner_text('.pp [data-p="0"] small') == 'Brother VC-500W, Ready, prints nothing, 9 mm color tape'
 
 
+def test_a_pt_p900_offers_its_tapes_from_narrow_to_wide(designer):
+    open_settings(designer)
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(MODEL, 'PT-P900W')
+    designer.wait_for_function("() => labelEditor.S.printers[0].model === 'PT-P900W'")
+    offered = designer.eval_on_selector_all('[data-card="0"] select[data-k="label_size"] option', 'os => os.map(o => o.textContent)')
+    assert offered[1:] == [f'{mm} mm (TZe tape)' for mm in ('3.5', '6', '9', '12', '18', '24', '36')]
+
+
 def test_the_demo_printer_offers_every_model(designer):
     open_settings(designer)
     assert designer.input_value(MODEL) == 'QL-800'

@@ -4,7 +4,7 @@ import pkgutil
 import pytest
 
 from app.labeldesigner import drivers
-from app.labeldesigner import tape
+from app.labeldesigner import printer_settings, tape
 from app.labeldesigner.label_names import label_size_problem
 from app.labeldesigner.tape import Tape
 
@@ -18,6 +18,43 @@ def test_dk_and_tze_tape_of_one_size_are_told_apart_by_the_model():
     assert tape.detect(reported('QL-800', 62, red_roll=False), '', '62') == Tape('62', assumed=False)
     # Without red_roll a QL-800 cannot tell whether its roll has red
     assert tape.detect(reported('QL-800', 62), '', '62').red_unknown
+
+
+@pytest.mark.parametrize('model', ['PT-P900', 'PT-P900W', 'PT-P950NW', 'PT-P910BT'])
+def test_every_tape_of_the_pt_p900_series_is_found_by_the_width_it_reports(model):
+    found = {width: tape.detect(reported(model, width), '', '62') for width in (4, 6, 9, 12, 18, 24, 36)}
+    # 3.5 mm tape is reported as 4
+    assert {width: t.id for width, t in found.items()} == {
+        4: 'pt3.5', 6: 'pt6-360', 9: 'pt9-360', 12: 'pt12-360', 18: '18', 24: 'pt24-360', 36: 'pt36'}
+    assert all(t.known for t in found.values())
+    # The PT-P750W is not offered 3.5 mm tape
+    assert tape.detect(reported('PT-P750W', 4), '', '62').unknown == '4 mm'
+    # Where it does not tell its tape, the default size being none it takes
+    assert tape.detect(reported(model, None), '', '62') == Tape('18', assumed=True)
+
+
+def test_tze_labels_go_on_the_tape_of_the_same_width_of_the_other_print_head():
+    assert [tape.same_paper(size, 'PT-P900W') for size in ('pt6', 'pt9', 'pt12', 'pt18', 'pt24', 'pt36', '18')] == \
+        ['pt6-360', 'pt9-360', 'pt12-360', '18', 'pt24-360', 'pt36', '18']
+    assert [tape.same_paper(size, 'PT-P750W') for size in ('pt6-360', '18', 'pt24-360', 'pt24')] == ['pt6', 'pt18', 'pt24', 'pt24']
+    # The PT-D460BT takes no tape wider than 18 mm
+    assert tape.same_paper('pt24-360', 'PT-D460BT') == 'pt24-360'
+    # A DK roll of the same width is another paper
+    assert tape.same_paper('12', 'PT-P900W') == '12'
+    t = tape.detect(reported('PT-P900W', 12), '', '62')
+    assert tape.on_tape({'label_size': 'pt12', 'orientation': 'rotated'}, t) == {'label_size': 'pt12-360', 'orientation': 'rotated'}
+    assert not tape.placed('pt12', t) and tape.placed('12', t)
+
+
+def test_labels_and_settings_with_18_keep_it_on_the_pt_p900_series():
+    assert tape.hand_set('18', 'PT-P900') == '18'
+    # One of the same tape set for the other print head counts as that of the printer
+    for size, model, taken in (('pt12', 'PT-P900W', 'pt12-360'), ('18', 'PT-P750W', 'pt18')):
+        assert printer_settings.checked({'label_size': size}, model) == {'label_size': size}
+        assert tape.hand_set(size, model) == taken
+    t = tape.detect(reported('PT-P900', 18), '', '62')
+    design = {'label_size': '18', 'orientation': 'standard'}
+    assert t.id == '18' and tape.on_tape(design, t) is design
 
 
 def test_a_label_the_printer_cannot_print_goes_on_its_tape_of_the_same_paper():

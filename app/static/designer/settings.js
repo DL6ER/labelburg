@@ -107,6 +107,7 @@ function sizeOptions(p, chosen) {
         ['Round', s => s.form === 'round_die_cut'], ['P-touch tape', s => isPtouch(s.id)], ['Color tape', s => isColorTape(s.id)]];
     return groups.map(([group, inGroup], i) => {
         const sizes = C.label_sizes.filter(s => inGroup(s) && offered(s) && (i === 0 || !measured(s)));
+        if (group === 'P-touch tape') sizes.sort((a, b) => a.tape[0] - b.tape[0]);
         return sizes.length ? `<optgroup label="${esc(group)}">${sizes.map(s => `<option value="${esc(s.id)}"${s.id === chosen ? ' selected' : ''}>${esc(sizeName(s.id))}</option>`).join('')}</optgroup>` : '';
     }).join('');
 }

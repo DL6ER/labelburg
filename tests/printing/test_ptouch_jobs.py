@@ -2,6 +2,7 @@
 them, the PT-E550W/P750W/P710BT reference and that of the PT-P900 series:
 https://download.brother.com/welcome/docp100064/cv_pte550wp750wp710bt_eng_raster_102.pdf
 https://download.brother.com/welcome/docp100407/cv_ptp900_eng_raster_102.pdf"""
+import packbits
 import pytest
 from PIL import Image
 
@@ -35,6 +36,23 @@ def test_pt_p900_series_prints_normally_without_bit_6_nor_media_type(model):
     convert(raster, [Image.new('1', (454, 4), 1)], 'pt36', rotate=0, half_cut=False)
     assert expanded_modes(raster.data) == [0x08]
     assert b'\x1b\x69\x7a\xcc\x00\x24\x00\x04\x00\x00\x00\x00\x00' in raster.data
+
+
+@pytest.mark.parametrize('model', ['PT-P900', 'PT-P900W', 'PT-P950NW', 'PT-P910BT'])
+@pytest.mark.parametrize('label_size, width, left, dots, right', [
+    # The pins of the left margin, print area and right margin (p. 20), 3.5 mm tape is told as 4 (p. 26)
+    ('pt3.5', 4, 248, 48, 264), ('pt6-360', 6, 240, 64, 256), ('pt9-360', 9, 219, 106, 235), ('pt12-360', 12, 197, 150, 213),
+    ('18', 18, 155, 234, 171), ('pt24-360', 24, 112, 320, 128), ('pt36', 36, 45, 454, 61)])
+def test_tapes_of_the_pt_p900_series_print_as_the_reference_places_them(model, label_size, width, left, dots, right):
+    raster = Raster(model)
+    convert(raster, [Image.new('1', (dots, 1), 0)], label_size, rotate=0, compress=True)
+    data = bytes(raster.data)
+    # TZe tape is told by its width alone, media type 00h without its flag (p. 33)
+    at = data.index(b'\x1b\x69\x7a')
+    assert data[at + 3:at + 7] == bytes([0xcc, 0x00, width, 0x00])
+    line = packbits.decode(data[data.index(b'\x47', data.index(b'\x4d\x02')) + 3:-1])
+    pins = ''.join(f'{byte:08b}' for byte in line)
+    assert pins == '0' * right + '1' * dots + '0' * left
 
 
 @pytest.mark.parametrize('model, counts, cuts', [
