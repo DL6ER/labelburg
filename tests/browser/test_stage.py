@@ -468,3 +468,30 @@ def test_a_saved_label_unchanged_is_saved_for_its_own_tape(designer, server):  #
     switch_to(designer, 1)
     assert designer.inner_text('#made').startswith('Made for 25 mm')
     assert saved_size(designer, '#save') == 'vc25'
+
+
+def test_the_printer_chip_tells_tube_from_tape(designer, server):  # noqa: F811
+    printers_are(designer, server, {'path': 'simulation', 'model': 'PT-P750W', 'name': 'Cables', 'media_width': 12, 'media_length': 0, 'media_type': 'Heat-Shrink Tube (HS 2:1)'})
+    assert '11.7 mm tube' in designer.inner_text('#printerChip')
+
+
+@pytest.mark.parametrize('printer', [True, False])
+def test_a_label_on_tube_is_measured_at_normal_resolution_whatever_tape_is_assumed(designer, server, printer):  # noqa: F811
+    # The printer does not tell its tape, 18 mm is assumed; print quality is high
+    printers_are(designer, server, {'path': 'simulation', 'model': 'PT-P900W', 'name': 'Cables', 'media_width': None, 'settings': {'quality': 'high'}})
+    type_label(designer, 'Pump')
+    assert designer.evaluate('() => labelEditor.S.tape') == '18'
+    # mm to dots and the request, of the label rather than of the tape
+    measured = """async withPrinter => {
+        const core = await import('/static/designer/core.js'), S = labelEditor.S;
+        if (!withPrinter) S.printer = null;
+        S.printers.forEach(p => { p.settings = { quality: 'high' }; });
+        return ['hs11.7-360', 'pt12-360'].map(size => {
+            const design = Object.assign({}, S.edit.design, { label_size: size });
+            return [core.dpiOf(size), core.formFor(design).get('high_res')];
+        });
+    }"""
+    tube, tape = designer.evaluate(measured, printer)
+    assert tube == [360, '0']
+    if printer:
+        assert tape == [720, '1']

@@ -7,7 +7,8 @@ import json
 import pytest
 from PIL import Image
 
-from app.labeldesigner import refusals
+from app.labeldesigner import drivers, refusals
+from app.labeldesigner.drivers.brother.models import TUBE_TOO_LONG
 from app.labeldesigner.label_names import LABELS, length_limits
 from tests.helpers import _upload, EXAMPLE_FORMDATA, make_client, TEXT, verify_image
 
@@ -233,3 +234,19 @@ def test_a_die_cut_label_is_saved_with_a_length_kept_for_endless_tape(tmp_path):
     client = make_client(tmp_path, empty_repo=True)
     response = client.post('/labeldesigner/api/repository/save', json=dict(EXAMPLE_FORMDATA, name='Card', text=TEXT, label_size='62x29', label_length='5'))
     assert response.get_json()['success']
+
+
+@pytest.mark.parametrize('label_size', ['hs9', 'hs31'])
+def test_heat_shrink_tube_is_at_most_500_mm_long(tmp_path, label_size):
+    # Also where the printer does not tell that it holds tube
+    client = make_client(tmp_path)
+    assert _preview(client, label_size=label_size, label_length='500').status_code == 200
+    assert _preview(client, label_size=label_size, label_length='500.5').get_json()['message'] == 'label_length must not be longer than 500 mm on this tape'
+    assert drivers.BROTHER.length_problem('PT-P750W', 3600, False, '', 'hs9') == TUBE_TOO_LONG
+    assert drivers.BROTHER.length_problem('PT-P750W', 3600, False, '', 'pt9') == ''
+
+
+def test_heat_shrink_tube_is_not_made_at_high_resolution(tmp_path):
+    client = make_client(tmp_path)
+    for size, dots, dense in (('hs23.6-360', 256, 256), ('pt24-360', 320, 640)):
+        assert [_size(_preview(client, label_size=size, high_res=high))[0] for high in ('0', '1')] == [dots, dense]

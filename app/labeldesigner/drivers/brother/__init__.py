@@ -9,11 +9,12 @@ import re
 
 from .. import devices, diecut, progress, usbip
 from ..base import Driver, Told
-from ..labels import Color, FormFactor
+from ..labels import ENDLESS_FORMS, Color, FormFactor
 from . import labels as tables, labels_td, names, network, raster, usb
 from .models import (AUTO_CUTTERS, HALF_CUTTERS, MIN_PRINT_LENGTH, MIN_PTOUCH_PRINT_LENGTH, MODELS, PTOUCH_BESIDES, QL_BESIDES,
-                     QUALITY_SLOWER, RED_SPEED, SHOWN_AS, TD_PRINTERS, TUBE_TOO_LONG, UNNAMED_ON_BLUETOOTH, length_problem,
+                     QUALITY_SLOWER, RED_SPEED, SHOWN_AS, TD_PRINTERS, TUBE_LENGTH, TUBE_TOO_LONG, UNNAMED_ON_BLUETOOTH, length_problem,
                      longest_label, named, resolution_problem, tube_lines)
+from .status import TUBES
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,13 @@ class BrotherRaster(Driver):
     def fits(self, label, model):
         return tables.label_fits(label, model)
 
+    def loads(self, label, state):
+        return tables.loaded(label, state['media_width'], TUBES.get(state.get('media_type')), state.get('model'))
+
+    def tells_no_kind(self, state):
+        # What IPP calls every endless tape, see ipp.loaded_media()
+        return state.get('media_type') == 'Continuous length tape'
+
     def colors(self, model):
         return 'red' if model in MODELS and MODELS[model].two_color else 'black'
 
@@ -103,21 +111,22 @@ class BrotherRaster(Driver):
         return dpi, dpi * 2
 
     def length_rules(self, label):
-        if label.form_factor not in (FormFactor.ENDLESS, FormFactor.PTOUCH_ENDLESS):
+        if label.form_factor not in ENDLESS_FORMS:
             return None
         shortest = MIN_PTOUCH_PRINT_LENGTH if label.identifier in tables.PTOUCH_LABELS else MIN_PRINT_LENGTH
         shortest = labels_td.SHORTEST.get(label.identifier, shortest)
         # The longest of the printers taking the tape, each refuses more than it prints
-        longest = max(longest_label(model) for model in MODELS if tables.label_fits(label, model))
+        longest = TUBE_LENGTH if label.shrinks_to else max(longest_label(model) for model in MODELS if tables.label_fits(label, model))
         # The printer feeds the margin before and after the print
         return label.feed_margin / self.label_dpi(label)[0] * 25.4, shortest, longest
 
-    def length_problem(self, model, dots, high_res, device=''):
+    def length_problem(self, model, dots, high_res, device='', label_size=''):
         # As raster.py counts the lines, at 600 dpi a label has twice as many
         lines = dots // (2 if high_res else 1)
         if lines > MODELS[model].max_length_dots:
             return length_problem(model)
-        if lines > tube_lines(model) and raster.on_tube(device):
+        label = tables.BY_ID.get(label_size)
+        if lines > tube_lines(model) and (label and label.shrinks_to or raster.on_tube(device)):
             return TUBE_TOO_LONG
         return ''
 
@@ -130,13 +139,13 @@ class BrotherRaster(Driver):
     def label_for(self, label_size, model):
         # A label of the same paper prints on the printer's own roll of it: on
         # a TD printer a label of another driver or a DK label, on a QL
-        # printer that of an RD roll, on a P-touch printer the same TZe tape
+        # printer that of an RD roll, on a P-touch printer the same tape
         if model in labels_td.MODELS:
             return diecut.label_for(label_size, labels_td.LABELS, model, labels_td.DK_PAPERS)
         if label_size in labels_td.BY_ID:
             return diecut.label_for(label_size, tables.LABELS, model, labels_td.DK_PAPERS)
         if label_size in tables.PTOUCH_LABELS:
-            return tables.tze_tape(label_size, model)
+            return tables.same_tape(label_size, model)
         return label_size
 
     def capabilities(self, model):

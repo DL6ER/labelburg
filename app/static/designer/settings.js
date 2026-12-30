@@ -104,10 +104,10 @@ function sizeOptions(p, chosen) {
     const offered = s => s.id === chosen || takes.includes(s.id);
     const measured = s => candidates.includes(s.id);
     const groups = [['Of the measured length', measured], ['Endless', s => s.form === 'endless' && !isPtouch(s.id) && !isColorTape(s.id)], ['Die-cut', s => s.form === 'die_cut'],
-        ['Round', s => s.form === 'round_die_cut'], ['P-touch tape', s => isPtouch(s.id)], ['Color tape', s => isColorTape(s.id)]];
+        ['Round', s => s.form === 'round_die_cut'], ['P-touch tape', s => isPtouch(s.id) && s.form !== 'ptouch_tube'], ['Heat-shrink tube', s => s.form === 'ptouch_tube'], ['Color tape', s => isColorTape(s.id)]];
     return groups.map(([group, inGroup], i) => {
         const sizes = C.label_sizes.filter(s => inGroup(s) && offered(s) && (i === 0 || !measured(s)));
-        if (group === 'P-touch tape') sizes.sort((a, b) => a.tape[0] - b.tape[0]);
+        if (sizes.every(s => isPtouch(s.id))) sizes.sort((a, b) => a.tape[0] - b.tape[0]);
         return sizes.length ? `<optgroup label="${esc(group)}">${sizes.map(s => `<option value="${esc(s.id)}"${s.id === chosen ? ' selected' : ''}>${esc(sizeName(s.id))}</option>`).join('')}</optgroup>` : '';
     }).join('');
 }

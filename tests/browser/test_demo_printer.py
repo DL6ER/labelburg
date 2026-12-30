@@ -64,7 +64,8 @@ def test_a_pt_p900_offers_its_tapes_from_narrow_to_wide(designer):
         designer.select_option(MODEL, 'PT-P900W')
     designer.wait_for_function("() => labelEditor.S.printers[0].model === 'PT-P900W'")
     offered = designer.eval_on_selector_all('[data-card="0"] select[data-k="label_size"] option', 'os => os.map(o => o.textContent)')
-    assert offered[1:] == [f'{mm} mm (TZe tape)' for mm in ('3.5', '6', '9', '12', '18', '24', '36')]
+    assert offered[1:] == [f'{mm} mm (TZe tape)' for mm in ('3.5', '6', '9', '12', '18', '24', '36')] + \
+        [f'{mm} mm (HSe tube)' for mm in ('5.2', '5.8', '8.8', '9.0', '11.2', '11.7', '17.7', '21.0', '23.6', '31.0')]
 
 
 def test_the_demo_printer_offers_every_model(designer):

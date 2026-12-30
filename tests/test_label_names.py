@@ -55,8 +55,9 @@ def test_tapes_of_the_small_print_head_are_not_offered_to_the_pt_p900_series(ide
     with pytest.raises(ValueError, match='cannot be printed on a PT-P900W$'):
         check_label_size(identifier, 'PT-P900W')
     # Its own tapes stay
-    assert sorted(size for size in PTOUCH_LABELS if 'PT-P950NW' in label_printers(_label(size))) == \
-        ['18', 'pt12-360', 'pt24-360', 'pt3.5', 'pt36', 'pt6-360', 'pt9-360']
+    own = [size for size in PTOUCH_LABELS if 'PT-P950NW' in label_printers(_label(size))]
+    assert sorted(size for size in own if not size.startswith('hs')) == ['18', 'pt12-360', 'pt24-360', 'pt3.5', 'pt36', 'pt6-360', 'pt9-360']
+    assert all(size == 'hs31' or size.endswith('-360') for size in own if size.startswith('hs'))
 
 
 def test_every_offered_label_size_can_be_printed():

@@ -61,6 +61,13 @@ def saturates(label_size) -> bool:
 PRINTED_COLORS = {label.identifier: printed_matrix(factor) for label in LABELS if (factor := label_saturation(label)) != 1}
 
 
+def prints_dense(label_size) -> bool:
+    """Whether a label size is made at high resolution at all, not
+    heat-shrink tube: that is for laminated tape (PT-P900 reference, p. 33)."""
+    label = label_of(label_size)
+    return label is None or label.shrinks_to is None
+
+
 def label_dpi(label_size: str, high_res: bool) -> int:
     """The resolution labels of a size are made with."""
     driver = drivers.for_label(label_size) or drivers.BROTHER

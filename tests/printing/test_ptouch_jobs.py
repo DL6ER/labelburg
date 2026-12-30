@@ -55,6 +55,30 @@ def test_tapes_of_the_pt_p900_series_print_as_the_reference_places_them(model, l
     assert pins == '0' * right + '1' * dots + '0' * left
 
 
+@pytest.mark.parametrize('models, dpi, label_size, media, left, dots, right', [
+    # The pins of the left margin, print area and right margin (p. 21 of both references) and the
+    # width told in print information, None where it is not to be compared
+    *((('PT-E550W', 'PT-P700', 'PT-P750W', 'PT-P710BT'), 180, *tube) for tube in (
+        ('hs5.8', 6, 50, 28, 50), ('hs8.8', 9, 40, 48, 40), ('hs11.7', 12, 31, 66, 31), ('hs17.7', 18, 11, 106, 11), ('hs23.6', 24, 0, 128, 0),
+        ('hs5.2', None, 54, 20, 54), ('hs9', None, 42, 44, 42), ('hs11.2', None, 39, 50, 39), ('hs21', None, 4, 120, 4))),
+    *((('PT-P900', 'PT-P900W', 'PT-P950NW'), 360, *tube) for tube in (
+        ('hs5.8-360', 6, 244, 56, 260), ('hs8.8-360', 9, 224, 96, 240), ('hs11.7-360', 12, 206, 132, 222), ('hs17.7-360', 18, 166, 212, 182),
+        ('hs23.6-360', 24, 144, 256, 160), ('hs5.2-360', None, 252, 40, 268), ('hs9-360', None, 228, 88, 244),
+        ('hs11.2-360', None, 222, 100, 238), ('hs21-360', None, 152, 240, 168), ('hs31', None, 92, 360, 108)))])
+def test_heat_shrink_tube_prints_as_the_references_place_it(models, dpi, label_size, media, left, dots, right):
+    for model in models:
+        raster = Raster(model)
+        convert(raster, [Image.new('1', (dots, 1), 0)], label_size, rotate=0, compress=True)
+        data = bytes(raster.data)
+        at = data.index(b'\x1b\x69\x7a')
+        assert (data[at + 3], data[at + 4]) == (0xcc if media else 0xc8, 0) and media in (None, data[at + 5])
+        line = packbits.decode(data[data.index(b'\x47', data.index(b'\x4d\x02')) + 3:-1])
+        assert ''.join(f'{byte:08b}' for byte in line) == '0' * right + '1' * dots + '0' * left
+        # At most 500 mm long, also where the status does not tell the tube
+        with pytest.raises(ValueError, match=f'^{TUBE_TOO_LONG}$'):
+            convert(Raster(model), [Image.new('1', (dots, round(500 / 25.4 * dpi) + 1), 1)], label_size, rotate=0)
+
+
 @pytest.mark.parametrize('model, counts, cuts', [
     # ESC i A counts 1 to 99 labels (p. 34): cut after 99, and after the last without chain printing (p. 33)
     ('PT-E550W', [99] * 150, [0x40] * 150),
