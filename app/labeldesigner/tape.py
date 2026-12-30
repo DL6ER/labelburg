@@ -1,12 +1,17 @@
 """The tape in a printer and where labels made for another tape go on it."""
 
+import functools
+import json
+import math
 from dataclasses import dataclass, field
 
 from PIL import Image, ImageColor
 
 from . import drivers, sheets
 from .drivers.labels import FormFactor
-from .label_names import LABELS, MARGIN_SIDES, PRINTED_COLORS, SIZES, configured_margins, label_name, label_printers, label_size_problem
+from .label import DEFAULT_CODE_DOTS
+from .label_names import (LABELS, MARGIN_SIDES, PRINTED_COLORS, SIZES, configured_margins, label_dpi, label_name, label_printers,
+                          label_size_problem)
 
 TAKEN_BY = {label.identifier: label_printers(label) for label in LABELS}
 # The models some label size names
@@ -252,37 +257,105 @@ def placed(size_id: str, tape: Tape) -> bool:
     return tape.known and not fits(size_id, tape)
 
 
+def one_paper(made, onto) -> bool:
+    """Whether a label made for a label size is drawn on another one as large
+    as it was made: the same paper of a printer of another resolution. At the
+    same resolution it takes the name of the size, see on_tape()."""
+    return isinstance(made, str) and isinstance(onto, str) and made in SIZES and onto in SIZES and _one_paper(made, onto)
+
+
+@functools.lru_cache(maxsize=None)
+def _one_paper(made: str, onto: str) -> bool:
+    if label_dpi(made, False) == label_dpi(onto, False):
+        return False
+    a, b = SIZES[made], SIZES[onto]
+    # Of a page of several labels, the one designed is as large
+    if a.form_factor == b.form_factor and (sheets.same_size(a, b) if sheets.is_paper(a) or sheets.is_paper(b) else
+                                           tuple(a.tape_size) == tuple(b.tape_size) and a.pieces[:2] == b.pieces[:2]):
+        return True
+    return any(same_paper(made, model) == onto for model in TAKEN_BY[onto]) or any(same_paper(onto, model) == made for model in TAKEN_BY[made])
+
+
+def _margins(design: dict) -> tuple | None:
+    """The margins of a label, None where they are not all given as numbers."""
+    try:
+        return tuple(int(design[f'margin_{side}']) for side in MARGIN_SIDES)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _with_preset(was: dict, placed: dict) -> dict:
     """The label placed on another label size, the margins of a preset
     those of the preset on it, other margins as they are."""
-    keys = [f'margin_{side}' for side in MARGIN_SIDES]
-    try:
-        margins = tuple(int(was[key]) for key in keys)
-    except (KeyError, TypeError, ValueError):
-        return placed
+    margins = _margins(was)
     before, after = SIZES.get(was['label_size']), SIZES.get(placed['label_size'])
-    if before is None or after is None or before is after:
+    if margins is None or before is None or after is None or before is after:
         return placed
     preset = next((name for name, values in configured_margins(before).items() if values == margins), None)
     if preset:
-        placed.update(zip(keys, map(str, configured_margins(after)[preset])))
+        placed.update((f'margin_{side}', str(margin)) for side, margin in zip(MARGIN_SIDES, configured_margins(after)[preset]))
     return placed
+
+
+# What a label gives in dots of the label size it is made for, besides the
+# size of each line
+IN_DOTS = (*(f'margin_{side}' for side in MARGIN_SIDES), 'qrcode_size', 'border_thickness', 'border_roundness', 'border_distance_x',
+           'border_distance_y', 'image_text_gap')
+
+
+def _times(value, ratio: float):
+    """A whole number of dots ratio times as many, whole and at least 1; 0
+    and what is no such number as it is, refused where it is read."""
+    try:
+        number = int(value)
+        return value if isinstance(value, bool) or number <= 0 else str(max(1, math.floor(number * ratio + .5)))
+    except (TypeError, ValueError, OverflowError):
+        return value
+
+
+def in_dots_of(design: dict, onto: str) -> tuple[dict, float]:
+    """A label as it is drawn on the label size onto, one_paper() with the one
+    it was made for: what it gives in dots in those of onto, and how many of
+    them one of its own is. The only place that converts dots, for the
+    drawing alone: a label is kept as it was made. Its images and 1D codes
+    take the ratio where they are drawn, see SimpleLabel."""
+    made = design.get('label_size')
+    if not one_paper(made, onto):
+        return design, 1.0
+    ratio = label_dpi(onto, False) / label_dpi(made, False)
+    drawn = {key: _times(value, ratio) if key in IN_DOTS else value for key, value in design.items() if key != 'on_size'}
+    drawn['label_size'] = onto
+    drawn = _with_preset(design, drawn)
+    drawn.setdefault('qrcode_size', _times(DEFAULT_CODE_DOTS, ratio))
+    try:
+        lines = json.loads(design.get('text') or '[]')
+    except (TypeError, ValueError):
+        return drawn, ratio
+    if isinstance(lines, list):
+        drawn['text'] = json.dumps([dict(line, size=_times(line['size'], ratio)) if isinstance(line, dict) and str(line.get('size')).isdigit() else line
+                                    for line in lines])
+    return drawn, ratio
 
 
 def on_tape(design: dict, tape: Tape) -> dict:
     """The label placed on the tape, a shallow copy so that images stay
-    shared."""
+    shared. On the same paper of a printer of another resolution it stays as
+    it was made and on_size names the size it is drawn on, see
+    in_dots_of()."""
+    design = {key: value for key, value in design.items() if key != 'on_size'} if 'on_size' in design else design
     if not moves(design['label_size'], tape):
         return design
     copy = dict(design)
     if _onto_sheet(design['label_size'], tape):
         return set_size(copy, tape.id)
-    if not tape.known:
-        copy['label_size'] = same_paper(design['label_size'], tape.model)
-    elif fits(design['label_size'], tape):
-        copy['label_size'] = tape.id
+    onto = same_paper(design['label_size'], tape.model) if not tape.known else tape.id
+    if tape.known and not fits(design['label_size'], tape):
+        copy = set_size(copy, onto)
+    elif one_paper(design['label_size'], onto):
+        copy['on_size'] = onto
+        return copy
     else:
-        copy = set_size(copy, tape.id)
+        copy['label_size'] = onto
     return _with_preset(design, copy)
 
 
@@ -297,6 +370,8 @@ def describe(tape: Tape) -> dict:
             entry = {'label_size': result['label_size'], 'orientation': result['orientation']}
             if result['cable_flag'] is not None:
                 entry['cable_flag'] = result['cable_flag']
+            if 'on_size' in result:
+                entry['on_size'] = result['on_size']
             place[f'{size_id}|{orientation}'] = entry
     return {
         'id': tape.id, 'known': tape.known, 'assumed': tape.assumed, 'manual': tape.manual,

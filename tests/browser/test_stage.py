@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from tests.browser.helpers import with_tape
+from tests.browser.helpers import PASTED, with_tape
 from tests.browser.test_editor import changed_preview, editor, sent, type_label, wait_for_preview  # noqa: F401
 from tests.browser.test_settings import designer, open_settings, printers_are  # noqa: F401
 
@@ -468,3 +468,159 @@ def test_a_saved_label_unchanged_is_saved_for_its_own_tape(designer, server):  #
     switch_to(designer, 1)
     assert designer.inner_text('#made').startswith('Made for 25 mm')
     assert saved_size(designer, '#save') == 'vc25'
+
+
+SMALL, WIDE = ({'path': 'simulation', 'model': model, 'name': model, 'media_width': 12, 'media_length': 0} for model in ('PT-P750W', 'PT-P900W'))
+DESIGN = '() => { const d = Object.assign({}, labelEditor.S.edit.design); delete d.image; delete d.more_images; return JSON.stringify(d); }'
+
+
+def drawn_on(page, change):
+    """What the next preview is asked for: the size made for and the one drawn on."""
+    fields = changed_preview(page, change)
+    return fields['label_size'], fields.get('on_size')
+
+
+def test_a_label_on_the_same_tape_of_another_resolution_stays_as_it_was_made(designer, server):  # noqa: F811
+    printers_are(designer, server, SMALL, WIDE)
+    type_label(designer, 'Jam')
+    designer.click('#advBtn')
+    designer.click('#adv [data-frame="rounded"]')
+    designer.click('#adv [data-custom]')
+    shown = "() => [...document.querySelectorAll('#adv [data-margin]')].map(i => i.value)"
+    before, margins = designer.evaluate(DESIGN), designer.evaluate(shown)
+    size = json.loads(before)['text'][0]['size']
+    for _ in range(3):
+        for i, onto in ((1, 'pt12-360'), (0, 'pt12')):
+            switch_to(designer, i)
+            # Nothing of it changes, neither its numbers nor the mm shown, and no note says so
+            assert (designer.evaluate(DESIGN), designer.evaluate(shown)) == (before, margins)
+            assert designer.locator('#adv .frame4').count() == 0 and designer.locator('#made').is_hidden()
+            assert designer.evaluate('() => labelEditor.S.edit.made') is None
+            assert designer.evaluate("() => document.querySelector('#labelImg').dataset.labelSize") == onto
+            assert designer.inner_text('#dimW') .strip() == '12 mm'
+    switch_to(designer, 1)
+    with designer.expect_request('**/api/print') as request:
+        designer.click('#print')
+    fields = sent(request.value)
+    assert (fields['label_size'], fields['on_size'], json.loads(fields['text'])[0]['size']) == ('pt12', 'pt12-360', size)
+    designer.wait_for_function("() => labelEditor.S.history.every(h => h.state !== 'printing')")
+    # Saved as it was made, never with the tape it is drawn on
+    designer.click('#save')
+    designer.fill('#saveName', 'Jam on narrow tape')
+    with designer.expect_request('**/api/repository/save') as request:
+        designer.click('#saveGo')
+    saved = request.value.post_data_json
+    assert saved['label_size'] == 'pt12' and 'on_size' not in saved
+
+
+def test_a_label_opened_for_the_same_tape_of_another_resolution_is_no_label_for_another(designer, server):  # noqa: F811
+    printers_are(designer, server, SMALL, WIDE)
+    type_label(designer, 'Tea shelf')
+    designer.click('#save')
+    designer.fill('#saveName', 'Tea shelf')
+    assert saved_size(designer, '#saveGo') == 'pt12'
+    designer.wait_for_selector('.dialog', state='detached')
+    switch_to(designer, 1)
+    told = """async () => { const core = await import('/static/designer/core.js');
+        return [core.fitsTape('pt12'), core.placed('pt12'), core.toldSizes([{ title: 'a', size: 'pt12' }])({ title: 'a', size: 'pt12' })]; }"""
+    assert designer.evaluate(told) == [True, False, '']
+    designer.keyboard.press('Control+k')
+    designer.keyboard.type('Tea shelf')
+    designer.click('#palRes .res:has-text("Tea shelf")')
+    wait_for_preview(designer)
+    assert designer.locator('#made').is_hidden() and 'made for' not in designer.inner_text('body').lower()
+    # Edited there, it is saved for the tape it was made for, with nothing converted
+    designer.click('#field .ln >> nth=0')
+    designer.keyboard.press('End')
+    designer.keyboard.type('!')
+    assert saved_size(designer, '#save') == 'pt12'
+
+
+def test_what_is_added_to_a_label_made_for_another_resolution_has_its_dots(designer, server):  # noqa: F811
+    printers_are(designer, server, WIDE, SMALL)
+    type_label(designer, 'Jam')
+    switch_to(designer, 1)
+    assert drawn_on(designer, lambda: designer.click('#addCode')) == ('pt12-360', 'pt12')
+    # A new code has the dots of any new one
+    assert json.loads(designer.evaluate(DESIGN))['qrcode_size'] == '14'
+    # A picture added to it, and another in its place, change neither the code nor each other
+    before = json.loads(designer.evaluate(DESIGN))
+    for picture in (PASTED, PASTED.replace('= 50', '= 60')):
+        changed_preview(designer, lambda: designer.evaluate(picture))
+        asked = designer.evaluate("async () => (await import('/static/designer/core.js')).onTape(labelEditor.S.edit.design)")
+        assert [asked[key] for key in ('label_size', 'on_size', 'image_scaling_factor', 'qrcode_size')] == ['pt12-360', 'pt12', '100', '14']
+    after = json.loads(designer.evaluate(DESIGN))
+    assert {key for key in after if after[key] != before.get(key)} <= {'print_type', 'image_colors', 'image_mode', 'text', 'orientation'}
+    switch_to(designer, 0)
+    assert json.loads(designer.evaluate(DESIGN)) == after
+
+
+def test_an_empty_label_starts_anew_for_the_tape(designer, server):  # noqa: F811
+    printers_are(designer, server, SMALL, WIDE)
+    size = json.loads(designer.evaluate(DESIGN))['text'][0]['size']
+    switch_to(designer, 1)
+    design = json.loads(designer.evaluate(DESIGN))
+    assert (design['label_size'], design['text'][0]['size']) == ('pt12-360', size)
+    assert designer.evaluate("async () => (await import('/static/designer/core.js')).marginPreset(labelEditor.S.edit.design)") == 'normal'
+    # With something set on it, it keeps what was set, for the tape it was set on
+    designer.evaluate("() => { labelEditor.S.edit.design.text[0].size = '31'; }")
+    switch_to(designer, 0)
+    design = json.loads(designer.evaluate(DESIGN))
+    assert (design['label_size'], design['text'][0]['size']) == ('pt12-360', '31')
+
+
+@pytest.mark.parametrize('frame, custom', [((1, 5, 3, 5), True), ((5, 20, 14, 24), False), ((10, 40, 28, 48), True), ((6, 20, 14, 24), True)])
+def test_a_frame_set_by_hand_shows_its_details(designer, frame, custom):  # noqa: F811
+    type_label(designer, 'Jam')
+    designer.evaluate("""([line, x, y, round]) => { Object.assign(labelEditor.S.edit.design,
+        { border_thickness: String(line), border_distance_x: String(x), border_distance_y: String(y), border_roundness: String(round) }); }""", list(frame))
+    designer.click('#advBtn')
+    designer.wait_for_selector('#adv [data-frame]')
+    assert (designer.locator('#adv .frame4').count() > 0) is custom
+
+
+def test_a_label_for_other_paper_is_placed_from_how_it_was_made(designer, server):  # noqa: F811
+    # Not from how it was placed on the tape before, of another resolution
+    printers_are(designer, server, OFFICE, WIDE, SMALL)
+    type_label(designer, 'Pantry')
+    designer.click('#save')
+    designer.fill('#saveName', 'Pantry')
+    assert saved_size(designer, '#saveGo') == '62'
+    designer.wait_for_selector('.dialog', state='detached')
+    switch_to(designer, 2)
+    straight = designer.evaluate(DESIGN)
+    assert json.loads(straight)['label_size'] == 'pt12' and designer.inner_text('#made').startswith('Made for 62 mm')
+    switch_to(designer, 1)
+    assert json.loads(designer.evaluate(DESIGN))['label_size'] == 'pt12-360'
+    switch_to(designer, 2)
+    assert designer.evaluate(DESIGN) == straight
+    assert saved_size(designer, '#save') == '62'
+
+
+def test_length_and_cut_follow_the_tape_a_label_is_drawn_on(designer, server):  # noqa: F811
+    # On 50 mm paper of a QL a length can be set and labels are left uncut, on the VC-500W neither
+    printers_are(designer, server, {**OFFICE, 'media_width': 50}, {**COLOR, 'media_width': 50})
+    type_label(designer, 'Jam')
+    designer.evaluate("() => { Object.assign(labelEditor.S.edit.design, { label_length: '80', cut: 'none', half_cut: '0', chain: '0' }); }")
+    designer.click('#advBtn')
+    told = """async () => { const core = await import('/static/designer/core.js'), d = labelEditor.S.edit.design;
+        return [d.label_size, core.drawnSize(d), core.hasLength(d), core.cutOf(d).cut]; }"""
+    assert designer.evaluate(told) == ['50', '50', True, 'none']
+    switch_to(designer, 1)
+    # The Advanced card draws without a length to set
+    assert designer.evaluate(told) == ['50', 'vc50', False, 'last'] and designer.locator('#adv [data-length]').count() == 0
+    assert 'As long as the content' in designer.inner_text('#adv')
+    switch_to(designer, 0)
+    assert designer.evaluate(told) == ['50', '50', True, 'none'] and designer.input_value('#adv [data-length]') == '80'
+
+
+def test_mm_of_a_label_made_for_another_resolution_come_out_in_high_quality(designer, server):  # noqa: F811
+    # Made for 203 dpi, which has no high quality, drawn at 600 dpi
+    printers_are(designer, server, {**OFFICE, 'media_width': 50, 'settings': {'quality': 'high'}})
+    type_label(designer, 'Jam')
+    dots = designer.evaluate("""async () => { const core = await import('/static/designer/core.js');
+        labelEditor.S.printer.settings = { quality: 'high' };
+        const d = Object.assign({}, labelEditor.S.edit.design, { label_size: 'phomemo50' });
+        return [core.drawnSize(d), core.mmToDots(4, core.dotsDpi(d))]; }""")
+    # As the server draws them, 300/203 times as many
+    assert dots[0] == '50' and round(dots[1] * 300 / 203) == pytest.approx(4 * 600 / 25.4, abs=1)

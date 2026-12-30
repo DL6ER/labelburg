@@ -6161,6 +6161,10 @@
             "default": "62",
             "description": "Label size identifier, e.g. `62`, `62x29`, `103x164`, `d24`, a tape of the VC-500W (`vc9`, `vc12`, `vc19`, `vc25`, `vc50`), or a sheet of labels of an office printer (`Other/Office`) by its product, e.g. `sheet-l7160` (Avery L7160 / J8160), `sheet-5160` (Avery 5160) or `sheet-a4`, a whole A4 page. The label designer lists them, a sheet prints one label of it at a time."
           },
+          "on_size": {
+            "type": "string",
+            "description": "For previews: the label size of the tape to show the label on, where that is the same paper in a printer of another resolution. The label is drawn as large as on `label_size`, for which its dots are given, e.g. of its margins and text. Ignored for any other size. Printing takes the tape in the printer, a saved label is kept without it."
+          },
           "orientation": {
             "type": "string",
             "enum": [
@@ -6632,6 +6636,10 @@
                 },
                 "cable_flag": {
                   "type": "string"
+                },
+                "on_size": {
+                  "type": "string",
+                  "description": "The size of this tape where `label_size` is the same paper of a printer of another resolution: the label stays as it is and previews are asked for with this `on_size`."
                 }
               }
             }

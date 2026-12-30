@@ -32,6 +32,8 @@ MAX_TOTAL_TEXT_LENGTH = 100_000
 DEFAULT_RANDOM_LENGTH = 64
 MAX_RANDOM_LENGTH = 10_000
 MAX_IMAGE_SCALING_FACTOR = 500.0
+# The dots of a 2D code of a label that leaves them out
+DEFAULT_CODE_DOTS = 10
 # Upper limit for the label and every image created on the way, enough for a
 # 62 mm wide label of about 2 m length at 600 dpi
 MAX_LABEL_PIXELS = 64_000_000
@@ -483,7 +485,7 @@ class SimpleLabel:
         label_margin: Tuple[int, int, int, int] = (0, 0, 0, 0),
         fore_color: Tuple[int, int, int] = (0, 0, 0),
         text: Optional[List[Dict[str, Any]]] = None,
-        qr_size: int = 10,
+        qr_size: int = DEFAULT_CODE_DOTS,
         qr_correction: str = 'L',
         image_fit: bool = False,
         image_crop: bool = False,
@@ -522,6 +524,8 @@ class SimpleLabel:
         vertical_align: str = 'center',
         mirror: bool = False,
         image_size: tuple | None = None,
+        image_dots: float = 1.0,
+        barcode_dots: float = 1.0,
         date_format: str = '%Y-%m-%d',
         fallback_fonts: tuple[str, ...] = (),
         date_language: str = '',
@@ -675,6 +679,11 @@ class SimpleLabel:
         # Of the picture a smaller copy in image was made of, which it is
         # fitted as, so that the label comes out as it did with the picture
         self._image_size = tuple(image_size) if image_size else None
+        # Where they are not fitted, how many dots of the label a dot of the
+        # image and one of a 1D code are
+        self._image_dots, self._barcode_dots = image_dots, barcode_dots
+        self._barcode_scale = 1.0
+        self._barcode_drawn = barcode_dots != 1 and not image_fit and barcode_type not in codes.NAMES
         self._fallback_fonts = tuple(fallback_fonts)
         # The pieces of lines measured, see _measured_piece()
         self._pieces: dict[tuple, tuple] = {}
@@ -1470,6 +1479,10 @@ class SimpleLabel:
         else:
             # Use image_scaling_factor if provided
             scale = self._image_scaling_factor / 100.0 if own_look else 1.0
+            if own_look and self._label_content in IMAGE_CONTENTS:
+                scale *= self._image_dots
+            elif self._barcode_drawn:
+                scale = self._barcode_scale
             logger.debug(f"Manual image scaling factor: {scale}")
         width_of, height_of = self._image_size if self._image_fit and own_look and self._image_size else img.size
         new_size = (max(1, int(width_of * scale)), max(1, int(height_of * scale)))
@@ -1490,7 +1503,7 @@ class SimpleLabel:
         if self._shared_layouts is None:
             return made()
         key = (id(img), width, height, parts, between, self._label_margin, self._image_crop, self._image_rotation,
-               self._image_fit, self._image_scaling_factor, self._grows(), self._arrangement()[1], self._image_saturation)
+               self._image_fit, self._image_scaling_factor, self._image_dots, self._grows(), self._arrangement()[1], self._image_saturation)
         kept = self._shared_layouts.get('image')
         if kept is None or kept[0] != key:
             # img is kept along, so that no other image gets its id
@@ -1546,8 +1559,17 @@ class SimpleLabel:
         if not self._code_of_marks:
             codes.check_check_digit(self.barcode_type, value)
         try:
-            image = _barcode_image(barcode_class, self.barcode_type, value, self._fore_color)
-            self._code_dot = codes.narrowest_bar(self.barcode_type, value)
+            image, bar = _barcode_image(barcode_class, self.barcode_type, value, self._fore_color), codes.narrowest_bar(self.barcode_type, value)
+            self._code_dot = bar
+            if self._barcode_drawn:
+                dots = self._barcode_dots * (1 if self._label_content in IMAGE_CONTENTS else self._image_scaling_factor / 100.0)
+                check_image_size(image.width * dots, image.height * dots)
+                self._barcode_scale = dots
+                # Drawn as large as it prints rather than enlarged, its bars stay
+                # even; with bars narrower than a dot it is too small anyway
+                if bar * dots >= 1:
+                    image = _barcode_image(barcode_class, self.barcode_type, value, self._fore_color, dots)
+                    self._barcode_scale, self._code_dot = 1.0, bar * dots
             return image
         except BarcodeError:
             # The marks of blanks are no digits, e.g. of an EAN
@@ -2778,8 +2800,8 @@ def _code_image(code_type: str, data: str, level: str | None, box_size: int, fil
     return _CODES.get(('2d', code_type, data, level, box_size, fill_color), make)
 
 
-def _barcode_image(barcode_class, barcode_type: str, value: str, color: Tuple[int, int, int] = (0, 0, 0)) -> Image.Image:
-    return _CODES.get(('barcode', barcode_type, value, color), lambda: codes.barcode_image(barcode_class, value, color))
+def _barcode_image(barcode_class, barcode_type: str, value: str, color: Tuple[int, int, int] = (0, 0, 0), dots: float = 1.0) -> Image.Image:
+    return _CODES.get(('barcode', barcode_type, value, color, dots), lambda: codes.barcode_image(barcode_class, value, color, dots))
 
 
 # Bounded, requests can ask for any number of sizes

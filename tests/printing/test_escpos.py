@@ -587,7 +587,7 @@ def test_label_for_the_paper_set_by_hand_on_the_other_model(tmp_path, monkeypatc
     shown = client.get('/labeldesigner/api/printer_status').get_json()['printers'][0]['tape']
     assert (shown['id'], shown['known'], shown['manual']) == ('escpos80-180', True, True)
     assert 'escpos80' in shown['fits']
-    assert shown['place']['escpos80|rotated'] == {'label_size': 'escpos80-180', 'orientation': 'rotated'}
+    assert shown['place']['escpos80|rotated'] == {'label_size': 'escpos80', 'orientation': 'rotated', 'on_size': 'escpos80-180'}
     if through == 'print':
         response = client.post('/labeldesigner/api/print', data={
             'printer': 'Till', 'label_size': 'escpos80', 'print_type': 'text', 'text': TEXT})

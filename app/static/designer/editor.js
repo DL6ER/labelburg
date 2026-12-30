@@ -5,7 +5,7 @@
 import {
     $, $$, esc, icon, clone, debounce, latest, toast, hideToast, own, load, storeQuiet, forget, S, C, SIZES, L, freshLine, familyOf, faceOf, familyNamed, isBold, baseDesign, isEmptyDesign, withImage, withCode, labelFiles, codeWithText, textFit, setTextFit, wrapWhy, verticalAlign, inPicture,
     hasRoom, NO_ROOM, sizeName, isColorTape, isEndless, setImageColors, showPreview, redTape, isDieCut, runsAlong, setRunsAlong, flagOn, hasLength, hasFixedLength,
-    placeEdit, madeDesign, flagLost, placed, tapeKnown, asksLength, thePrinter, isDemo, onTape, preview, dpiOf, dotsToMm, mmToDots, blanksOf, defaults,
+    placeEdit, madeDesign, flagLost, placed, tapeKnown, asksLength, thePrinter, isDemo, drawnSize, drawnOn, preview, dpiOf, dotsDpi, dotsToMm, mmToDots, blanksOf, defaults,
     fieldType, blankChoices, startOf,
     valuesNow, choicesMissing, printJob, entryName, printedActions, savedOf, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
@@ -995,7 +995,7 @@ function layoutProblem(d) {
 function fitsNote(warning, error, ofList = false) {
     const el = $('#fits'), d = S.edit.design;
     if (warning === null) { el.className = 'fits'; el.innerHTML = ''; return; }
-    if (!warning && !error) warning = layoutProblem(onTape(d));
+    if (!warning && !error) warning = layoutProblem(drawnOn(d));
     const missing = choicesMissing(editItem(S.edit));
     if (missing.length && !error) warning = `Give [${missing[0]}] its choices: click it in the text.`;
     if (error) {
@@ -1112,7 +1112,7 @@ export function renderToolbar() {
         <button type="button" class="tb${l.underline ? ' on' : ''}" data-underline aria-pressed="${!!l.underline}" title="Underline" aria-label="Underline">${icon('underline')}</button>
         <span class="sep"></span>
         <button type="button" class="tb" data-align title="Alignment: ${esc(al[1])}" aria-label="Alignment: ${esc(al[1])}">${icon(al[0])}</button>
-        ${swatchHTML('data-lcolor', l.color, onTape(d), 'the line')}
+        ${swatchHTML('data-lcolor', l.color, drawnOn(d), 'the line')}
         <span class="sep"></span>
         <button type="button" class="tb${l.inverted || l.checkbox || l.caps || l.rule || l.box || (inPicture(d) && (l.outline || l.glow)) || letterSpacing(l) || +l.line_spacing !== 100 ? ' dot' : ''}" data-more aria-expanded="false" title="More for this line" aria-label="More for this line">${icon('more')}</button>`;
     $('[data-font]', bar).onclick = () => openFontMenu({
@@ -1146,7 +1146,7 @@ export function renderToolbar() {
     $('[data-underline]', bar).onclick = () => apply(x => { const m = x.text[i]; if (m.underline) delete m.underline; else m.underline = true; });
     $('[data-align]', bar).onclick = () => apply(x => { const m = x.text[i]; m.align = { left: 'center', center: 'right', right: 'left' }[m.align] || 'left'; });
     const sw = $('[data-lcolor]', bar);
-    if (sw) sw.onclick = () => openColors(sw, { color: l.color, d: onTape(d), what: 'the line', pick: c => apply(x => { x.text[i].color = c; }) });
+    if (sw) sw.onclick = () => openColors(sw, { color: l.color, d: drawnOn(d), what: 'the line', pick: c => apply(x => { x.text[i].color = c; }) });
     $('[data-more]', bar).onclick = e => lineMenu(e.currentTarget, i);
     positionToolbar();
     refreshFontMenu();
@@ -1282,10 +1282,10 @@ export function renderAdvanced() {
     // Lines that cannot wrap here keep the wish, it holds again e.g. on another tape
     const longLines = d.text_wrap === '1' && !why ? 'wrap' : fit === 'none' ? 'keep' : 'shrink';
     const frame = frameOf(d), frameMore = frame !== 'none' && (ui.customFrame || frameCustom(d));
-    const room = hasRoom(d), preset = marginPreset(d), dpi = dpiOf(d.label_size);
+    const room = hasRoom(d), preset = marginPreset(d), dpi = dotsDpi(d);
     const endless = SIZES[d.label_size] && isEndless(SIZES[d.label_size]);
-    const s = SIZES[d.label_size];
-    const caps = sizeCaps(d.label_size), pc = printerCut(), own = !!d.cut;
+    const s = SIZES[drawnSize(d)];
+    const caps = sizeCaps(drawnSize(d)), pc = printerCut(), own = !!d.cut;
     const custom = ui.customMargins || preset === 'custom';
     box.innerHTML = `<div class="adv-h"><h4>Advanced</h4><button type="button" class="iconbtn" data-close-adv aria-label="Close">${icon('x', '')}</button></div>
         <div class="ft">
@@ -1297,7 +1297,7 @@ export function renderAdvanced() {
             <span class="k${room ? '' : ' off'}">Position</span>${seg('valign', [['top', icon('vtop'), 'Top', !room], ['center', icon('vpos'), 'Middle', !room], ['bottom', icon('vbottom'), 'Bottom', !room]], verticalAlign(d), room ? '' : ` title="${esc(NO_ROOM)}"`)}
             <span class="k">Long lines</span>${seg('long', [['shrink', 'Shrink', 'Smaller where they do not fit'], ['wrap', 'Wrap', why || 'Wrapped into several lines', !!why], ['keep', 'Keep size', 'The lines keep their size, also where they do not fit']], longLines)}
             <span class="k">Table</span><span class="row"><button type="button" class="auto${d.table === '1' ? ' on' : ''}" data-table aria-pressed="${d.table === '1'}">${d.table === '1' ? 'On' : 'Off'}</button><small>lines with | between cells</small></span>
-            <span class="k">Frame</span><span class="row wrap">${seg('frame', [['none', 'None'], ['square', 'Square'], ['rounded', 'Rounded']], frame)}${frame !== 'none' ? swatchHTML('data-fcolor', d.border_color, onTape(d), 'the frame') : ''}<button type="button" class="custom${frameMore ? ' on' : ''}" data-fcustom aria-expanded="${!!frameMore}">Custom</button></span>
+            <span class="k">Frame</span><span class="row wrap">${seg('frame', [['none', 'None'], ['square', 'Square'], ['rounded', 'Rounded']], frame)}${frame !== 'none' ? swatchHTML('data-fcolor', d.border_color, drawnOn(d), 'the frame') : ''}<button type="button" class="custom${frameMore ? ' on' : ''}" data-fcustom aria-expanded="${!!frameMore}">Custom</button></span>
             ${frameMore ? `<span class="k"></span><span class="mm4 frame4">${FRAME_KEYS.map(([k, n]) => `<label${k === 'border_roundness' && frame !== 'rounded' ? ' class="off" title="Only for rounded frames"' : ''}><small>${esc(n)}</small><input class="in num" type="number" min="${k === 'border_thickness' ? '0.1' : '0'}" max="${k === 'border_thickness' ? '5' : '20'}" step="${k === 'border_thickness' ? '0.1' : '0.5'}" data-fk="${esc(k)}" value="${esc(dotsToMm(d[k], dpi))}"${k === 'border_roundness' && frame !== 'rounded' ? ' disabled' : ''} aria-label="${esc(n)} of the frame in mm"></label>`).join('')}<small class="unit">mm</small></span>
             <span class="k"></span><small class="muted fnote">Sides, top and bottom: the distance from the edge of the label. The margins grow so that the text stays inside.</small>` : ''}
             <span class="k">Margins</span><span class="row wrap">${seg('margins', [['none', 'None'], ['tight', 'Tight'], ['normal', 'Normal'], ['large', 'Large']], custom ? '' : preset)}<button type="button" class="custom${custom ? ' on' : ''}" data-custom>Custom</button></span>
@@ -1352,10 +1352,10 @@ export function renderAdvanced() {
     $$('[data-fk]', box).forEach(inp => inp.addEventListener('change', () => {
         const mm = parseFloat(inp.value);
         if (!(mm >= 0)) return;
-        apply(x => { x[inp.dataset.fk] = String(Math.max(inp.dataset.fk === 'border_thickness' ? 1 : 0, mmToDots(mm, dpiOf(x.label_size)))); fitMarginsToFrame(x); });
+        apply(x => { x[inp.dataset.fk] = String(Math.max(inp.dataset.fk === 'border_thickness' ? 1 : 0, mmToDots(mm, dotsDpi(x)))); fitMarginsToFrame(x); });
     }));
     const fcolor = $('[data-fcolor]', box);
-    if (fcolor) fcolor.onclick = () => openColors(fcolor, { color: d.border_color, d: onTape(d), what: 'the frame', pick: c => apply(x => { x.border_color = c; }), box });
+    if (fcolor) fcolor.onclick = () => openColors(fcolor, { color: d.border_color, d: drawnOn(d), what: 'the frame', pick: c => apply(x => { x.border_color = c; }), box });
     $$('[data-margins]', box).forEach(b => b.onclick = () => {
         ui.customMargins = false;
         apply(x => setMargins(x, b.dataset.margins));
@@ -1364,7 +1364,7 @@ export function renderAdvanced() {
     $$('[data-margin]', box).forEach(inp => inp.addEventListener('input', () => {
         const mm = parseFloat(inp.value);
         if (!(mm >= 0)) return;
-        S.edit.design['margin_' + inp.dataset.margin] = String(mmToDots(mm, dpiOf(S.edit.design.label_size)));
+        S.edit.design['margin_' + inp.dataset.margin] = String(mmToDots(mm, dotsDpi(S.edit.design)));
         changed(false);
     }));
     $$('[data-len]', box).forEach(b => b.onclick = () => {
@@ -1399,7 +1399,7 @@ export function renderAdvanced() {
 // --- Printing and saving ----------------------------------------------------------------------
 
 export function copies() {
-    return Math.min(maxCopies(onTape(S.edit.design).label_size), Math.max(1, parseInt($('#copies').value, 10) || 1));
+    return Math.min(maxCopies(drawnSize(S.edit.design)), Math.max(1, parseInt($('#copies').value, 10) || 1));
 }
 
 export async function printNow() {
@@ -1492,7 +1492,7 @@ function askReplace(title, replace, asNew) {
 export function printerChanged() {
     if (!S.edit || !$('#stage')) return;
     placeEdit(S.edit);
-    if (S.edit.filledFrom !== undefined && !isSheet(onTape(S.edit.design).label_size) && !isPaper(onTape(S.edit.design).label_size)) {
+    if (S.edit.filledFrom !== undefined && !isSheet(drawnSize(S.edit.design)) && !isPaper(drawnSize(S.edit.design))) {
         S.edit.copies = S.edit.filledFrom;
         $('#copies').value = S.edit.copies;
         delete S.edit.filledFrom;
