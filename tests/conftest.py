@@ -13,7 +13,7 @@ from app.labeldesigner.drivers import escpos as escpos_driver
 from app.labeldesigner.drivers.escpos import protocol as escpos
 from app.labeldesigner.drivers.phomemo import protocol as phomemo
 
-from tests.helpers import search_ended
+from tests.helpers import close_shared, search_ended
 from tests.isolation import isolate
 
 
@@ -142,8 +142,7 @@ def shared_printers(monkeypatch):
     monkeypatch.setattr(usbip, '_device_ids', {})
     monkeypatch.setattr(usbip, '_released', {})
     yield
-    for shared in printers.values():
-        shared.close()
+    close_shared(printers)
 
 
 @pytest.fixture(autouse=True)

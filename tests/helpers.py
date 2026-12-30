@@ -326,6 +326,13 @@ class Arriving:
         return self.lock.__exit__(*exc)
 
 
+def close_shared(printers: dict):
+    """Close the printers shared over USB/IP. A job or query collected
+    meanwhile takes its broken printer out of printers, see usbip.release()."""
+    while printers:
+        printers.popitem()[1].close()
+
+
 def search_ended(timeout: float = 5, started: bool = False):
     """Waits for a search on Bluetooth a test left running, see
     printer._bluetooth_thread; with started, one that must have started and
