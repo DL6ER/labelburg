@@ -64,12 +64,13 @@ def _from_paperless(config, preview: bool) -> int | None:
     return number
 
 
-def next_asn(config, folder: str, count: int = 0) -> int:
+def next_asn(config, folder: str, count: int = 0, check: bool = False) -> int:
     """The next ASN: the next one of Paperless, or one after the last printed
-    where that is higher. With count, that many are taken for a job."""
-    paperless = _from_paperless(config, preview=not count)
+    where that is higher. With count, that many are taken for a job, with
+    check found as for a job and not taken."""
+    paperless = _from_paperless(config, preview=not count and not check)
     path = os.path.join(folder, STATE_FILE)
-    if not count:
+    if not count or check:
         return max(paperless or 1, _read(path))
     with _lock:
         fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)

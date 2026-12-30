@@ -15,6 +15,7 @@ from pdf2image.exceptions import PDFInfoNotInstalledError, PDFPageCountError, PD
 from PIL import Image
 
 from . import adding, ipp, print_list, scan, sheets
+from .kept import COPIES_REFUSED as KEPT_COPIES, NOT_JSON as KEPT_NOT_JSON, TOO_MANY_COPIES as KEPT_TOO_MANY
 from .cable_flag import CABLE_DIAMETER_REFUSED, CABLE_FLAG_REFUSED
 from .codes import BARCODE_TOO_LONG, TYPES as BARCODE_TYPES, check_digit_problems, code_problems
 from .label import (LETTER_SPACING_REFUSED, MAX_BLANK_CHOICE_LENGTH, MAX_BLANK_CHOICES, MAX_COUNTER_START_LENGTH, MAX_COUNTER_STEP, MAX_IMAGE_SCALING_FACTOR,
@@ -54,6 +55,9 @@ FIELDS_MESSAGE = ('fields must be a JSON object with the settings of each blank:
 # Errors whose text is sent as it is
 MESSAGES = (
     'Unsupported file type',
+    KEPT_NOT_JSON,
+    KEPT_COPIES,
+    KEPT_TOO_MANY,
     PAPERLESS_UNREACHABLE,
     PAPERLESS_REFUSED,
     ASN_BUSY,
@@ -87,6 +91,7 @@ MESSAGES = (
     'leaves_first must be top or bottom',
     'text_wrap must be 0 or 1',
     'mirror must be 0 or 1',
+    'table must be 0 or 1',
     'image_colors must be natural, vivid or auto',
     'tape_colors must be 0 or 1',
     'image_text_gap must be a whole number of dots or empty',
@@ -115,7 +120,7 @@ MESSAGES = (
     NO_CALIBRATION,
     NO_LABEL_CALIBRATION,
     OFFSET_LIMIT,
-    'image_position must be above, below, left or right',
+    'image_position must be above, below, left, right or behind',
     PARTS_ORDER_REFUSED,
     PARTS_TWICE_REFUSED,
     PARTS_DIRECTION_REFUSED,

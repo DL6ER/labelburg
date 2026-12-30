@@ -175,7 +175,7 @@ def test_hand_set_tape_that_is_no_text_is_none(manual):
 
 # As each driver package sets it: ESC/POS, Phomemo, PUQU, TSPL, DYMO and cat printers tell no tape
 REPORTS_TAPE = {'brother': True, 'cat': False, 'dymo': False, 'escpos': False, 'ipp': True, 'labelmanager': False, 'nelko': True, 'niimbot': True,
-                'phomemo': False, 'puqu': False, 'tspl': False, 'vc500w': True, 'zpl': True}
+                'phomemo': False, 'puqu': False, 'supvan': True, 'tspl': False, 'vc500w': True, 'zpl': True}
 
 
 @pytest.mark.parametrize('package', [m.name for m in pkgutil.iter_modules(drivers.__path__) if m.ispkg])

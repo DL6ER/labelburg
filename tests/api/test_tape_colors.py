@@ -200,7 +200,7 @@ def test_tape_colors_is_a_flag(tmp_path):
 def test_a_printer_found_tells_the_colors_of_its_tape(tmp_path, monkeypatch, tape_code, ink_code, shown):
     found = {'address': PRINTER, 'kind': 'network', 'model': 'PT-P750W', 'device_id': {},
              'state': parse_status(ptouch_status(tape_code, ink_code))}
-    monkeypatch.setattr(adding, 'identify', lambda text, mode, keep=False: dict(found))
+    monkeypatch.setattr(adding, 'identify', lambda text, mode, keep=False, **kwargs: dict(found))
     answer = make_client(tmp_path).post('/labeldesigner/api/printers/identify', data={'address': '192.0.2.10'}).get_json()
     assert answer['printer']['tape']['id'] == 'pt24'
     assert answer['printer']['colors'] == shown

@@ -119,6 +119,8 @@ class Escpos(Driver):
     label_names = NAMES
     # Both models are shown alike
     shown_as = {MODELS[1]: MODELS[0]}
+    # Its network printers tell nothing of themselves
+    chosen_on_network = True
     # usblp's device, also a name a udev rule gives it, e.g. /dev/usb/lp_epson,
     # on Linux only, the printer through PyUSB, e.g. usb://0x04b8:0x0e15, on
     # the network on the port of raw printing, as the other drivers, or on

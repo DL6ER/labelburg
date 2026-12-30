@@ -135,6 +135,8 @@ class Tspl(Driver):
     reports_tape = False
     # Its models are those of many makers
     names_devices = True
+    # Its network printers tell nothing of themselves
+    chosen_on_network = True
     # usblp's device, also a name a udev rule gives it, the printer through
     # PyUSB, on the network on the port of raw printing, as the other drivers,
     # or on classic Bluetooth, bt://<MAC>[/<RFCOMM channel>]

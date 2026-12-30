@@ -137,7 +137,7 @@ def test_labels_printed_are_not_remembered_while_switched_off(page, server):
     # Templates have no group of them
     page.click('#tabs [data-tab="edit"]')
     with page.expect_response('**/api/history?*'):
-        page.click('#templates')
+        page.click('#tabs [data-tab="templates"]')
     page.wait_for_selector('.tpl-nav [data-cat="saved"]')
     assert page.locator('.tpl-nav [data-cat="printed"]').count() == 0
     page.keyboard.press('Escape')
@@ -304,7 +304,7 @@ def test_a_label_printed_is_told_by_the_name_the_server_gave_it(page, server):
     from tests.browser.test_gallery import print_jar
     page.click('#newLabel')
     print_jar(page, 'Peas')
-    page.click('#templates')
+    page.click('#tabs [data-tab="templates"]')
     page.click('.tpl-nav [data-cat="printed"]')
     page.click('.tpl-grid .thumb:has-text("Jar Peas") >> nth=0')
     page.fill('#tplFields [data-blank="What"]', 'Soup')
@@ -318,7 +318,7 @@ def test_a_label_printed_days_ago_shows_its_dates_as_printed_in_templates(page, 
     with urlopen(f'{server}/labeldesigner/api/history/{job}/label') as r:
         told = json.load(r)
     day = told['printed_dates']['Day']
-    page.click('#templates')
+    page.click('#tabs [data-tab="templates"]')
     page.click('.tpl-nav [data-cat="printed"]')
     with page.expect_request(lambda r: r.url.endswith('/api/preview') and 'Opened' in (r.post_data or '')) as previewed:
         page.click('.tpl-grid .thumb >> nth=0')
@@ -337,7 +337,7 @@ def test_a_label_printed_days_ago_shows_its_dates_as_printed_in_templates(page, 
 def test_a_label_printed_days_ago_opens_in_the_editor_following_the_day(page, server):
     job = print_over_the_api(server, 'Opened {{blank:Day}}', fields=json.dumps({'Day': {'type': 'date'}}))
     printed_days_ago(job, 3)
-    page.click('#templates')
+    page.click('#tabs [data-tab="templates"]')
     page.click('.tpl-nav [data-cat="printed"]')
     page.click('.tpl-grid .thumb >> nth=0')
     page.wait_for_selector('#tplFields [data-blank="Day"]')
@@ -394,7 +394,7 @@ def test_a_label_printed_shows_its_dates_as_they_were_written_in_templates(page,
     dates_in('de')
     print_over_the_api(server, 'Made in {{datetime:%B}}', source='designer')
     dates_in('')
-    page.click('#templates')
+    page.click('#tabs [data-tab="templates"]')
     page.click('.tpl-nav [data-cat="printed"]')
     # The preview of the panel, made at the time printed; the editor may ask for its own meanwhile
     with page.expect_request(lambda r: r.url.endswith('/api/preview') and r.method == 'POST' and 'timestamp' in sent(r)) as request:

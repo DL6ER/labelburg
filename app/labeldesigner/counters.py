@@ -2,15 +2,14 @@
 {{counter:<start>[:<step>]:continue}}, their next values kept in COUNTERS_FILE
 beside the labels; a job takes its numbers before it prints, as {{asn}} does."""
 
+import contextlib
 import json
 import logging
 import os
-import re
 
 from .label import CODE_PRINT_TYPES, COUNTER_TEMPLATE, MAX_COUNTER_START_LENGTH, check_counter, counter_key, counter_value
 
 COUNTERS_FILE = '.counters.json'
-KEY = re.compile(r"([0-9A-Za-z]+):(\d+)")
 NOT_LIKE_START = 'The next number of a counter is written like its start, e.g., 17 for 001'
 NO_SUCH_COUNTER = 'Name the counter by its start and step, e.g., 001:1'
 NOT_IN_LABEL = 'Save the label with this counter first'
@@ -23,17 +22,33 @@ REMOVED = 'removed:'
 GONE = 'The saved label no longer has this counter, print it with the same numbers'
 
 
-def keys(data: dict | None) -> list[str]:
-    """The continuing counters of the text of a label and of the code it
-    draws, each once."""
+def _counters(data: dict | None) -> list[tuple[str, str, bool]]:
+    """The start and step of each counter of the text of a label and of the
+    code it draws, as written, and whether it goes on."""
     data = data or {}
     text = data.get('text', '')
     if not isinstance(text, str):
         text = json.dumps(text)
     code = str(data.get('code_text') or '') if data.get('print_type', 'text') in CODE_PRINT_TYPES else ''
-    found = [counter_key(match.group(1), match.group(2)) for value in (text, code)
-             for match in COUNTER_TEMPLATE.finditer(value) if match.group(3)]
+    return [(match.group(1) or '1', match.group(2) or '1', bool(match.group(3))) for value in (text, code)
+            for match in COUNTER_TEMPLATE.finditer(value)]
+
+
+def keys(data: dict | None) -> list[str]:
+    """The continuing counters of data, each once, without one that is none,
+    which its label refuses as it is drawn, see check()."""
+    found = []
+    for start, step, goes_on in _counters(data):
+        if goes_on:
+            with contextlib.suppress(ValueError):
+                found.append(counter_key(start, check_counter(start, step)))
     return list(dict.fromkeys(found))
+
+
+def check(data: dict | None):
+    """ValueError for a counter of data that is none."""
+    for start, step, _ in _counters(data):
+        check_counter(start, step)
 
 
 def read(folder: str) -> dict:
@@ -55,10 +70,10 @@ def read(folder: str) -> dict:
 
 def checked_key(key) -> str:
     """key as it names a counter, ValueError for another."""
-    match = KEY.fullmatch(key) if isinstance(key, str) else None
-    if not match:
+    start, _, step = key.partition(':') if isinstance(key, str) else ('', '', '')
+    if not (start.isascii() and start.isalnum() and step.isdecimal()):
         raise ValueError(NO_SUCH_COUNTER)
-    return counter_key(match.group(1), check_counter(*match.groups()))
+    return counter_key(start, check_counter(start, step))
 
 
 def _kind(value: str) -> str:
@@ -79,10 +94,9 @@ def next_value(key: str, value) -> str:
 
 def starts(kept: dict, wanted: list[str]) -> dict:
     """Where the counters wanted start: at the next value kept, else at their
-    start; ValueError for a start or a value kept that is none."""
+    start; ValueError for a value kept that is none."""
     found = {}
     for key in wanted:
-        check_counter(*key.rsplit(':', 1))
         if key in kept:
             if len(str(kept[key])) > MAX_COUNTER_START_LENGTH:
                 raise ValueError(TOO_LONG)

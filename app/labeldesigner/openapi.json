@@ -281,20 +281,21 @@
                 }
               },
               "X-Label-Image-Text-Gap": {
-                "description": "Distance between the image or code and the text in dots, for labels with both. The given `image_text_gap` or the one chosen without it.",
+                "description": "Distance between the image or code and the text in dots, for labels with both. The given `image_text_gap` or the one chosen without it, for the text in the picture its distance from the edges.",
                 "schema": {
                   "type": "integer"
                 }
               },
               "X-Label-Image-Position": {
-                "description": "Where the image or code is next to the text, for labels with both: `above`, `below`, `left` or `right`, as given in `image_position`, as `parts_order` places it or chosen without them.",
+                "description": "Where the image or code is next to the text, for labels with both: `above`, `below`, `left` or `right`, `behind` for the text in the picture, as given in `image_position`, as `parts_order` places it or chosen without them.",
                 "schema": {
                   "type": "string",
                   "enum": [
                     "above",
                     "below",
                     "left",
-                    "right"
+                    "right",
+                    "behind"
                   ]
                 }
               },
@@ -322,6 +323,12 @@
               },
               "X-Label-Parts": {
                 "description": "Where the lines, the code and the image are on the label, as JSON in pixels of the preview: `[{\"part\": \"line\", \"index\": 0, \"box\": [x0, y0, x1, y1]}, {\"part\": \"code\", \"box\": [...]}, {\"part\": \"image\", \"box\": [...]}]`. `index` is that of the line in `text`, a line that wraps has one box. A cable flag has each part twice. Left out for a label with many lines.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Label-Table-Rows": {
+                "description": "The lines of `text` that are rows of a table (`table`), by their index, separated by commas, e.g., `1,2,3`. Left out without tables.",
                 "schema": {
                   "type": "string"
                 }
@@ -2080,11 +2087,11 @@
             }
           },
           "400": {
-            "description": "Not added: the mode does not allow the address, nothing answers or it is no printer this server knows, `message` says why in plain words.",
+            "description": "Not added: the mode does not allow the address, nothing answers or it is no printer this server knows, `message` says why in plain words. `models` lists the models a network printer that tells nothing of itself can be added as.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Result"
+                  "$ref": "#/components/schemas/AddRefused"
                 }
               }
             }
@@ -2101,7 +2108,7 @@
     "/labeldesigner/api/printers/add": {
       "post": {
         "summary": "Add a printer",
-        "description": "Adds the printer at an address, asked what it is first as by `printers/identify`. It is kept with the printer settings in the folder of the labels. A network printer is kept by the address its model takes, e.g. `vc500w://` for a VC-500W given as `tcp://` or alone. Where the address may be is set by `ADD_PRINTERS` of the server: `local` (the default) only in the local network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), `any` also elsewhere, `off` not at all. Every address a host name resolves to must be allowed, link-local, multicast, broadcast and reserved ones never are.",
+        "description": "Adds the printer at an address, asked what it is first as by `printers/identify`. It is kept with the printer settings in the folder of the labels. A network printer is kept by the address its model takes, e.g. `vc500w://` for a VC-500W given as `tcp://` or alone. One that tells nothing of itself, or only its maker over IPP, e.g., one that takes jobs on port 9100 only, is added as the `model` given. Its print port must take a connection, which is closed again before anything is sent. Where the address may be is set by `ADD_PRINTERS` of the server: `local` (the default) only in the local network (loopback, 10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), `any` also elsewhere, `off` not at all. Every address a host name resolves to must be allowed, link-local, multicast, broadcast and reserved ones never are.",
         "operationId": "addPrinter",
         "requestBody": {
           "content": {
@@ -2137,11 +2144,11 @@
             }
           },
           "400": {
-            "description": "Not added, `message` says why, e.g. the printer is in the list already.",
+            "description": "Not added, `message` says why, e.g. the printer is in the list already. `models` lists the models a network printer that tells nothing of itself can be added as.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Result"
+                  "$ref": "#/components/schemas/AddRefused"
                 }
               }
             }
@@ -4967,6 +4974,425 @@
         }
       }
     },
+    "/labeldesigner/api/kept/{name}": {
+      "post": {
+        "summary": "Print a saved label for Kept",
+        "description": "The label webhook of Kept: the saved label `name` with its blanks filled from the fields Kept sends, named like them, e.g. `[name]`, `[short_code]`, `[label_url]` for the QR code, `[location.name]` or `[details.brand]`: dots reach into objects, `path` is written with ` / ` between its parts, other lists with commas. `copies` is the number of labels. Kept's own name of a thing is `[name]` here, the saved label is named in the path. The label is printed as `/labeldesigner/api/repository/print` prints it, on the printer of `printer` in the query, else the configured one. A test of the webhook (`\"test\": true`) makes the job as it would print, refused where the label, the printer or its line refuses it, and queues nothing: it takes no counters or archive serial numbers and keeps nothing on disk.",
+        "operationId": "keptPrint",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "Name of the saved label, with or without `.json`, e.g. `Kept`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "printer",
+            "in": "query",
+            "description": "Printer to use, as for `/labeldesigner/api/repository/print`. Default: `PRINTER_PRINTER`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Name of the thing, container or place."
+                  },
+                  "short_code": {
+                    "type": "string",
+                    "description": "Its short ID, e.g. `K7D2QX`."
+                  },
+                  "label_url": {
+                    "type": "string",
+                    "description": "What the QR code of the label opens."
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "thing",
+                      "container",
+                      "place"
+                    ]
+                  },
+                  "path": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Where it is, the location first."
+                  },
+                  "location": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "details": {
+                    "type": "object"
+                  },
+                  "copies": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "How many labels to print, at most `PRINT_MAX_COUNT` or a whole sheet. `print_count` of the request is not used. Default: 1."
+                  },
+                  "test": {
+                    "type": "boolean",
+                    "description": "A test of the webhook: the job is made as it would print, nothing is queued."
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted: the job waits in the line of its printer, or prints at once if the line is empty. `success` tells that the job was accepted, not that it printed: read the outcome from `/labeldesigner/api/queue/{job_id}`. A test of the webhook is answered with `CheckedAnswer`: the job was made as it would print, nothing is queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/QueuedAnswer"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CheckedAnswer"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No JSON object, `copies` no whole number or more than a job takes on the label it is printed on, or the label could not be made, `message` says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/PasswordRequired"
+          },
+          "404": {
+            "description": "No saved label of this name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyTries"
+          },
+          "500": {
+            "description": "The request was refused, `message` says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The line of the printer is full, or its waiting jobs hold too many large images, `message` says which. The same request may succeed later. Also when another label was being saved or deleted for longer than 10 seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/fridge-assistant/printers": {
+      "get": {
+        "summary": "Printers for Fridge Assistant",
+        "description": "What Fridge Assistant asks its label printer add-on for, with `/labeldesigner/api/fridge-assistant` as the address of the add-on: each printer of the label designer with the size of the label in it in pixels, which Fridge Assistant draws its label for. The one the label designer starts with comes first and is the default. A die-cut label is told as printed, across the tape first; on endless tape a label is as long as Fridge Assistant's own label of 54 x 101 mm is in proportion. The resolution is that of the quality set for the printer. Where the printers take longer than 5 s to answer, e.g. while the label designer looks for printers, they are told as last answered, within the 8 s Fridge Assistant waits. With `LABELBURG_PASSWORD` set, Fridge Assistant sends it in the address, `http://labelburg:<password>@<host>:8013/...`; a refusal is answered as Fridge Assistant reads it, `{\"ok\": false, \"error\": \"Wrong or missing password\"}`.",
+        "operationId": "fridgeAssistantPrinters",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The printers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "printers"
+                  ],
+                  "properties": {
+                    "printers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "name",
+                          "default",
+                          "connected",
+                          "native_px",
+                          "dpi",
+                          "label"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "description": "Name of the printer, as the label designer names it, followed by its address where several printers have the name."
+                          },
+                          "default": {
+                            "type": "boolean",
+                            "description": "Whether the label designer starts with this printer."
+                          },
+                          "connected": {
+                            "type": "boolean",
+                            "description": "Always true: the queue of the printer holds the label until it prints."
+                          },
+                          "native_px": {
+                            "type": "array",
+                            "items": {
+                              "type": "integer"
+                            },
+                            "minItems": 2,
+                            "maxItems": 2,
+                            "description": "Width and height of the label in pixels, the width across the tape."
+                          },
+                          "dpi": {
+                            "type": "integer",
+                            "description": "Resolution of the label."
+                          },
+                          "label": {
+                            "type": "string",
+                            "description": "Label size of the tape in the printer, as `label_size` names it."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong or missing password, as Fridge Assistant reads it: `{\"ok\": false, \"error\": \"Wrong or missing password\"}`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "`Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The printers could not be listed, the log of the server names the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Five wrong passwords from this address within a minute, `error` is `Too many tries. Try again in a minute.`",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until it may be tried again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another label is being saved, or the printers did not answer within 5 s and were never told before, e.g. just after the start while the label designer looks for printers. The same request may succeed later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/labeldesigner/api/fridge-assistant/print": {
+      "post": {
+        "summary": "Print a label of Fridge Assistant",
+        "description": "What Fridge Assistant sends its label printer add-on to print: the picture it drew for the label of the printer, `copies` times, on the printer it names, else the one the label designer starts with. A picture of another size is fitted to the label. The quality, the cutting and which end leaves first are as set for the printer. Answered as Fridge Assistant reads it: `ok`, else the reason in `error`.",
+        "operationId": "fridgeAssistantPrint",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "description": "The label as a picture, e.g. PNG."
+                  },
+                  "copies": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 1,
+                    "description": "How many to print."
+                  },
+                  "printer": {
+                    "type": "string",
+                    "description": "Name of the printer as `/labeldesigner/api/fridge-assistant/printers` tells it, or its address."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted: the job waits in the line of its printer, or prints at once if the line is empty, with `job` and the other fields of `QueuedAnswer`. Read the outcome from `/labeldesigner/api/queue/{job_id}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No picture in `file`, `copies` not a whole number from 1 to `PRINT_MAX_COUNT`, or the printer cannot print the label, `error` says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong or missing password, as Fridge Assistant reads it: `{\"ok\": false, \"error\": \"Wrong or missing password\"}`.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "`Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sent by a browser from another website.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No printer of this name, or none that can print here: without a name, the first one that can is taken.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The printers could not be listed, the log of the server names the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Five wrong passwords from this address within a minute, `error` is `Too many tries. Try again in a minute.`",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until it may be tried again.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The line of the printer is full, or its waiting jobs hold too many large images, `error` says which. The same request may succeed later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridgeAssistantAnswer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/labeldesigner/api/openapi.json": {
       "get": {
         "summary": "This description of the API",
@@ -5149,6 +5575,50 @@
             "description": "`true` where the picture of what the job prints is kept, see `/labeldesigner/api/demo/{job_id}/picture.png`: for a job on the demo printer that asks for it (`picture=1`) while printed labels are kept."
           }
         }
+      },
+      "CheckedAnswer": {
+        "type": "object",
+        "description": "The answer to a test of a webhook: the job was made as it would print, nothing is queued or taken.",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "queued": {
+            "type": "boolean",
+            "description": "Always `false`."
+          },
+          "labels": {
+            "type": "integer",
+            "description": "Number of labels the job would print."
+          },
+          "title": {
+            "type": "string",
+            "description": "What the job would print, as the queue names it."
+          }
+        },
+        "required": [
+          "success",
+          "queued",
+          "labels",
+          "title"
+        ]
+      },
+      "FridgeAssistantAnswer": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the job was accepted into the line of its printer, not that it printed."
+          },
+          "error": {
+            "type": "string",
+            "description": "Why it was refused, where `ok` is false."
+          }
+        },
+        "additionalProperties": true
       },
       "QueueJob": {
         "type": "object",
@@ -5657,6 +6127,26 @@
             "default": false,
             "description": "The text of the line underlined, in the color of the line."
           },
+          "rule": {
+            "type": "boolean",
+            "default": false,
+            "description": "A line across the room of the text under the line, as thick as its `underline`, in the color of the line, also on an empty line. Under the last of the lines a long line wraps into. Not on the rows of a table (`table`)."
+          },
+          "box": {
+            "type": "boolean",
+            "default": false,
+            "description": "A box around the text of the line, as thick as its `underline`, in the color of the line, with room inside. One box around the lines a long line wraps into, at a distance from the lines around it. With `inverted` the box is filled. Not on the rows of a table (`table`). The `border_thickness` of the label is a frame around all of it."
+          },
+          "outline": {
+            "type": "boolean",
+            "default": false,
+            "description": "An outline around the letters of text in a picture (`image_position` `behind`), white around dark text and black around light text, so that it stands out. Not on `inverted` lines."
+          },
+          "glow": {
+            "type": "boolean",
+            "default": false,
+            "description": "A soft glow around the letters, in the color of `outline`, also together with it."
+          },
           "caps": {
             "type": "boolean",
             "default": false,
@@ -5754,10 +6244,19 @@
             "default": 0,
             "description": "1 prints the label mirror-inverted, left and right swapped as the text reads, e.g., on clear tape stuck on the inside of a window to be read through the glass. The preview shows it mirrored as well."
           },
+          "table": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "default": 0,
+            "description": "1 makes tables of the text: lines with `|` between their cells, one after the other, are the rows of a table, e.g., `Name | Price` and `Apples | 1.20`. Its columns are as wide as their widest cell, with lines between the cells and around them, as thick as the `underline` of the largest row, in the color of each row. A `|` at the start and at the end of a line is left out, one in the value of a blank or another template is a character. The lines that are rows come in `X-Label-Table-Rows`. The cells are aligned as their row, the table as its first row; right-to-left, as the first row reads, the first cell is on the right. An `inverted` row is white on black, e.g., a heading. Rows do not wrap (`text_wrap`), `checkbox`, `rule` and `box` do not apply to them. 0: `|` is a character like any other."
+          },
           "image_text_gap": {
             "type": "integer",
             "minimum": 0,
-            "description": "Distance between the image or code and the text in dots, for labels with both, with `image_qrcode_text` on both sides of the text (between image and code without text). Empty or left out chooses two fifths of the largest text size, for a 2D code at least two of its modules."
+            "description": "Distance between the image or code and the text in dots, for labels with both, with `image_qrcode_text` on both sides of the text (between image and code without text). Not for the text in the picture (`image_position` `behind`). Empty or left out chooses two fifths of the largest text size, for a 2D code at least two of its modules."
           },
           "image_position": {
             "type": "string",
@@ -5765,9 +6264,10 @@
               "above",
               "below",
               "left",
-              "right"
+              "right",
+              "behind"
             ],
-            "description": "Where the image or code is next to the text, for labels with both. Left out or empty: above it across the tape, left of it along the tape (`orientation` `rotated`). With `image_qrcode_text` the image is there, left of the text if left out, and the code on the other side. An endless label grows along the tape to hold both. Fitted to the label (`image_fit`), it takes at most half of the label along the side of the text, the text the rest, where the label does not grow with the text, with `image_qrcode_text` the image and the code a third each. Where it is follows the lines of text as written, also those of blanks left empty."
+            "description": "Where the image or code is next to the text, for labels with both, or `behind` it: the text in the picture of an `image` label, fitted into it at 6% of its shorter side from its edges and placed in it by `vertical_align`, also on endless tape. The picture is as large as without text and in the middle between the margins, `image_text_gap`, `parts_order` and `parts_direction` are left out. On labels with a code `behind` is left out as well. Left out or empty: above it across the tape, left of it along the tape (`orientation` `rotated`). With `image_qrcode_text` the image is there, left of the text if left out, and the code on the other side. An endless label grows along the tape to hold both. Fitted to the label (`image_fit`), it takes at most half of the label along the side of the text, the text the rest, where the label does not grow with the text, with `image_qrcode_text` the image and the code a third each. Where it is follows the lines of text as written, also those of blanks left empty."
           },
           "parts_order": {
             "type": "string",
@@ -5791,7 +6291,7 @@
               "bottom"
             ],
             "default": "center",
-            "description": "Where the content (text, code or image) is between the top and bottom margins of a label that has room to spare: die-cut labels, endless tape with `orientation` `rotated`, across the tape, and endless labels of a `label_length`. Top and bottom are as the text reads. An endless label across the tape without a `label_length` grows with its content and has its content in the middle. Left out or empty: `center`."
+            "description": "Where the content (text, code or image) is between the top and bottom margins of a label that has room to spare: die-cut labels, endless tape with `orientation` `rotated`, across the tape, and endless labels of a `label_length`. Top and bottom are as the text reads. An endless label across the tape without a `label_length` grows with its content and has its content in the middle. With `image_position` `behind` it places the text in the picture, on any label, and the picture stays in the middle. Left out or empty: `center`."
           },
           "print_type": {
             "type": "string",
@@ -6292,6 +6792,26 @@
             "type": "boolean",
             "description": "VC-500W on Wi-Fi: some of the last 20 status questions of the server got no answer, moving the printer closer to the Wi-Fi router may help."
           },
+          "labels_left": {
+            "type": "integer",
+            "description": "Niimbot: the labels left on the roll in the printer, from its RFID tag scaled to the labels on the roll, where those are known: told by the printer, or of a roll Labelburg knows; not told for rolls of several labels to a page."
+          },
+          "labels_on_roll": {
+            "type": "integer",
+            "description": "Niimbot: the labels on the roll in the printer when new."
+          },
+          "roll_low": {
+            "type": "boolean",
+            "description": "Niimbot: a tenth of the labels on the roll or less are left, also none."
+          },
+          "hint": {
+            "type": "string",
+            "description": "The one hint the label designer shows with the printer, the first that applies: a weak Wi-Fi, the roll empty, the battery low, the roll almost empty; of a printer that did not answer only a weak Wi-Fi. Empty for none."
+          },
+          "roll_left": {
+            "type": "string",
+            "description": "What is left on the roll as the label designer shows it, e.g., `77 of 230 labels left`; empty where not known, of a printer that did not answer, and of an empty roll that its hint tells."
+          },
           "battery_low": {
             "type": "boolean",
             "description": "Niimbot and cat printers: the battery of the printer needs charging, on a Niimbot at 1 of 4 or less."
@@ -6403,9 +6923,32 @@
           "name": {
             "type": "string",
             "description": "Shown in the label designer, requests may choose the printer by it. Letters and digits, also spaces, dots, hyphens and underscores between them, at most 40 characters, not the name of another printer. Empty for none."
+          },
+          "model": {
+            "type": "string",
+            "description": "The model of a network printer that tells nothing of itself over SNMP or IPP, or only its maker, one of the `models` of its refusal, e.g., `TSC/TSPL`. It is added as that model without being asked. A printer that tells its model keeps it."
           }
         },
         "required": ["address"]
+      },
+      "AddRefused": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string",
+            "description": "Why it failed."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For a network printer that tells nothing of itself, or only its maker: the models it can be added as at its address, see `model` of `printers/add`."
+          }
+        }
       },
       "AddedPrinterName": {
         "type": "object",

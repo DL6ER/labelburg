@@ -134,12 +134,14 @@ def test_images_and_their_sources():
     # The icon of this project, under its license
     own = set(re.findall(r'^\| `([^`]+)` \| \[Labelburg\]\(https://github\.com/DL6ER/labelburg\), the icon of this project \| Labelburg \| GPLv3 \|$',
                          sources, re.M))
-    # The pictures for kids, each in color and for black tape
+    # The pictures for kids, each in color and for black tape, and those of Christmas in color
     made = set(re.findall(r'^\| `([^`]+)` \| Made for this project \| Labelburg \| GPLv3 \|$', sources, re.M))
-    kids = {demos.load(label_id)['image'] for label_id in DEMO_IDS if label_id.startswith('kids/')}
-    assert own == {'labelburg.png'} and made == kids and commons | own | made == files
-    assert {name.removesuffix('-black.jpg') for name in made if name.endswith('-black.jpg')} == \
-        {name.removesuffix('.jpg') for name in made if not name.endswith('-black.jpg')}
+    kids, christmas = ({demos.load(label_id)['image'] for label_id in DEMO_IDS if label_id.startswith(category) and 'image' in demos.load(label_id)}
+                       for category in ('kids/', 'christmas/'))
+    assert own == {'labelburg.png'} and made == kids | christmas and commons | own | made == files
+    assert {name.removesuffix('-black.jpg') for name in kids if name.endswith('-black.jpg')} == \
+        {name.removesuffix('.jpg') for name in kids if not name.endswith('-black.jpg')}
+    assert christmas and all(name.startswith('christmas-') and name.endswith('.jpg') for name in christmas)
 
 
 @pytest.mark.parametrize('label_id', [label_id for label_id in DEMO_IDS if label_id.startswith('kids/')])
@@ -153,6 +155,41 @@ def test_pictures_for_kids(label_id):
         assert [line['text'] for line in data['text']] == ['{{blank:Name}}'] and data['fields'] == {'Name': {'type': 'text', 'default': 'Alex'}}
     else:
         assert data['text'] == [] and 'fields' not in data
+
+
+CHRISTMAS_PICTURES = [label_id for label_id in DEMO_IDS if label_id.startswith('christmas/') and 'image' in demos.load(label_id)]
+
+
+@pytest.mark.parametrize('label_id', CHRISTMAS_PICTURES)
+def test_christmas_pictures(client, label_id):
+    """In color on the VC-500W, the family a blank; on stickers the text in
+    the picture, with an outline and a glow so that it stands out"""
+    data = demos.load(label_id)
+    assert data['label_size'] in ('vc25', 'vc50') and data['image_mode'] == 'colored'
+    assert data['fields'] == ({'Familie': {'type': 'text', 'default': 'Mustermann'}} if label_id.endswith('-de.json')
+                              else {'Family': {'type': 'text', 'default': 'Smith'}})
+    sticker = '-sticker-' in label_id
+    assert (data['image_position'] == 'behind') == sticker
+    if sticker:
+        words = [line for line in data['text'] if '{{mdi:' not in line['text']]
+        assert words and all(line['outline'] and line['glow'] for line in words)
+    response = client.get('/labeldesigner/api/demos/preview', query_string={'id': label_id})
+    assert response.headers['X-Label-Image-Position'] == data['image_position']
+
+
+@pytest.mark.parametrize('label_id', ['christmas/042-advent-number-d24.json', 'christmas/042-advent-number-d24-de.json'])
+def test_advent_calendar_numbers_from_1_to_24(client, monkeypatch, label_id):
+    # The number of each, also in the other sizes
+    advent = [label_id for label_id in DEMO_IDS if label_id.startswith('christmas/') and '-advent-number-' in label_id]
+    assert len(advent) == 6 and all(demos.load(label_id)['text'][-1]['text'] == '{{counter}}' for label_id in advent)
+    from app.labeldesigner import printer
+    queued = []
+    monkeypatch.setattr(printer.PrinterQueue, 'add_label_to_queue', lambda self, label, cut=True, high_res=False, fast=False: queued.append(label))
+    monkeypatch.setattr(printer.PrinterQueue, 'process_queue', lambda self: '')
+    assert outcome(client, client.post('/labeldesigner/api/demos/print', json={'id': label_id, 'print_count': 24})) == ('printed', '')
+    for label in queued:
+        label.process_templates()
+    assert [label.text[-1]['text'] for label in queued] == [str(n) for n in range(1, 25)]
 
 
 @pytest.mark.parametrize('demo, title', [('office/003-cable-12.json', 'Cable flag'), ('office/003-cable-12-de.json', 'Kabelfahne'),

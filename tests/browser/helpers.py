@@ -14,6 +14,25 @@ def png(width=200, height=100) -> bytes:
     return out.getvalue()
 
 
+# A file of a small PNG, other.png, in a DataTransfer of the page
+_OTHER = """const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 50;
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    const data = new DataTransfer();
+    data.items.add(new File([blob], 'other.png', { type: 'image/png' }));"""
+# other.png dragged and dropped amid the page: whether dragover and drop were taken
+DROPPED = f"""async () => {{
+    {_OTHER}
+    const at = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+    return ['dragover', 'drop'].map(kind => {{ const e = new DragEvent(kind, {{ dataTransfer: data, bubbles: true, cancelable: true }}); at.dispatchEvent(e); return e.defaultPrevented; }});
+}}"""
+# other.png pasted
+PASTED = f"""async () => {{
+    {_OTHER}
+    document.body.dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: data, bubbles: true, cancelable: true }}));
+}}"""
+
+
 def pause(page):
     """The clock of the page, installed before, stands until the test lets
     time pass with page.clock.run_for(). A second after the time of the page,

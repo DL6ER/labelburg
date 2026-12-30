@@ -4,15 +4,15 @@
 
 import {
     $, $$, esc, icon, S, C, API, toast, own, load, storeQuiet, refreshPrinters, tapeState, printerState, printerLabel, printerName, isDemo, sizeShort,
-    sizeName, rollOf, asksLength, unsizedRoll, ASK_LENGTH, tapeKnown, tapeLeft, loadDemos, loadSaved, demoItem, savedItem, itemDesign, thumbUrl, drawThumb, detectTape, fitsTape, placed,
-    allTags, tagsOf, hasTag, openLayer, closeLayer, layerOpen, entryName, savedAs, thePrinter, L, isEmptyDesign, originOf, carryOverLabelSettings,
+    sizeName, rollOf, asksLength, unsizedRoll, ASK_LENGTH, tapeKnown, tapeLeft, loadDemos, loadSaved, demoItem, savedItem, itemDesign, thumbUrl, drawThumb, detectTape, fitsTape, placed, toldSizes,
+    allTags, tagsOf, hasTag, openLayer, closeLayer, layerOpen, editorShown, formField, entryName, savedAs, thePrinter, L, isEmptyDesign, originOf, carryOverLabelSettings,
     loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending, maxCopies, onTape, tapeColors, withColors, STATUS_WAITS,
     previewImg
 } from './core.js';
 import { calibrationHTML, bindCalibration } from './calibration.js';
 import { renderEditor, openEditor, stepHistory, printNow, saveNow, printerChanged, drawPrinter, hooks, editorUI, newEdit, setEdit, loadEdit, copiesChanged, openList } from './editor.js';
 import { closePop } from './field.js';
-import { mountGallery, openTemplates, openFill, savedSub } from './gallery.js';
+import { mountGallery, openTemplates, openFill, underTitle } from './gallery.js';
 import { renderSettings, redrawSettings, redrawLabelSettings } from './settings.js';
 import { sheetHooks } from './sheet.js';
 import { mountPhone, phone } from './phone.js';
@@ -28,14 +28,20 @@ views.scan = (el, name) => renderScan(el, name);
 // --- Routing ---------------------------------------------------------------------
 
 const viewOf = () => (location.hash.replace(/^#/, '').split(/[/?]/)[0]) || 'edit';
+// Templates is a dialog over the editor, its tab is on while it is open
+function markTabs() {
+    const tab = viewOf() === 'settings' ? 'settings' : $('#layer:not([hidden]) .tpl') ? 'templates' : 'edit';
+    $$('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === tab));
+}
 // The scan station listens to the keys only while it is shown
 let station = null;
 function route() {
+    // Read first: the dialog open goes, and with it a dialog named in the address
+    const view = viewOf(), [path, query] = location.hash.replace(/^#/, '').split('?');
     closeLayer(true);
     closePop();
     if (station) { station.stop(); station = null; }
-    const view = viewOf();
-    $$('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === (view === 'settings' ? 'settings' : 'edit')));
+    markTabs();
     // On the phone the gear is the way to the settings and back
     $('#gear').classList.toggle('on', view === 'settings');
     $('#gear').href = view === 'settings' ? '#edit' : '#settings';
@@ -47,7 +53,6 @@ function route() {
         return;
     }
     // #templates/<group>, #fill/<name>?Blank=value and #scan/<name>
-    const [path, query] = location.hash.replace(/^#/, '').split('?');
     const arg = path.split('/').slice(1).join('/');
     let decoded = arg;
     try { decoded = decodeURIComponent(arg); } catch (e) { }
@@ -156,13 +161,12 @@ function drawPrinters() {
         // A printer that cannot be reached says only that, its tape is unknown
         const gone = p.status_type === 'Error';
         const t = p.tape || {};
-        const asks = !gone && asksLength(p);
+        const asks = !gone && asksLength(p), warning = p.hint;
         const tape = gone || !t.id ? '' : isDemo(p) ? sizeName(t.id) : t.known ? `${sizeName(t.id)} ${t.manual ? 'set by hand' : 'in the printer'}`
             : asks ? `${unsizedRoll(p)}, ${ASK_LENGTH}` : (t.candidates || []).length ? `measures labels ${t.unknown}` : t.unknown ? `reports ${t.unknown} tape` : 'does not say which tape it has';
         return `<button class="prow${on ? ' on' : ''}" type="button" data-p="${esc(k)}" data-path="${esc(p.path || '')}"${gone ? ` title="${esc(st.text)}"` : ''}><span class="d ${esc(st.cls)}"></span>
-            <span class="grow"><b>${esc(printerLabel(p))}</b><small>${esc([p.name ? printerName(p) : '', gone ? 'Cannot be reached' : st.text, tape, gone || asks ? '' : rollOf(p), tape && tapeColors(p), tapeLeft(p), p.battery != null ? `Battery ${p.battery}%` : ''].filter(Boolean).join(', '))}</small>
-                ${p.weak_connection ? '<small class="warn">The Wi-Fi connection seems weak, try moving the printer closer to the Wi-Fi router.</small>' : ''}
-                ${p.battery_low ? '<small class="warn">The battery is low, charge the printer.</small>' : ''}</span>
+            <span class="grow"><b>${esc(printerLabel(p))}</b><small>${esc([p.name ? printerName(p) : '', gone ? 'Cannot be reached' : st.text, tape, gone || asks ? '' : rollOf(p), tape && tapeColors(p), tapeLeft(p), p.roll_left, p.battery != null ? `Battery ${p.battery}%` : ''].filter(Boolean).join(', '))}</small>
+                ${warning ? `<small class="warn">${esc(warning)}</small>` : ''}</span>
             ${on ? icon('check') : ''}</button>`;
     }).join('') || '<p class="muted">No printer answered.</p>';
     box.innerHTML = `<h4>Printers</h4><div class="plist">${list}</div>${S.printerHints.map(h => `<p class="muted small">${esc(h)}</p>`).join('')}
@@ -259,13 +263,14 @@ function openSearch() {
         for (const [name, list] of groups) {
             if (!list.length) continue;
             html += `<div class="grp-h">${esc(name)}</div>`;
+            const told = toldSizes(list);
             for (const it of list) {
                 const i = results.push(it) - 1;
                 if (it.kind === 'command') {
                     html += `<button class="res cmd" type="button" data-r="${esc(i)}"><span class="ico">${icon(it.command.icon, '')}</span><span class="grow"><b>${esc(it.title)}</b></span><span class="act">run</span></button>`;
                     continue;
                 }
-                const sub = it.kind === 'saved' ? savedSub(it) : (it.sub || '') + (placed(it.size) ? ', made for ' + sizeName(it.size) : '');
+                const sub = underTitle(it, told, true);
                 html += `<button class="res" type="button" data-r="${esc(i)}"><span class="ico">${it.kind === 'printed' ? icon('refresh') : it.kind === 'saved' ? `<img alt="" data-thumb="${esc(i)}">` : previewImg(thumbUrl(it), it.size, ' loading="lazy" alt=""')}</span><span class="grow"><b>${esc(it.title)}</b><small>${esc(sub)}</small></span><span class="act">${it.kind === 'printed' ? 'print again' : 'open'}</span></button>`;
             }
         }
@@ -404,12 +409,12 @@ document.addEventListener('keydown', e => {
         const adv = $('#adv');
         if (adv && !adv.hidden) { $('[data-close-adv]', adv).click(); return; }
     }
-    if (viewOf() !== 'edit' || layerOpen()) return;
+    if (!editorShown()) return;
     // Held down, the key repeats: one print for one press
     if (mod && e.key === 'Enter') { e.preventDefault(); if (!e.repeat) printNow(); return; }
     // Undo and redo of the label, also while typing in its field. Other
     // fields, e.g. of a chip, undo their own typing.
-    const own = !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+    const own = !formField(document.activeElement);
     if (mod && own && e.key.toLowerCase() === 'z') { e.preventDefault(); stepHistory(e.shiftKey ? 1 : -1); return; }
     if (mod && own && e.key.toLowerCase() === 'y') { e.preventDefault(); stepHistory(1); }
 });
@@ -458,6 +463,13 @@ function bindTop() {
     hooks.templates = () => openTemplates();
     mountGallery({ openEditor });
     addEventListener('hashchange', route);
+    // Opened in place, as from the search: the address and history stay as they are
+    $('#tabs [data-tab="templates"]').onclick = e => {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        inEditor(openTemplates);
+    };
+    new MutationObserver(markTabs).observe($('#layer'), { childList: true, attributes: true, attributeFilter: ['hidden'] });
 }
 
 // The label designer works without the internet: a link to a page there,

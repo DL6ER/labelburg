@@ -9,6 +9,7 @@ import time
 import pytest
 
 from app.labeldesigner import printer_settings
+from app.labeldesigner.drivers import devices
 from tests.browser.helpers import opened, png, polled, with_tape
 from tests.browser.test_editor import sent, type_label, wait_for_preview
 
@@ -64,8 +65,67 @@ def test_commands_in_the_search(designer):
     designer.wait_for_selector('.tpl-nav')
 
 
+def tab_on(page, tab):
+    page.wait_for_function("t => [...document.querySelectorAll('#tabs a.on')].map(a => a.dataset.tab).join() === t", arg=tab)
+
+
+def test_templates_is_a_tab_before_the_editor(designer):
+    assert designer.locator('#tabs a').all_inner_texts() == ['Templates', 'Editor', 'Settings']
+    # New stays on the stage
+    assert designer.is_hidden('#templates') and designer.is_visible('#newLabel')
+    steps = designer.evaluate('() => history.length')
+    designer.click('#tabs [data-tab="templates"]')
+    designer.wait_for_selector('.tpl-nav')
+    tab_on(designer, 'templates')
+    # Opened in place, as the button did
+    assert designer.evaluate('() => [location.hash, history.length]') == ['', steps]
+    designer.keyboard.press('Escape')
+    designer.wait_for_selector('.tpl-nav', state='detached')
+    tab_on(designer, 'edit')
+    # Opened from the search the tab is on too
+    command(designer, 'templates')
+    designer.wait_for_selector('.tpl-nav')
+    tab_on(designer, 'templates')
+    designer.click('.tpl [data-close]')
+    tab_on(designer, 'edit')
+    # A group named in the address goes with the dialog, also when another
+    # dialog takes its place, and the tab opens it again
+    type_label(designer, 'My unsaved work')
+    designer.click('#tabs [data-tab="templates"]')
+    designer.click('.tpl-nav [data-cat="all"]')
+    assert designer.evaluate('() => location.hash') == '#templates/all'
+    designer.click('.tpl-grid .thumb >> nth=0')
+    designer.click('#tplOpen')
+    designer.wait_for_selector('.dialog[role="alertdialog"]:has-text("has changes that are not saved")')
+    tab_on(designer, 'edit')
+    assert designer.evaluate('() => location.hash') == '#edit'
+    designer.click('.dialog [data-close]')
+    designer.click('#tabs [data-tab="templates"]')
+    designer.wait_for_selector('.tpl-nav')
+    designer.click('.tpl-nav [data-cat="all"]')
+    designer.click('.tpl-grid .thumb >> nth=0')
+    designer.click('#tplOpen')
+    designer.click('#newDiscard')
+    designer.wait_for_function("() => labelEditor.S.edit.design.text[0].text !== 'My unsaved work'")
+    assert designer.evaluate('() => location.hash') == '#edit'
+    # From the settings, closed it is the editor
+    designer.click('#tabs [data-tab="settings"]')
+    designer.wait_for_selector('#setPart')
+    designer.click('#tabs [data-tab="templates"]')
+    designer.wait_for_selector('.tpl-nav')
+    tab_on(designer, 'templates')
+    designer.keyboard.press('Escape')
+    designer.wait_for_selector('#field .ln')
+    tab_on(designer, 'edit')
+    assert designer.evaluate('() => [location.hash, document.body.dataset.view]') == ['#edit', 'edit']
+    # The three tabs leave the top bar room for Print where they are shown
+    designer.set_viewport_size({'width': 700, 'height': 700})
+    assert designer.evaluate("() => { const t = document.querySelector('.top'); return [document.documentElement.scrollWidth, t.scrollWidth]; }") == [700, 700]
+    designer.wait_for_function("() => document.querySelector('#printMore').getBoundingClientRect().right <= 700")
+
+
 def test_templates_in_other_languages_all_and_made_for_the_tape(designer):
-    designer.click('#templates')
+    designer.click('#tabs [data-tab="templates"]')
     designer.click('.tpl-nav [data-cat="all"]')
     fits = 'd => d.label_size_id === labelEditor.S.tape || labelEditor.S.tapeFits.includes(d.label_size_id)'
     english = designer.evaluate("() => labelEditor.S.demoList.filter(d => d.language === 'en').map(d => d.title)")
@@ -93,7 +153,7 @@ def test_templates_in_other_languages_all_and_made_for_the_tape(designer):
     assert german[0] in designer.inner_text('#palRes')
     designer.keyboard.press('Escape')
     # Saved labels tell when they were saved
-    designer.click('#templates')
+    designer.click('#tabs [data-tab="templates"]')
     designer.click('.tpl-nav [data-cat="saved"]')
     assert ', saved ' in designer.inner_text('.tpl-grid .thumb >> nth=0 >> small')
 
@@ -109,12 +169,14 @@ def printers_tell(page, *printers):
 
 
 def test_the_printers_tell_weak_wifi_low_battery_and_one_that_is_gone(designer):
-    printers_tell(designer, {'path': 'tcp://192.0.2.20', 'model': 'QL-820NWB', 'name': 'Garage', 'weak_connection': True, 'battery_low': True},
+    printers_tell(designer, {'path': 'tcp://192.0.2.20', 'model': 'QL-820NWB', 'name': 'Garage', 'weak_connection': True, 'battery_low': True,
+                             'hint': devices.WEAK_WIFI},
                   {'path': 'simulation', 'model': 'QL-800', 'name': 'Office'})
     designer.click('#printerChip')
     row = designer.locator('.pp [data-p="0"]')
+    # One hint at most, the first that applies
     assert 'The Wi-Fi connection seems weak' in row.inner_text()
-    assert 'The battery is low, charge the printer.' in row.inner_text()
+    assert 'The battery is low' not in row.inner_text()
     assert 'Wi-Fi' not in designer.inner_text('.pp [data-p="1"]')
     designer.click('.pp [data-p="1"]')
     designer.wait_for_selector('#printerChip b:text-is("Office")')
@@ -136,6 +198,64 @@ def test_the_printers_tell_their_battery_in_percent(designer):
     designer.wait_for_selector('#setPrinters [data-card="1"]')
     assert 'Battery 75%' in designer.inner_text('[data-card="0"] .set-card-h')
     assert 'Battery' not in designer.inner_text('[data-card="1"] .set-card-h')
+
+
+def test_a_niimbot_tells_the_labels_left_and_a_roll_almost_empty(designer):
+    printers_tell(designer, {'path': 'bt://00:00:5E:00:53:21', 'model': 'Niimbot/B1', 'name': 'Shelf', 'labels_left': 23,
+                             'labels_on_roll': 230, 'roll_low': True, 'hint': devices.ROLL_LOW, 'roll_left': '23 of 230 labels left'},
+                  {'path': 'simulation', 'model': 'Niimbot/D110_M', 'name': 'Desk', 'labels_left': 73, 'labels_on_roll': 160,
+                   'roll_low': False, 'hint': '', 'roll_left': '73 of 160 labels left'})
+    designer.click('#printerChip')
+    row = designer.inner_text('.pp [data-p="0"]')
+    assert '23 of 230 labels left' in row and 'The roll is almost empty, have a new one ready.' in row
+    row = designer.inner_text('.pp [data-p="1"]')
+    assert '73 of 160 labels left' in row and 'almost empty' not in row
+    # Nothing of it on the main screen
+    assert 'labels left' not in designer.inner_text('header') and 'almost empty' not in designer.inner_text('#field')
+    designer.click('#toSettings')
+    designer.wait_for_selector('#setPrinters [data-card="1"]')
+    card = designer.inner_text('[data-card="0"] .set-card-h')
+    assert '23 of 230 labels left' in card and 'The roll is almost empty, have a new one ready.' in card
+    card = designer.inner_text('[data-card="1"] .set-card-h')
+    assert '73 of 160 labels left' in card and 'almost empty' not in card
+
+
+@pytest.mark.parametrize('weak, hint', [(True, devices.WEAK_WIFI), (False, devices.ROLL_LOW)])
+def test_a_niimbot_left_out_of_the_answer_tells_nothing_it_told_before(designer, weak, hint):
+    # It stays chosen as not answering, what it told of its roll and battery
+    # is old, a weak Wi-Fi is told still as the server tells it
+    printers_tell(designer, {'path': 'bt://00:00:5E:00:53:21', 'model': 'Niimbot/B1', 'name': 'Shelf', 'labels_left': 23,
+                             'labels_on_roll': 230, 'roll_low': True, 'battery': 25, 'battery_low': True, 'weak_connection': weak,
+                             'hint': hint, 'roll_left': '23 of 230 labels left'},
+                  {'path': 'simulation', 'model': 'QL-800', 'name': 'Office'})
+    designer.click('#printerChip')
+    designer.click('.pp [data-p="0"]')
+    designer.wait_for_selector('#printerChip b:text-is("Shelf")')
+
+    def answer(route):
+        told = [with_tape({'errors': [], 'media_width': None, 'media_length': 0, 'settings': {}, 'path': 'simulation', 'model': 'QL-800',
+                           'name': 'Office'})]
+        route.fulfill(json={**told[0], 'printers': told, 'selected': told[0]['path']})
+    designer.unroute('**/api/printer_status*')
+    designer.route('**/api/printer_status*', answer)
+    with designer.expect_response('**/api/printer_status*'):
+        designer.evaluate('() => labelEditor.poll()')
+    designer.wait_for_function("() => labelEditor.S.printers.some(p => p.missing)")
+    if not designer.locator('.pp').is_visible():
+        designer.click('#printerChip')
+    row = designer.inner_text('.pp [data-p="1"]')
+    assert 'Shelf' in row and 'labels left' not in row and 'Battery' not in row
+    assert (devices.WEAK_WIFI in row, devices.ROLL_LOW in row) == (weak, False)
+
+
+def test_a_printer_shows_the_one_hint_the_server_tells(designer):
+    printers_tell(designer, {'path': 'bt://00:00:5E:00:53:21', 'model': 'Niimbot/B1', 'name': 'Shelf', 'labels_left': 0,
+                             'labels_on_roll': 230, 'roll_low': True, 'battery_low': True, 'hint': devices.ROLL_EMPTY})
+    designer.click('#printerChip')
+    row = designer.locator('.pp [data-p="0"]')
+    # Not "0 of 230 labels left" besides
+    assert devices.ROLL_EMPTY in row.inner_text() and 'labels left' not in row.inner_text()
+    assert row.locator('small.warn').count() == 1
 
 
 def test_printers_are_asked_again_while_bluetooth_is_searched(designer):
@@ -538,6 +658,8 @@ def test_the_phone_layout(phone):
     for button in ('#footAdv', '#save', '#print'):
         assert phone.locator(button).is_visible() and box(phone, button)['height'] >= 40
     assert phone.locator('#tabs').is_hidden() and phone.locator('#advBtn').is_hidden()
+    # Templates beside New, without the tabs
+    assert phone.locator('#templates').is_visible() and phone.locator('#newLabel').is_visible()
     phone.tap('#field')
     phone.keyboard.type('Shelf 3')
     phone.wait_for_function("() => labelEditor.S.edit.design.text[0].text === 'Shelf 3'")

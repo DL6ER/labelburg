@@ -154,3 +154,18 @@ def test_saved_label_counts_on(client, printed):
 def test_demo_label_for_paperless(client, printed):
     client.post('/labeldesigner/api/demos/print?id=office/015-paperless-asn-17x54.json')
     assert printed == [[('ASN00001', 'ASN00001')]]
+
+
+def test_a_check_asks_paperless_as_a_job_and_takes_nothing(client, monkeypatch, tmp_path):
+    server = Paperless(monkeypatch, client, next_asn=7)
+    with client.application.app_context():
+        for _ in range(2):
+            assert paperless.next_asn(client.application.config, str(tmp_path), 3, check=True) == 7
+        # Not the cached answer of a preview: Paperless is asked each time
+        assert len(server.requests) == 2
+        server.error = urllib.error.URLError('down')
+        with pytest.raises(ValueError, match=paperless.UNREACHABLE):
+            paperless.next_asn(client.application.config, str(tmp_path), 3, check=True)
+        server.error = None
+        assert paperless.next_asn(client.application.config, str(tmp_path), 3) == 7
+        assert paperless.next_asn(client.application.config, str(tmp_path), 1) == 10

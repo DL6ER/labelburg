@@ -99,6 +99,8 @@ def label_rows(label, label_size: str) -> tuple[Image.Image, list[bytes], int]:
 
 class Zpl(Driver):
     vendor = 'Zebra'
+    # Zebra Technologies Corporation
+    makers = ('ZTC',)
     models = MODELS
     labels = LABELS
     label_names = NAMES
@@ -106,6 +108,8 @@ class Zpl(Driver):
     shown_as = {MODELS[1]: MODELS[0]}
     # Its models are those of many makers
     names_devices = True
+    # Its network printers tell nothing of themselves
+    chosen_on_network = True
     # usblp's device, also a name a udev rule gives it, e.g.
     # /dev/usb/lp_datamax, or the printer on the network on the port of raw
     # printing only, as the other drivers

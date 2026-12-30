@@ -1,7 +1,7 @@
 // Sheets of labels on office printers: the line under the label, the "Label
 // sheet" dialog and where a partly used sheet goes on, as the server tells it
 
-import { $, $$, esc, icon, S, SIZES, kept, isDemo, isPaper, perSheet, takesSheets, keptStart, sheetStartOf, printHooks, changedHere, byPath } from './core.js';
+import { $, $$, esc, icon, S, SIZES, kept, isDemo, isPaper, perSheet, takesSheets, keptStart, sheetStartOf, printHooks, changedHere, byPath, formField } from './core.js';
 
 // Set by settings.js: keeps printer settings on the server, see
 // saveSettings(); by the editor: shows where the sheet goes on now; by
@@ -75,7 +75,7 @@ document.addEventListener('keydown', e => {
     if (!box || box.hidden) return;
     if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
     // The label behind it stays as it is, the browser undoes no typing in it
-    if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key) && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) e.preventDefault();
+    if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key) && !formField(document.activeElement)) e.preventDefault();
 }, true);
 
 let redraw = null;

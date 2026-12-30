@@ -19,7 +19,7 @@ from app.labeldesigner import ipp, printer
 from app.labeldesigner.drivers import devices, reach
 from app.labeldesigner.drivers.brother import network
 from app.labeldesigner.drivers.brother import usb
-from tests.helpers import Answering, make_client, outcome, within
+from tests.helpers import Answering, make_client, outcome, route_table, within
 from tests.printing.test_reach import names  # noqa: F401
 
 FIXTURES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'fixtures', 'ipp')
@@ -605,6 +605,23 @@ def test_arp_candidate_that_is_no_label_printer_is_dropped(fake_printer, monkeyp
     # A label printer with that prefix is kept
     monkeypatch.setattr(printer, '_last_scan_ts', 0)
     fake_printer['body'] = fixture('ql810w-ready-62x29.bin')
+    status = app.test_client().get('/labeldesigner/api/printer_status').get_json()
+    assert [p['path'] for p in status['printers']] == ['tcp://127.0.0.1', 'simulation']
+
+
+def test_arp_entry_of_an_address_routed_through_a_gateway_is_no_candidate(fake_printer, monkeypatch, tmp_path):
+    # Left of an address the printer had before, which the kernel never asks again
+    fake_printer['body'] = fixture('ql810w-ready-62x29.bin')
+    arp = tmp_path / 'arp'
+    arp.write_text('IP address       HW type     Flags       HW address            Mask     Device\n'
+                   '127.0.0.2        0x1         0x2         ac:f2:3c:00:00:01     *        lo\n'
+                   '127.0.0.1        0x1         0x2         ac:f2:3c:00:00:01     *        lo\n')
+    monkeypatch.setattr(devices, 'ARP_TABLE', str(arp))
+    monkeypatch.setattr(devices, 'ROUTE_TABLE', route_table(tmp_path, ('lo', '0.0.0.0', '127.0.0.9', '0.0.0.0', 0),
+                                                            ('lo', '127.0.0.1', '0.0.0.0', '255.255.255.255', 0)))
+    monkeypatch.setattr(printer, '_last_scan_ts', 0)
+    app = create_app()
+    app.config['PRINTER_PRINTER'] = '?'
     status = app.test_client().get('/labeldesigner/api/printer_status').get_json()
     assert [p['path'] for p in status['printers']] == ['tcp://127.0.0.1', 'simulation']
 

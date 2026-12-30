@@ -1,0 +1,74 @@
+{
+  "label_size": "39x90",
+  "orientation": "standard",
+  "sync_font_settings": false,
+  "print_color": "black",
+  "barcode_type": "QR",
+  "qrcode_size": "10",
+  "qrcode_correction": "M",
+  "code_text": "",
+  "image_mode": "black_and_white",
+  "image_fit": true,
+  "image_crop": false,
+  "image_scaling_factor": "100",
+  "image_rotation": "0",
+  "image_bw_threshold": "128",
+  "margin_top": "24",
+  "margin_bottom": "24",
+  "margin_left": "30",
+  "margin_right": "30",
+  "border_thickness": "0",
+  "border_roundness": "0",
+  "border_distance_x": "0",
+  "border_distance_y": "0",
+  "border_color": "black",
+  "print_type": "text",
+  "pdf_pages": "",
+  "shrink_text": true,
+  "title": "Selbst gemachtes Getränk mit Datum",
+  "language": "de",
+  "text": [
+    {
+      "font": "Liberation Serif,Bold Italic",
+      "size": "140",
+      "inverted": false,
+      "checkbox": false,
+      "align": "center",
+      "line_spacing": "100",
+      "color": "black",
+      "text": "{{blank:Getränk}}"
+    },
+    {
+      "font": "DejaVu Sans,Bold",
+      "size": "44",
+      "inverted": false,
+      "checkbox": false,
+      "align": "center",
+      "line_spacing": "100",
+      "color": "black",
+      "text": "{{mdi:star-four-points-small}} {{mdi:star-four-points}} {{mdi:star-four-points-small}}"
+    },
+    {
+      "font": "DejaVu Sans,Book",
+      "size": "52",
+      "inverted": false,
+      "checkbox": false,
+      "align": "center",
+      "line_spacing": "100",
+      "color": "black",
+      "text": "Selbst gemacht am {{datetime:%d.%m.%Y}}"
+    }
+  ],
+  "label_text": "{{blank:Getränk}}\n{{mdi:star-four-points-small}} {{mdi:star-four-points}} {{mdi:star-four-points-small}}\nSelbst gemacht am {{datetime:%d.%m.%Y}}",
+  "fields": {
+    "Getränk": {
+      "type": "choice",
+      "choices": [
+        "Glühwein",
+        "Eierlikör",
+        "Kinderpunsch",
+        "Weihnachtslikör"
+      ]
+    }
+  }
+}

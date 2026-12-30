@@ -28,6 +28,10 @@ How `%A, %-d %B %Y` and `%B %Y` print Saturday, 7 March 2026:
 
 In some languages a month reads differently with a day than without one, e.g., in Polish "7 marca 2026" but "marzec 2026", likewise in Czech and Finnish. Labelburg picks the right one by itself.
 
+## Right-to-left text
+
+Arabic, Hebrew and other right-to-left text runs from right to left on the label and while you type it. Each line takes the direction of its first letter, so an Arabic line and an English line can share a label. The alignment buttons still put a line on the left, in the middle or on the right.
+
 ## Ready-made labels
 
 The ready-made labels come in English and German. In Templates, the menu next to "Made for" switches them between English and Deutsch. At first it follows the language of your browser, German for a German one and English for all others, and then this browser remembers your choice.

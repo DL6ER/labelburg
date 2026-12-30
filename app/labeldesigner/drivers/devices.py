@@ -5,10 +5,12 @@ not answer."""
 import contextlib
 import errno
 import hashlib
+import ipaddress
 import logging
 import os
 import re
 import stat
+import struct
 import tempfile
 import threading
 import time
@@ -56,6 +58,11 @@ FAILED_STATUS_TYPE = 'Error'
 # A printer on the network at the port of raw printing, by its name or IPv4
 # address, or its IPv6 address in brackets, as the drivers take it
 TCP_PATTERNS = (re.compile(r'tcp://[A-Za-z0-9.-]+(:9100)?'), re.compile(r'tcp://\[[0-9A-Fa-f:.]+\](:9100)?'))
+# The hints a printer shows, one at most, see hint()
+WEAK_WIFI = 'The Wi-Fi connection seems weak, try moving the printer closer to the Wi-Fi router.'
+ROLL_EMPTY = 'The roll is empty, put in a new one.'
+ROLL_LOW = 'The roll is almost empty, have a new one ready.'
+BATTERY_LOW = 'The battery is low, charge the printer.'
 
 # The last status of each printer, by lock key
 status_cache = {}
@@ -166,6 +173,33 @@ saving_energy: frozenset = frozenset()
 
 def saves_energy(device: str) -> bool:
     return lock_key(device) in saving_energy
+
+
+def hint(state: dict) -> str:
+    """The one hint of a printer by its state, the first that applies: a
+    weak Wi-Fi, its roll empty, its battery low, its roll almost empty; of
+    one that did not answer only a weak Wi-Fi. Empty for none."""
+    if state.get('weak_connection'):
+        return WEAK_WIFI
+    if state.get('status_type') == FAILED_STATUS_TYPE:
+        return ''
+    if state.get('labels_on_roll') and state.get('labels_left') == 0:
+        return ROLL_EMPTY
+    if state.get('battery_low'):
+        return BATTERY_LOW
+    return ROLL_LOW if state.get('roll_low') else ''
+
+
+def roll_left(state: dict) -> str:
+    """What is left on the roll of a printer as the label designer shows it,
+    e.g., 77 of 230 labels left; empty where not known, of one that did not
+    answer, and of an empty roll that its hint tells."""
+    left, on_roll = state.get('labels_left'), state.get('labels_on_roll')
+    if not on_roll or state.get('status_type') == FAILED_STATUS_TYPE:
+        return ''
+    if left:
+        return f'{left} of {on_roll} labels left'
+    return '' if hint(state) == ROLL_EMPTY else 'No labels left'
 
 
 def status_type(errors: list) -> str:
@@ -331,7 +365,8 @@ def keep(key: str, started: float, kept: dict, value, at=None):
 
 def hardware_addresses() -> dict[str, set[str]]:
     """The hardware addresses of each IPv4 address on the local network that
-    the ARP table has complete entries of (flag 0x2), one per interface."""
+    the ARP table has complete entries of (flag 0x2), one per interface,
+    without those the kernel sends through a gateway and never asks again."""
     found = {}
     try:
         with open(ARP_TABLE) as table:
@@ -339,14 +374,50 @@ def hardware_addresses() -> dict[str, set[str]]:
     except OSError as e:
         logger.debug('No ARP table: %s', e)
         return found
+    routes = _routes()
     for row in rows:
         try:
             complete = len(row) >= 4 and int(row[2], 16) & 0x2
         except ValueError:
             continue
-        if complete:
+        if complete and not _through_gateway(row[0], row[5] if len(row) > 5 else None, routes):
             found.setdefault(row[0], set()).add(row[3].lower())
     return found
+
+
+def _routes() -> list[tuple[ipaddress.IPv4Network, bool, str, int]]:
+    """The IPv4 routes of the main table: network, whether through a gateway,
+    interface and metric; none where there is no routing table to read."""
+    try:
+        with open(ROUTE_TABLE) as table:
+            rows = [line.split() for line in table.readlines()[1:]]
+    except OSError as e:
+        logger.debug('No routing table: %s', e)
+        return []
+    routes = []
+    for row in rows:
+        try:
+            # In the byte order of the host
+            destination = struct.pack('=I', int(row[1], 16))
+            network = ipaddress.IPv4Network((destination, int(row[7], 16).bit_count()), strict=False)
+            routes.append((network, bool(int(row[3], 16) & RTF_GATEWAY), row[0], int(row[6])))
+        except (IndexError, ValueError, struct.error):
+            continue
+    return routes
+
+
+def _through_gateway(address: str, interface: str | None, routes: list) -> bool:
+    """Whether the kernel sends to address through a gateway on interface, by
+    the most specific route of the lowest metric of the main table."""
+    try:
+        ip = ipaddress.IPv4Address(address)
+    except ValueError:
+        return False
+    matching = [route for route in routes if ip in route[0]]
+    if not matching:
+        return False
+    _, gateway, device, _ = min(matching, key=lambda route: (-route[0].prefixlen, route[3]))
+    return gateway and device == interface
 
 
 def look_again(mode: str = '1') -> bool:
@@ -427,6 +498,9 @@ USB_DEVICE_ID = '/sys/class/usbmisc/{name}/device/ieee1284_id'
 USB_DESCRIPTOR = '/sys/class/usbmisc/{name}/device/../{field}'
 # The hardware address of each IPv4 address on the local network, see hardware_addresses()
 ARP_TABLE = '/proc/net/arp'
+# The IPv4 routes of the main table and their flag of a route through a gateway
+ROUTE_TABLE = '/proc/net/route'
+RTF_GATEWAY = 0x2
 
 
 # The device IDs of printers on usb://, which do not change, asked once

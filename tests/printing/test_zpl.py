@@ -659,7 +659,7 @@ def test_a_setting_written_wrong_by_hand_is_none(tmp_path, monkeypatch, sent, wr
 def test_a_zpl_printer_added_again_forgets_the_roll_of_the_one_before(tmp_path, monkeypatch, sent):
     from app.labeldesigner import adding, printer_settings
     monkeypatch.setattr(protocol, 'host_status', lambda device: b'')
-    monkeypatch.setattr(adding, 'identify', lambda address, mode, keep=False: {'address': address, 'model': 'Zebra/ZPL'})
+    monkeypatch.setattr(adding, 'identify', lambda address, mode, keep=False, **kwargs: {'address': address, 'model': 'Zebra/ZPL'})
     client = make_client(tmp_path, empty_repo=True, model='QL-800')
     settings = tmp_path / 'label_repo' / printer_settings.FILE
     settings.write_text(json.dumps({'printers': {'tcp://192.0.2.10:9100': {'sensing': 'endless', 'cut': 'none'}}}))

@@ -19,7 +19,7 @@ from app.labeldesigner.drivers import backends, devices, diecut, progress, reach
 from app.labeldesigner.drivers.brother import network as brother_network
 from app.labeldesigner.drivers.tspl import protocol
 from tests.helpers import make_client, outcome, without_status
-from tests.printing.test_adding import connections, identity  # noqa: F401
+from tests.printing.test_adding import connections, identity, print_port  # noqa: F401
 from tests.printing.test_ipp import fake_printer, response  # noqa: F401
 from tests.printing.test_snmp import agent  # noqa: F401
 
@@ -655,6 +655,18 @@ def test_network_device_of_another_maker_gets_nothing(fake_printer, agent, on_ne
         adding.identify('tcp://127.0.0.1', 'local')
     assert str(refused.value) == adding.NO_PRINTER
     assert on_network.connections == 0
+
+
+# As Zebra printers tell it, by their maker's short name too
+@pytest.mark.parametrize('description', [b'ZTC ZD421-203dpi ZPL', b'Zebra Technologies ZTC ZD421'])
+def test_network_device_that_names_only_a_maker_over_snmp_gets_its_models(fake_printer, agent, on_network, print_port, monkeypatch, description):  # noqa: F811
+    monkeypatch.setattr(reach, '_watched', {})
+    fake_printer['body'] = identity()
+    agent['answers'] = [{snmp.SYSTEM_DESCRIPTION: description}]
+    with pytest.raises(adding.Untold) as refused:
+        adding.identify('tcp://127.0.0.1', 'local')
+    assert refused.value.models == ('Zebra/ZPL', 'Zebra/ZPL-300')
+    assert on_network.connections == 0 and print_port.received == b''
 
 
 def test_a_printer_configured_as_300_dpi_prints_so(tmp_path, sent, monkeypatch):

@@ -222,6 +222,28 @@ def test_the_picked_line_is_outlined_around_its_letters(editor):  # noqa: F811
     assert buttons[0][1] <= buttons[1][0] and buttons[0][1] < paper[1] + def_top * k and buttons[1][0] > paper[1] + abc_bottom * k
 
 
+def test_a_click_on_lines_closer_than_their_letters_picks_the_line_clicked(editor):  # noqa: F811
+    # At the least line spacing the boxes of ABC and DEF overlap
+    type_label(editor, 'ABC', 'DEF')
+    editor.click('#picks .pk[data-i="0"]')
+    editor.click('#ltb [data-more]')
+    for _ in range(10):
+        if editor.evaluate('() => labelEditor.S.edit.design.text[0].line_spacing') == '50':
+            break
+        editor.click('.line-menu [data-sp="-1"]')
+    editor.keyboard.press('Escape')
+    editor.click('#stage', position={'x': 40, 'y': 400})
+    editor.wait_for_selector('#ltb', state='hidden')
+    wait_for_preview(editor)
+    boxes = editor.evaluate('() => labelEditor.editorUI.last.parts.filter(p => p.part === "line").map(p => p.box)')
+    assert boxes[0][3] > boxes[1][1]
+    # Just above the top of DEF the click is on ABC
+    paper = rect(editor, '#paper')
+    k = editor.evaluate("() => document.querySelector('#labelImg').getBoundingClientRect().width / labelEditor.editorUI.last.w")
+    editor.mouse.click(paper[0] + (boxes[0][0] + boxes[0][2]) / 2 * k, paper[1] + boxes[1][1] * k - 2)
+    editor.wait_for_selector('#picks .pk.on[data-i="0"]')
+
+
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_the_field_is_marked_in_its_card_when_typing(editor, scheme):  # noqa: F811
     # Its card, rounded, in the color of what is picked, no square ring of its own

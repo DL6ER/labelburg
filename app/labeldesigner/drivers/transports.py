@@ -36,6 +36,9 @@ ADAPTER_GONE = (errno.EHOSTUNREACH, errno.ENETDOWN, errno.ENODEV, errno.EADDRNOT
 PRINTER_ANSWERS = (errno.ECONNREFUSED, errno.ECONNRESET)
 # The adapter that last reached each printer on classic Bluetooth, by address
 _paged_through: dict[str, str] = {}
+# Until when the adapters are not read again for each printer on Bluetooth LE
+# no adapter reached, see LeLink._connected_once()
+_read_again: dict[str, float] = {}
 # Seconds a connection set up giving way takes to stop, see connect()
 GIVE_WAY_WITHIN = 0.05
 # Seconds before a connection over classic Bluetooth is set up again where
@@ -159,7 +162,7 @@ def rfcomm(device: str, channel: int) -> socket.socket:
             raise
         except OSError as e:
             errors.append(e)
-            if e.errno in ADAPTER_GONE and adapter != socket.BDADDR_ANY:
+            if _gone(adapter, e):
                 _forget_adapter(mac, adapter)
             continue
         if adapter != socket.BDADDR_ANY:
@@ -179,6 +182,18 @@ def _paging_order(mac: str, adapters: list[str]) -> list[str]:
         return [socket.BDADDR_ANY]
     known = [adapter for adapter in (_paged_through.get(mac), bluetooth.adapter_for(mac)) if adapter in adapters]
     return list(dict.fromkeys(known + adapters))
+
+
+def _le_order(heard: str, tried: set) -> list[str]:
+    """The adapters to try for a printer on Bluetooth LE, none of tried: the
+    one a search heard it through, then the others on, else any one."""
+    on = [adapter for adapter in dict.fromkeys([heard, *bluetooth.le_adapters(devices.looked)]) if adapter != socket.BDADDR_ANY]
+    return [adapter for adapter in on or [socket.BDADDR_ANY] if adapter not in tried]
+
+
+def _gone(adapter: str, error: OSError) -> bool:
+    """Whether a connection failed as its adapter is gone, not as the printer."""
+    return error.errno in ADAPTER_GONE and adapter != socket.BDADDR_ANY
 
 
 def _forget_adapter(mac: str, adapter: str):
@@ -436,6 +451,48 @@ class UsbLink:
         self.printer.dispose()
 
 
+# Seconds a read for a report sent unread waits beyond a poll of the endpoint (bInterval ms on full speed),
+# after a late answer as long as Supvan's KatasymbolEditor waits for it
+HID_UNREAD_WAIT, HID_LATE_WAIT = 0.002, 0.3
+
+
+class HidLink(UsbLink):
+    """A printer on USB that answers requests in reports of size bytes on its HID interface, e.g. a Supvan T50,
+    without a report ID, as PyUSB writes and reads them, see backends.UsbHidPrinter."""
+
+    def __init__(self, device: str, size: int):
+        super().__init__(device)
+        # Whether an answer did not come in time, which may still come, and whether reports may have come
+        # unread otherwise: before the first request, and after several, which may be answered more than once
+        self.size, self.late, self.stale = size, False, True
+        self.unread_wait = getattr(self.printer.read_dev, 'bInterval', 0) / 1000 + HID_UNREAD_WAIT
+
+    def request(self, data: bytes, drop: bool = True):
+        """Write data in reports, the last one padded with zeros; with drop after dropping what came unread, see
+        late and stale."""
+        if drop and (self.late or self.stale):
+            self.discard()
+        for i in range(0, len(data), self.size):
+            self.printer.write(data[i:i + self.size].ljust(self.size, b'\x00'))
+        self.stale = len(data) > self.size
+
+    def answer(self, wait: float) -> bytes:
+        """The next report the printer sends within wait seconds, b'' if none:
+        late then, also where the caller passed over one that came before."""
+        deadline = time.monotonic() + wait
+        while not (report := self.printer.report(deadline - time.monotonic())):
+            if time.monotonic() >= deadline:
+                self.late = True
+                return b''
+        return report
+
+    def discard(self):
+        """Drop the reports sent unread, each waited a poll of the endpoint, after a late answer HID_LATE_WAIT."""
+        wait, self.late = HID_LATE_WAIT if self.late else self.unread_wait, False
+        if self.printer.report(wait):
+            backends.discard(lambda: self.printer.report(self.unread_wait))
+
+
 class HungUp(ConnectionResetError):
     """A serial port that hung up, e.g. as its printer was unplugged: told
     as a printer that closed the connection."""
@@ -561,11 +618,24 @@ NOT_PAIRED_ATT = (0x05, 0x0c, 0x0f)
 # the keys of a pairing (SOL_BLUETOOTH, BT_SECURITY, struct bt_security)
 SOL_BLUETOOTH, BT_SECURITY, ENCRYPTED = 274, 4, bytes([2, 0])
 CLIENT_CONFIGURATION = 0x2902
-# A printer forgotten, e.g. removed from the settings, is guessed afresh
-devices.forgetting.append(lambda key: key.startswith('bt://') and bluetooth.removed(key[len('bt://'):]))
+
+
+def _forget_printer(key: str):
+    """A printer forgotten, e.g. removed from the settings: guessed afresh,
+    and the adapters read again at its first miss."""
+    if key.startswith('bt://'):
+        mac, _ = bt_address(key, 0)
+        bluetooth.removed(mac)
+        _read_again.pop(mac, None)
+
+
+devices.forgetting.append(_forget_printer)
 # What a connection is refused with where no device answered at the address,
 # also as the controller gave it up (HCI 0x16) or was refused
 NO_DEVICE = (errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ECONNABORTED, errno.ECONNREFUSED)
+# Seconds the response to a write request that did not come in time is waited for before the next one,
+# else as long as a write may: a response tells not which it answers
+LATE_RESPONSE_WAIT = 0.3
 
 
 class LeLink:
@@ -577,12 +647,14 @@ class LeLink:
     random_too: one whose kind of address no search told is tried with its
     public and its random address in turn, once each time, a job with both,
     and connected with the one that reached it from then on, see
-    bluetooth.guess_random()."""
+    bluetooth.guess_random(). write_requests: written with requests the
+    printer answers, not with commands. others: further pairs of a
+    characteristic and notify, the first the printer has taken."""
 
     def __init__(self, device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer,
-                 missing=None, random_too: bool = False):
+                 missing=None, random_too: bool = False, write_requests: bool = False, others: tuple = ()):
         self.mac, _ = bt_address(device, 0)
-        self.random_too, self.missed = random_too, False
+        self.random_too, self.missed, self.write_requests, self.others = random_too, False, write_requests, others
         self.device, self.characteristic, self.notify = device, characteristic, notify
         self.error, self.no_answer, self.missing, self.timeout = error, no_answer, missing or error, None
         if not hasattr(socket, 'BDADDR_LE_PUBLIC'):
@@ -598,7 +670,8 @@ class LeLink:
         self._open()
 
     def _open(self):
-        self.mtu, self.unread = 23, b''
+        # Whether the response to a write request is owed, see _write(), and whether it did not come at all
+        self.mtu, self.unread, self.owed, self.unresponsive = 23, b'', False, False
         # Opened again in place, see _first_send()
         for kept in self.kept.values():
             getattr(kept, 'reopened', lambda: None)()
@@ -606,10 +679,17 @@ class LeLink:
         try:
             told = self._ask(0x02, struct.pack('<H', ATT_MTU))
             self.mtu = min(ATT_MTU, struct.unpack('<H', told[:2])[0])
-            self.value, end = self._characteristic(self.characteristic)
+            pairs = ((self.characteristic, self.notify), *self.others)
+            found = self._characteristics({uuid for uuid in pairs[0] if uuid is not None})
+            pair = next((pair for pair in pairs if all(uuid is None or uuid in found for uuid in pair)), None)
+            if pair is None:
+                missed = next(uuid for uuid in pairs[0] if uuid is not None and uuid not in found)
+                raise self.missing(f'no characteristic {missed[::-1].hex()} on Bluetooth LE')
+            self.characteristic, self.notify = pair
+            self.value, end = found[self.characteristic]
             self.notified = self.value
             if self.notify is not None and self.notify != self.characteristic:
-                self.notified, end = self._characteristic(self.notify)
+                self.notified, end = found[self.notify]
             self._ask(0x12, struct.pack('<HH', self._configuration(self.notified, end), 1))
         except (OSError, self.error, self.no_answer, self.missing):
             self.s.close()
@@ -627,41 +707,73 @@ class LeLink:
         return self._connected_once()
 
     def _connected_once(self) -> socket.socket:
-        """A connection to the printer, set up once more where the adapter
-        could not, e.g. as a search on it ended: Linux tells ENOSYS. Not
-        waiting for another search, as the printer is locked."""
-        self.missed = False
+        """A connection through the adapter that heard or reached the printer,
+        only that one; where none did or it is gone, through each in turn. No
+        search is waited for, as the printer is locked."""
+        self.missed, self.kind_tried = False, (False, False)
+        heard = bluetooth.adapter_reaching(self.mac, devices.looked, wait=0)
+        known = heard != socket.BDADDR_ANY
+        # One a search heard it through since first
+        adapters = [heard] if known else _le_order(bluetooth.adapter_for(self.mac), set())
+        errors, tried = [], set()
+        while adapters:
+            adapter = adapters.pop(0)
+            tried.add(adapter)
+            try:
+                s = self._through(adapter)
+            except devices.GaveWay:
+                raise
+            except OSError as e:
+                errors.append((adapter, e))
+                if _gone(adapter, e):
+                    _forget_adapter(self.mac, adapter)
+                    heard = bluetooth.adapter_for(self.mac)
+                    adapters = _le_order(heard, tried)
+                continue
+            _read_again.pop(self.mac, None)
+            # Unless a search heard it best through another one meanwhile
+            if adapter != socket.BDADDR_ANY and bluetooth.adapter_for(self.mac) in (heard, adapter):
+                bluetooth.reached(self.mac, adapter)
+            return s
+        # Through an adapter that is gone, the printer was not tried
+        if any(e.errno in NO_DEVICE and not _gone(adapter, e) for adapter, e in errors):
+            self._reached_none(*self.kind_tried)
+        told = _first_told([e for _, e in errors])
+        # None reached it: e.g. one switched on since they were read, not each time
+        now = time.monotonic()
+        if not known and _told_rank(told) > 1 and now >= _read_again.get(self.mac, now):
+            _read_again[self.mac] = now + bluetooth.ADAPTERS_KEPT
+            bluetooth.forget_adapters()
+        raise told
+
+    def _kind(self) -> tuple[bool, bool]:
+        """Whether the printer's kind of address is guessed, and whether it is random."""
+        random = bluetooth.random_address(self.mac)
+        guessed = random is None and self.random_too
+        return guessed, bluetooth.guess_random(self.mac) if guessed else bool(random)
+
+    def _through(self, adapter: str) -> socket.socket:
+        """A connection through adapter, set up once more where it could
+        not, e.g. as a search on it ended: Linux tells ENOSYS."""
         for again in (False, True):
             s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
             s.settimeout(CONNECT_WAIT)
-            random, guessed = False, False
             try:
-                s.bind((bluetooth.adapter_reaching(self.mac, devices.looked, wait=0), 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
+                s.bind((adapter, 0, ATT_CID, socket.BDADDR_LE_PUBLIC))
                 after_classic_search()
-                random = bluetooth.random_address(self.mac)
-                guessed = random is None and self.random_too
-                if guessed:
-                    random = bluetooth.guess_random(self.mac)
+                guessed, random = self.kind_tried = self._kind()
                 connect(s, (self.mac, 0, ATT_CID, socket.BDADDR_LE_RANDOM if random else socket.BDADDR_LE_PUBLIC))
                 if guessed:
                     bluetooth.note_random(self.mac, random, guessed=True)
                 return s
             except TimeoutError as e:
                 s.close()
-                bluetooth.forget(self.mac)
-                self._reached_none(guessed, random)
                 # Not advertising, e.g. switched off: as classic Bluetooth
                 # tells of a printer it cannot page
                 raise OSError(errno.EHOSTDOWN, 'Host is down') from e
-            except devices.GaveWay:
-                s.close()
-                raise
             except OSError as e:
                 s.close()
                 if e.errno != errno.ENOSYS or again:
-                    bluetooth.forget(self.mac)
-                    if e.errno in NO_DEVICE:
-                        self._reached_none(guessed, random)
                     raise
             except BaseException:
                 s.close()
@@ -673,9 +785,10 @@ class LeLink:
             bluetooth.missed(self.mac, random)
             self.missed = True
 
-    def _ask(self, op: int, data: bytes) -> bytes | None:
+    def _ask(self, op: int, data: bytes, keep: bool = False) -> bytes | None:
         """The answer to an attribute request, None if the printer has no
-        such attribute. Its own request for the MTU is answered meanwhile."""
+        such attribute. Its own request for the MTU is answered meanwhile,
+        with keep its notifications kept for recv()."""
         self._send(bytes([op]) + data)
         encrypted = False
         while True:
@@ -701,7 +814,16 @@ class LeLink:
                 if pdu[4] in NOT_PAIRED_ATT:
                     raise backends.NotPaired(errno.EACCES, f'attribute error 0x{pdu[4]:02x} on 0x{op:02x}, not paired')
                 raise self.error(f'attribute error 0x{pdu[4]:02x} on 0x{op:02x}')
+            if keep and (told := self._notified(pdu)) is not None:
+                self.unread += told
             self._other(pdu)
+
+    def _notified(self, pdu: bytes) -> bytes | None:
+        """What a notification or indication of the characteristic the
+        printer answers on tells, None for another PDU."""
+        if pdu[0] in (0x1b, 0x1d) and struct.unpack_from('<H', pdu, 1)[0] == self.notified:
+            return pdu[3:]
+        return None
 
     def _other(self, pdu: bytes):
         if pdu[0] == 0x02:
@@ -729,10 +851,10 @@ class LeLink:
             self.broken = True
         return pdu
 
-    def _characteristic(self, uuid: bytes) -> tuple[int, int]:
-        """The value handle of a characteristic and the last handle of its
-        descriptors."""
-        value, start = None, 1
+    def _characteristics(self, wanted: set[bytes]) -> dict[bytes, tuple[int, int]]:
+        """The value handle and the last handle of the descriptors of the first characteristic of each UUID, read
+        until those wanted and a declaration after each came."""
+        declared, start = [], 1
         while start <= 0xffff:
             answer = self._ask(0x08, struct.pack('<HHH', start, 0xffff, 0x2803))
             if answer is None:
@@ -740,14 +862,14 @@ class LeLink:
             n = answer[0]
             for i in range(1, len(answer), n):
                 handle, _, at = struct.unpack_from('<HBH', answer, i)
-                if value is not None:
-                    return value, handle - 1
-                if answer[i + 5:i + n] == uuid:
-                    value = at
+                declared.append((handle, at, answer[i + 5:i + n]))
                 start = handle + 1
-        if value is None:
-            raise self.missing(f'no characteristic {uuid[::-1].hex()} on Bluetooth LE')
-        return value, 0xffff
+            if wanted <= {uuid for _, _, uuid in declared[:-1]}:
+                break
+        found = {}
+        for i, (_, at, uuid) in enumerate(declared):
+            found.setdefault(uuid, (at, declared[i + 1][0] - 1 if i + 1 < len(declared) else 0xffff))
+        return found
 
     def _configuration(self, value: int, end: int) -> int:
         """The handle that turns the notifications of a characteristic on."""
@@ -769,7 +891,7 @@ class LeLink:
         self.s.settimeout(timeout)
 
     def sendall(self, data: bytes):
-        # Written without an answer, in pieces the MTU takes
+        # In pieces the MTU takes, without an answer unless write_requests
         if self.again and data:
             _first_send(self, lambda: self._write(data[:self.mtu - 3]))
             data = data[self.mtu - 3:]
@@ -778,15 +900,65 @@ class LeLink:
             self._write(data[i:i + piece])
 
     def _write(self, piece: bytes):
+        if self.write_requests:
+            if self.unresponsive:
+                raise self.no_answer('no response to a write request before')
+            if self.owed:
+                self._late_response()
+            # An answer notified before the write was answered is kept
+            try:
+                written = self._ask(0x12, struct.pack('<H', self.value) + piece, keep=True)
+            except (TimeoutError, self.no_answer) as e:
+                # As a write command tells it: one that dropped by its errno, see _first_send()
+                if self.broken:
+                    raise OSError(errno.ENOTCONN, 'the printer closed the connection') from e
+                if isinstance(e, self.no_answer):
+                    raise
+                self.owed = True
+                raise self.no_answer('no answer to a write request') from e
+            if written is None:
+                raise self.error('attribute error 0x0a on 0x12')
+            return
         self._send(bytes([0x52]) + struct.pack('<H', self.value) + piece)
+
+    def _late_response(self):
+        """Drop the response owed to a write request, or its error, within as long as a write may take; else the
+        printer does not answer on this connection, which is closed once given back."""
+        deadline = time.monotonic() + max(LATE_RESPONSE_WAIT, self.timeout or 0)
+        try:
+            while self.owed and (left := deadline - time.monotonic()) > 0:
+                self.s.settimeout(left)
+                try:
+                    pdu = self._recv()
+                except TimeoutError:
+                    break
+                if not pdu:
+                    break
+                if (told := self._notified(pdu)) is not None:
+                    self.unread += told
+                self._responded(pdu)
+                self._other(pdu)
+        finally:
+            self.s.settimeout(self.timeout)
+        if self.broken:
+            raise OSError(errno.ENOTCONN, 'the printer closed the connection')
+        if self.owed:
+            self.unresponsive = self.broken = True
+            raise self.no_answer('no response to a write request')
+
+    def _responded(self, pdu: bytes):
+        """Note that the response owed came, or its error."""
+        if pdu[0] in (0x13, 0x01):
+            self.owed = False
 
     def recv(self, size: int) -> bytes:
         while not self.unread:
             pdu = self._recv()
             if not pdu:
                 return b''
-            if pdu[0] in (0x1b, 0x1d) and struct.unpack_from('<H', pdu, 1)[0] == self.notified:
-                self.unread = pdu[3:]
+            if (told := self._notified(pdu)) is not None:
+                self.unread = told
+            self._responded(pdu)
             self._other(pdu)
         data, self.unread = self.unread[:size], self.unread[size:]
         self.answered = True
@@ -889,15 +1061,16 @@ def _hung_up(s) -> bool:
     return any(events & select.POLLHUP for _, events in poll.poll(0))
 
 
-def _kept_link(device: str, opened, reused=None):
-    """The kept connection to a printer, opened() if there is none or it
-    dropped, reused(link) before one is handed out again. The driver lets
-    one user at a time have it and gives it back with release()."""
+def _kept_link(device: str, opened, fits, reused=None):
+    """The kept connection to a printer, opened() if there is none, it dropped
+    or it fits not, e.g. one kept for another driver, reused(link) before one
+    is handed out again; one user at a time has it, see release()."""
     key = devices.lock_key(device)
     with _kept_lock:
         s = _kept.pop(key, None)
+        other = s is not None and not fits(s)
         if s is not None and not s.broken:
-            s.broken = _hung_up(s.s)
+            s.broken = other or _hung_up(s.s)
         if s is not None and not s.broken and reused is not None:
             reused(s)
         if s is not None and not s.broken:
@@ -909,9 +1082,12 @@ def _kept_link(device: str, opened, reused=None):
                 if sent is not None:
                     sent.links.append(s)
             return s
-    dropped = s is not None
-    if dropped:
+    dropped = s is not None and not other
+    if s is not None:
         s.close()
+    if other:
+        # Closed as one unused, see REOPEN_WAIT
+        _closed[key] = time.monotonic()
     try:
         if (closed := _closed.get(key)) is not None:
             _pause(closed + REOPEN_WAIT - time.monotonic())
@@ -930,16 +1106,23 @@ def _kept_link(device: str, opened, reused=None):
 
 
 def kept_le(device: str, characteristic: bytes, notify: bytes | None = None, *, error, no_answer,
-            missing=None, random_too: bool = False) -> LeLink:
-    """The kept connection to a printer on Bluetooth LE, see LeLink."""
+            missing=None, random_too: bool = False, write_requests: bool = False, others: tuple = ()) -> LeLink:
+    """The kept connection to a printer on Bluetooth LE, see LeLink: one kept on characteristics of others or
+    written otherwise opened anew."""
+    def fits(s) -> bool:
+        return isinstance(s, LeLink) and s.write_requests == write_requests \
+            and (s.characteristic, s.notify) in ((characteristic, notify), *others)
     return _kept_link(device, lambda: LeLink(device, characteristic, notify, error=error, no_answer=no_answer,
-                                             missing=missing, random_too=random_too))
+                                             missing=missing, random_too=random_too, write_requests=write_requests,
+                                             others=others),
+                      fits)
 
 
 def kept_rfcomm(device: str, channel: int) -> RfcommLink:
     """The kept connection to a printer on classic Bluetooth, see
     RfcommLink, without what it received unread."""
-    return _kept_link(device, lambda: RfcommLink(device, channel), RfcommLink.discard)
+    return _kept_link(device, lambda: RfcommLink(device, channel), lambda s: isinstance(s, RfcommLink),
+                      RfcommLink.discard)
 
 
 def release(device: str, s: LeLink | RfcommLink):

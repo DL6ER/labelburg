@@ -4,11 +4,11 @@
 // used from anywhere by its link, tagged or removed.
 
 import {
-    $, $$, esc, icon, clone, debounce, toast, storeQuiet, S, C, L, sizeName, placed, fitsTape, allTags, hasTag, tagsOf,
+    $, $$, esc, icon, clone, debounce, toast, storeQuiet, S, C, L, sizeName, placed, fitsTape, toldSizes, lineOf, allTags, hasTag, tagsOf,
     savedItem, demoItem, itemDesign, thumbUrl, drawThumb, preview, defaults, blanksOf, fieldType, blankChoices, valuesNow,
     printJob, entryName, saveLabel, loadSaved, postJSON, post, openLayer, closeLayer, templateOf, dateFormat, baseDesign, setWide, originOf, savedNow,
     sheetNote, untold, loadPrinted, keptSub, printKeptAgain, announceKept, keptLabel, IMAGE_GONE, blankRequest, isPaper, takesSheets, maxCopies, onTape,
-    previewImg, showPreview, savedOf
+    previewImg, showPreview, savedOf, BASE
 } from './core.js';
 import { perCopyOf } from './media.js';
 import { paperLine, openSheet, sheetShown, chosenSheet } from './sheet.js';
@@ -26,11 +26,20 @@ function savedWhen(mtime) {
     if (d.toDateString() === now.toDateString()) return 'today, ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     return d.toLocaleDateString([], d.getFullYear() === now.getFullYear() ? { day: 'numeric', month: 'short' } : { day: 'numeric', month: 'short', year: 'numeric' });
 }
-export function savedSub(it) {
+function savedSub(it, told) {
     const s = S.saved.find(x => x.name === it.id);
     const when = s ? savedWhen(s.mtime) : '';
-    const what = placed(it.size) ? 'Made for ' + sizeName(it.size) : it.tags && it.tags.length ? it.tags.join(', ') : 'Saved label';
+    const what = lineOf(told(it), (it.tags || []).join(', ')) || 'Saved label';
     return what + (when ? ', saved ' + when : '');
+}
+// What is under the title of an item shown with others, told its size (see
+// toldSizes()); where groups are mixed a template keeps its group
+export function underTitle(it, told, mixed) {
+    if (it.kind === 'saved') return savedSub(it, told);
+    // The size never joins the message of a job that did not print
+    if (it.kind === 'printed') return ['failed', 'unknown'].includes(it.entry.state) ? it.sub : lineOf(told(it), it.sub);
+    if (it.kind === 'demo' && !mixed) return told(it) || it.sub || '';
+    return lineOf(it.sub, told(it));
 }
 
 // --- The typed text ------------------------------------------------------------
@@ -123,7 +132,7 @@ export function openTemplates(cat) {
             <textarea class="in tpl-typed" id="tplText" rows="1" placeholder="What should the label say? Type it to see it in the templates" aria-label="Text for the templates" spellcheck="false">${esc(G.typed)}</textarea>
             <div class="tpl-bar" id="tplBar"></div><button class="iconbtn" type="button" data-close aria-label="Close">${icon('x', '')}</button></div>
         <div class="tpl-body"><nav class="tpl-nav" id="tplNav" aria-label="Label groups"></nav><div class="tpl-grid" id="tplGrid"></div><aside class="tpl-detail" id="tplDetail" hidden></aside></div></div>`, 'center',
-    () => { unselect(); if (/^#(templates|fill)/.test(location.hash)) history.replaceState(null, '', '#edit'); });
+    unselect);
     const typed = $('#tplText');
     const grow = () => { typed.rows = Math.min(4, Math.max(1, typed.value.split('\n').length)); };
     grow();
@@ -183,11 +192,11 @@ function gridItems() {
         items = (G.cat === 'all' ? demos : demos.filter(d => d.cat === G.cat)).map(demoItem);
         if (G.fitsOnly) items = items.filter(i => fitsTape(i.size)).concat(items.filter(i => !fitsTape(i.size)));
     }
-    return items.slice(0, 240);
+    return items;
 }
 
 // The labels printed, newest first, as Settings list them
-const printedItems = () => (G.printed || []).map(h => ({ kind: 'printed', id: h.id, title: h.title, sub: keptSub(h), entry: h }));
+const printedItems = () => (G.printed || []).map(h => ({ kind: 'printed', id: h.id, title: h.title, sub: keptSub(h), entry: h, size: h.label_size }));
 
 // Saved labels and those with the text typed are drawn here, ready-made
 // ones as typed and printed ones come from the server
@@ -200,11 +209,13 @@ function drawGrid() {
     const grid = $('#tplGrid');
     if (!grid) return;
     if ($('#tplNav [data-cat="typed"]') ? !G.typedCat : G.typedCat) { drawTemplates(); return; }
-    const items = shownItems = gridItems(), typed = typedLines().length > 0;
+    // Sizes told over all the group, also those after the cards shown
+    const all = gridItems(), items = shownItems = all.slice(0, 240), typed = typedLines().length > 0, told = toldSizes(all);
+    const mixed = G.typedCat || G.cat === 'all';
     const shot = (it, i) => it.kind === 'printed' ? (it.entry.preview ? previewImg(it.entry.preview, it.entry.label_size, ' loading="lazy" alt=""') : '')
         : it.kind === 'demo' && !typed ? previewImg(thumbUrl(it), it.size, ' loading="lazy" alt=""') : `<img alt="" data-thumb="${esc(i)}">`;
     grid.innerHTML = items.length ? items.map((it, i) => `<button type="button" class="thumb${G.sel && keyOf(G.sel) === keyOf(it) ? ' sel' : ''}" data-i="${esc(i)}"><span class="bed">${shot(it, i)}</span>
-        <b>${esc(it.title)}</b><small>${esc(it.kind === 'saved' ? savedSub(it) : placed(it.size) ? 'Made for ' + sizeName(it.size) : it.sub || '')}</small></button>`).join('')
+        <b>${esc(it.title)}</b><small>${esc(underTitle(it, told, mixed))}</small></button>`).join('')
         : `<p class="muted pad">${G.typedCat ? 'No template matches the text.' : G.cat === 'saved' ? 'Labels you save show up here.' : G.cat === 'printed' ? 'Labels you print show up here.' : 'No labels here.'}</p>`;
     grid.scrollTop = 0;
     $$('[data-thumb]', grid).forEach(img => { const it = items[+img.dataset.thumb]; drawThumb(img, it, typed ? typedThumb(it) : undefined); });
@@ -419,7 +430,7 @@ async function showDetail(item, values = null, hand = {}) {
         ctx.openEditor({ title: item.kind === 'look' ? typedLines()[0] || item.title : item.title, design, values, origin });
     };
     if (saved) {
-        $('#tplLinks').onclick = () => linksPanel(item, work.design);
+        $('#tplLinks').onclick = () => linksPanel(item);
         $('#tplTags').onclick = () => tagsPanel(item);
         $('#tplRemove').onclick = () => removeLabel(item);
     }
@@ -452,20 +463,18 @@ function blankField(item, name, value, i) {
 
 // --- Links, tags and removing a saved label --------------------------------------------
 
-function linksPanel(item, design) {
+// The print link opens a page of its own that prints the label with one tap
+function linksPanel(item) {
     const box = $('#tplMore');
-    const blanks = blanksOf(design);
-    const url = `${location.origin}${location.pathname}#fill/${encodeURIComponent(item.id)}`;
-    const sample = !blanks.length ? '' : fieldType({ design }, blanks[0]) === 'choice' ? blankChoices({ design }, blanks[0])[0] || '' : blanks[0] === 'What' ? 'Chili' : 'Example';
-    const example = blanks.length ? `${url}?${encodeURIComponent(blanks[0])}=${encodeURIComponent(sample)}` : url;
+    const url = `${location.origin}${BASE}/print/${encodeURIComponent(item.id)}`;
     const sticker = setWide(Object.assign(baseDesign(S.tape), {
         print_type: 'qrcode_text', code_text: url, qrcode_size: '12', margin_left: '30', margin_right: '30',
         text: [L('Scan to print a', 56, false, 'left'), L(item.title + ' label', 84, true, 'left')]
     }), true);
     box.innerHTML = `<div class="tpl-panel" id="tplLinksBox"><h4>Use from anywhere</h4>
-        <label class="k" for="tplLink">Link${blanks.length ? `, <b>?${esc(blanks[0])}=...</b> fills in a blank` : ''}</label>
-        <span class="row"><input class="in" id="tplLink" readonly value="${esc(example)}"><button class="btn soft sm" type="button" id="tplCopy">Copy</button></span>
-        <p class="muted small">For bookmarks, NFC tags and Stream Deck buttons; on the phone "Add to Home screen" opens straight into this label.</p>
+        <label class="k" for="tplLink">Print link</label>
+        <span class="row"><input class="in" id="tplLink" readonly value="${esc(url)}"><button class="btn soft sm" type="button" id="tplCopy">Copy</button></span>
+        <p class="muted small">Open it on a phone and tap Print.</p>
         <div class="tpl-shot small"><img alt="Sticker" id="tplSticker"></div>
         <button class="btn soft sm" type="button" id="tplPrintSticker">${icon('printer')}Print the QR sticker</button>
         <p class="muted small">With a barcode scanner or the camera, each code scanned is filled into this label and printed.</p>

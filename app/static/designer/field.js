@@ -4,7 +4,7 @@
 // labels can have them, shows as a chip too.
 
 import {
-    $, $$, esc, icon, clone, S, C, L, plainFont, templateOf, blanksOf, fieldType, blankChoices, choicesOf, blankStart, startOf,
+    $, $$, esc, icon, clone, S, C, L, freshLine, plainFont, templateOf, blanksOf, fieldType, blankChoices, choicesOf, blankStart, startOf,
     BLANK_KINDS, guessKind, isVariable, dateFormat, dateCodeExamples, DATE_OFFSET_RE, loadSymbols, loadIcons, loadSymbolSets, findIcons, SYMBOL_SETS, today,
     openLayer, API, toast, UNREACHABLE, savedOf, postJSON, COUNTER_TEMPLATE
 } from './core.js';
@@ -89,7 +89,7 @@ function chipHTML(tpl, at) {
     const c = chipInfo(tpl);
     const glyph = c.glyph ? `<span class="glyph ${c.set === 'mdi' ? 'mdi' : 'sx'}">${esc(c.glyph)}</span>` : icon(c.icon);
     const name = [KIND_NAMES[c.kind], c.label].filter(Boolean).join(': ');
-    return `<span class="chip ${esc(c.kind)}" contenteditable="false" role="button" tabindex="0" aria-label="${esc(name)}" data-tpl="${esc(tpl)}" data-at="${esc(at)}"${c.title ? ` title="${esc(c.title)}"` : ''}>${glyph}${c.label ? `<span>${esc(c.label)}</span>` : ''}</span>`;
+    return `<span class="chip ${esc(c.kind)}" contenteditable="false" dir="auto" role="button" tabindex="0" aria-label="${esc(name)}" data-tpl="${esc(tpl)}" data-at="${esc(at)}"${c.title ? ` title="${esc(c.title)}"` : ''}>${glyph}${c.label ? `<span>${esc(c.label)}</span>` : ''}</span>`;
 }
 
 function lineHTML(text, i, on) {
@@ -107,7 +107,7 @@ function lineHTML(text, i, on) {
             at += t.s.length;
         }
     });
-    return `<div class="ln${on ? ' on' : ''}" data-i="${esc(i)}">${html || '<br>'}</div>`;
+    return `<div class="ln${on ? ' on' : ''}" data-i="${esc(i)}" dir="auto">${html || '<br>'}</div>`;
 }
 
 // --- Reading the field ---------------------------------------------------------
@@ -276,14 +276,14 @@ function readBack() {
             if (last) last.text += text; else stray += text;
             continue;
         }
-        const from = d.text[+i] || lines[lines.length - 1] || d.text[0] || L('', C.defaults.font_size, true);
+        const from = d.text[+i] || lines[lines.length - 1] || d.text[0] || freshLine();
         const line = used.has(from) ? clone(from) : from;
         used.add(from);
         line.text = (lines.length ? '' : stray) + text;
         lines.push(line);
     }
-    if (!lines.length && stray) lines.push(Object.assign(d.text[0] || L('', C.defaults.font_size, true), { text: stray }));
-    d.text = lines.length ? lines : [L('', C.defaults.font_size, true)];
+    if (!lines.length && stray) lines.push(Object.assign(d.text[0] || freshLine(), { text: stray }));
+    d.text = lines.length ? lines : [freshLine(d.text)];
     renderField(at);
     return true;
 }
@@ -293,10 +293,12 @@ function setLineTokens(i, tokens) {
 }
 
 // A new line after line i: at the end of a line it starts smaller and
-// regular; a line split keeps its style
+// regular, standing out in the picture as the line before; a line split
+// keeps its style
 function newLineAfter(i, tokens, split) {
     const d = design(), was = d.text[i];
     const line = split ? clone(was) : L('', Math.max(20, Math.round(+was.size * .6)), false, was.align, { font: plainFont(was.font), line_spacing: was.line_spacing });
+    if (!split) for (const key of ['outline', 'glow']) if (was[key]) line[key] = true;
     line.text = textOf(tokens);
     d.text.splice(i + 1, 0, line);
 }
@@ -763,8 +765,10 @@ function counterPop(place, c) {
         <p class="muted small" id="cpHint"></p>
         <div class="pop-acts"><span></span>${removeBtn}</div>`);
     const parts = () => {
-        const start = $('#cpStart', el).value.trim().replace(/[^0-9A-Za-z]/g, ''), step = $('#cpStep', el).value.trim();
-        return { start, step, goesOn: $('#cpGoOn', el).checked, key: `${start || '1'}:${/^-?\d+$/.test(step) ? +step : 1}` };
+        const start = $('#cpStart', el).value.trim().replace(/[^0-9A-Za-z]/g, ''), typed = $('#cpStep', el).value.trim();
+        // Without leading zeros, as the server keeps it
+        const step = /^-?\d+$/.test(typed) ? typed.replace(/^(-?)0+(?=\d)/, '$1') : '';
+        return { start, step, goesOn: $('#cpGoOn', el).checked, key: `${start || '1'}:${step || 1}` };
     };
     // Where it goes on, as the server keeps it with the saved label, asked
     // once as it opens
@@ -787,7 +791,7 @@ function counterPop(place, c) {
     }
     const apply = () => {
         const { start, step, goesOn, key } = parts();
-        const s = /^-?\d+$/.test(step) && step !== '1' ? step : '';
+        const s = step !== '1' ? step : '';
         setChip(place, goesOn ? `{{counter:${key}:continue}}` : `{{counter${start || s ? ':' + (start || '1') : ''}${s ? ':' + s : ''}}}`);
         showNext();
     };

@@ -188,27 +188,43 @@ def _first_printer(host: str, shared: list[dict], ids: tuple[int, int] | None = 
     return printers[0]['busid']
 
 
-def _printer_interface(descriptor: bytes) -> tuple[int, int, int, int | None]:
-    """Number and alternate setting of the printer interface of a
-    configuration descriptor, and its bulk endpoints out and in (None for a
-    printer that only takes data)."""
+def _interfaces(descriptor: bytes, guess: bool) -> list[dict]:
+    """The interfaces of a configuration descriptor with their bulk endpoints
+    out and in. With guess, a side without a bulk endpoint takes the first
+    endpoint of its direction listed as control, as a QL-810W in its standby
+    lists them."""
     interfaces, current, at = [], None, 0
     while at + 2 <= len(descriptor):
         length, kind = descriptor[at], descriptor[at + 1]
         if length < 2:
             break
         part = descriptor[at:at + length]
-        if kind == 4 and length >= 9:
+        if kind == 4 and length >= 9 and len(part) >= 8:
             current = {'number': part[2], 'alt': part[3], 'class': part[5], 'protocol': part[7], 'out': None, 'in': None}
             interfaces.append(current)
-        elif kind == 5 and length >= 7 and current is not None and part[3] & 3 == 2:
-            current['in' if part[2] & 0x80 else 'out'] = part[2] & 0x0F
+        elif kind == 5 and length >= 7 and len(part) >= 4 and current is not None:
+            side = 'in' if part[2] & 0x80 else 'out'
+            if part[3] & 3 == 2:
+                current[side] = part[2] & 0x0F
+            elif guess and not part[3] & 3 and part[2] & 0x0F and current[side] is None:
+                current[side] = part[2] & 0x0F
         at += length
-    printers = [i for i in interfaces if i['class'] == PRINTER_CLASS and i['protocol'] in PROTOCOLS and i['out'] is not None]
-    if not printers:
-        raise OSError(errno.ENODEV, 'The shared device is no printer')
-    chosen = min(printers, key=lambda i: PROTOCOLS.index(i['protocol']))
-    return chosen['number'], chosen['alt'], chosen['out'], chosen['in']
+    return interfaces
+
+
+def _printer_interface(descriptor: bytes) -> tuple[int, int, int, int | None]:
+    """Number and alternate setting of the printer interface of a
+    configuration descriptor, and its bulk endpoints out and in (None for a
+    printer that only takes data). Where no printer interface lists a bulk
+    endpoint out, endpoints listed as control are taken by their direction,
+    as a printer interface has bulk endpoints only."""
+    for guess in (False, True):
+        printers = [i for i in _interfaces(descriptor, guess)
+                    if i['class'] == PRINTER_CLASS and i['protocol'] in PROTOCOLS and i['out'] is not None]
+        if printers:
+            chosen = min(printers, key=lambda i: PROTOCOLS.index(i['protocol']))
+            return chosen['number'], chosen['alt'], chosen['out'], chosen['in']
+    raise OSError(errno.ENODEV, 'The shared device is no printer')
 
 
 class SharedPrinter:

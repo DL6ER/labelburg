@@ -2,6 +2,8 @@
 // as the API stores them, previews and printing. The requests are those the
 // API documents in openapi.json.
 
+import { printersIn, keptPrinter, firstPrinter, jobEnd } from './printing.js';
+
 export const C = window.DESIGNER_CONFIG;
 export const BASE = C.base;
 export const API = BASE + '/api';
@@ -247,6 +249,14 @@ export function L(text, size, bold = false, align = 'center', extra = {}) {
     }, extra);
 }
 
+// The line of a label left without any: in the picture it stands out as
+// the lines before it did
+export function freshLine(old = []) {
+    const line = L('', C.defaults.font_size, true);
+    for (const key of ['outline', 'glow']) if (old.some(l => l[key])) line[key] = true;
+    return line;
+}
+
 // The margins of a preset on a label size, top, bottom, left, right, in
 // proportion to its width, as the server gives them
 const MARGIN_PRESETS = ['none', 'tight', 'normal', 'large'];
@@ -272,7 +282,7 @@ export function baseDesign(size) {
         image_text_gap: '', image_position: '', parts_order: '', parts_direction: '',
         cut: '', half_cut: '', chain: '',
         cable_flag: '0', cable_diameter: '',
-        label_length: '', vertical_align: 'center', mirror: '0'
+        label_length: '', vertical_align: 'center', mirror: '0', table: '0'
     };
 }
 
@@ -303,7 +313,23 @@ export function wrapWhy(d) {
 }
 export const verticalAlign = d => d.vertical_align || 'center';
 export const NO_ROOM = 'Endless labels end where the content ends, there is no room to place it in';
-export const hasRoom = d => !(SIZES[d.label_size] && isEndless(SIZES[d.label_size]) && !runsAlong(d) && !hasFixedLength(d));
+// The text in the picture, on a label of an image and text
+export const canBeInPicture = d => d.print_type === 'image' && !!d.image && d.text.some(l => String(l.text || '').trim());
+export const inPicture = d => d.image_position === 'behind' && canBeInPicture(d);
+// Lines in the picture stand out with an outline and a glow: all that have
+// text, also the empty ones to be typed in
+export const standsOut = d => {
+    const shown = d.text.filter(l => String(l.text || '').trim());
+    return shown.length > 0 && shown.every(l => l.outline || l.glow);
+};
+export function setStandOut(d, on) {
+    for (const l of d.text) {
+        if (on) Object.assign(l, { outline: true, glow: true });
+        else { delete l.outline; delete l.glow; }
+    }
+}
+// The text in the picture has its room there, also on endless tape
+export const hasRoom = d => inPicture(d) || !(SIZES[d.label_size] && isEndless(SIZES[d.label_size]) && !runsAlong(d) && !hasFixedLength(d));
 
 // Labels as the API stores them (text as JSON, booleans as true/false)
 export function normalize(raw) {
@@ -313,7 +339,7 @@ export function normalize(raw) {
     if (typeof text === 'string') { try { text = JSON.parse(text); } catch (e) { text = []; } }
     d.text = (Array.isArray(text) ? text : []).map(l => Object.assign(L('', 40), l, { size: String(l.size || 40) }));
     const given = v => v !== undefined && v !== null && v !== '';
-    for (const [k, def] of [['image_fit', '1'], ['image_crop', '0'], ['text_wrap', '0'], ['mirror', '0']]) d[k] = given(raw[k]) ? String(raw[k]) : def;
+    for (const [k, def] of [['image_fit', '1'], ['image_crop', '0'], ['text_wrap', '0'], ['mirror', '0'], ['table', '0']]) d[k] = given(raw[k]) ? String(raw[k]) : def;
     d.text_fit = given(raw.text_fit) ? String(raw.text_fit) : '';
     for (const k of CUT_KEYS) d[k] = !given(raw[k]) ? '' : raw[k] === true ? '1' : raw[k] === false ? '0' : String(raw[k]);
     d.cable_flag = !given(raw.cable_flag) ? '0' : raw.cable_flag === true ? '1' : raw.cable_flag === false ? '0' : String(raw.cable_flag);
@@ -549,6 +575,9 @@ export function formFor(design, copies = 1, forPrint = false, values = null, mar
         text: l.text, size: String(l.size), font: l.font, align: l.align, inverted: !!l.inverted,
         checkbox: !!l.checkbox, color: l.color || 'black', line_spacing: String(l.line_spacing || '100'),
         ...(l.underline ? { underline: true } : {}), ...(l.caps ? { caps: true } : {}),
+        ...(l.rule ? { rule: true } : {}), ...(l.box ? { box: true } : {}),
+        // Kept on the line beside the picture, they stand out only in it
+        ...(l.outline && inPicture(design) ? { outline: true } : {}), ...(l.glow && inPicture(design) ? { glow: true } : {}),
         ...(+l.letter_spacing ? { letter_spacing: +l.letter_spacing } : {})
     }))));
     if (design.image && withImage(design)) {
@@ -721,6 +750,7 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
             printedAs: colorsOf(r.headers.get('X-Label-Colors')), labelSize: r.headers.get('X-Label-Size') || asked.label_size, sheet: sheetOf(r.headers.get('X-Label-Sheet')),
             imageColors: r.headers.get('X-Image-Colors') || '',
             tapeColors: (r.headers.get('X-Label-Tape-Colors') || '').split(',').filter(Boolean), listFilled: namesOf(r.headers.get('X-List-Filled')),
+            rows: (r.headers.get('X-Label-Table-Rows') || '').split(',').filter(Boolean).map(Number),
             along: runsAlong(asked)
         };
     })();
@@ -874,7 +904,20 @@ export const hasFixedLength = d => hasLength(d) && +d.label_length > 0;
 export const tapeKnown = () => S.tapeKnown;
 export const fitsTape = sizeId => sizeId === S.tape || S.tapeFits.includes(sizeId);
 const movesTo = sizeId => S.tapeMoves.includes(sizeId);
-export const placed = sizeId => tapeKnown() && !fitsTape(sizeId);
+export const placed = sizeId => !!sizeId && tapeKnown() && !fitsTape(sizeId);
+// The size telling an item apart from those shown: "Made for ..." where the
+// tape does not take it, as named where its title is shown in other sizes
+export function toldSizes(shown) {
+    const names = new Map();
+    for (const o of shown) {
+        if (!o.size) continue;
+        if (!names.has(o.title)) names.set(o.title, new Set());
+        names.get(o.title).add(sizeName(o.size));
+    }
+    return it => placed(it.size) ? `Made for ${sizeName(it.size)}` : it.size && names.get(it.title).size > 1 ? sizeName(it.size) : '';
+}
+// The parts of a line under a title that it has, "Made for" small after a comma
+export const lineOf = (...parts) => parts.filter(Boolean).map((p, i) => i ? p.replace(/^Made for /, 'made for ') : p).join(', ');
 // Margins of a preset are those of the preset on the size it is placed on
 function placeAs(d, place) {
     const preset = marginPreset(d);
@@ -940,7 +983,6 @@ export function detectTape() {
 export const tapeState = () => JSON.stringify([S.tape, S.tapeAssumed, S.tapeUnknown, S.printer && S.printer.path, S.printer && S.printer.model, shownColors()]);
 
 // The printers of a status, a status of one printer alone lists none
-const printersIn = data => Array.isArray(data.printers) ? data.printers : [data];
 // The printers shown at path, the one chosen first: it may be missing from
 // the list, and several may share a path, e.g. demo printers
 export const byPath = path => [S.printer, ...S.printers].filter(o => o && o.path === path);
@@ -1009,17 +1051,20 @@ export async function refreshPrinters(look = false) {
         const shown = S.printer, last = load(own('designer_next_printer'), null);
         const want = load(own('designer_printer'), null) || (shown && shown.path) || (last && last.path) || null;
         // Several simulators share a path, the one shown keeps its name
-        const name = [shown, last].find(o => o && o.path === want);
-        let kept = want && (printers.find(p => p.path === want && (!name || p.name === name.name)) || printers.find(p => p.path === want));
+        const { kept: found, gone: name } = keptPrinter(printers, want, [shown, last]);
+        let kept = found;
         if (!kept && name) {
-            kept = Object.assign({}, name, { status_type: 'Error', errors: ['The printer does not answer'], job: undefined, missing: true });
+            // What it told of its roll, tape and battery is old, a weak Wi-Fi is told still, see devices.hint()
+            kept = Object.assign({}, name, { status_type: 'Error', errors: ['The printer does not answer'], job: undefined, missing: true,
+                hint: (name.weak_connection && name.hint) || '', roll_left: '', labels_left: undefined, labels_on_roll: undefined, roll_low: undefined,
+                battery: undefined, battery_low: undefined, tape_remaining_mm: undefined });
             printers.push(kept);
         }
         S.printers = printers;
         S.printerHints = Array.isArray(data.hints) ? data.hints : [];
         // Label printers found that Labelburg cannot print on, see settings.js
         S.unknownPrinters = Array.isArray(data.unknown) ? data.unknown : [];
-        S.printer = kept || printers.find(p => p.path === data.selected) || printers[0] || null;
+        S.printer = kept || firstPrinter(printers, data.selected);
         if (S.printer && !S.printer.missing) {
             const { path, name: shownName, model, tape, settings } = S.printer;
             storeQuiet(own('designer_next_printer'), { path, name: shownName, model, tape, settings });
@@ -1400,8 +1445,6 @@ async function sendJob(entry, printer, request, onDone, onAccepted = null, turn 
 // moves on and ends; followJobs() reads them all
 const followed = new Map();
 let followTimer = 0, followReading = false;
-// A job read longer ago may have printed since, e.g. while the tab was hidden
-const SEEN_FRESH = 5000;
 export const followsLine = path => [...followed.keys()].some(e => e.path === path);
 
 // Follows the job of entry ({ job, start, seen, seenAt, path }) until it is
@@ -1441,16 +1484,9 @@ async function askJob(entry) {
     try {
         const r = await fetch(API + '/queue/' + encodeURIComponent(entry.job));
         const data = await r.json().catch(() => ({}));
-        if (r.status === 404) {
-            const stale = !(Date.now() - (entry.seenAt || 0) < SEEN_FRESH);
-            if (!data.start || data.start === entry.start) endJob(entry, 'unknown', 'Its outcome is no longer known');
-            else if (entry.seen === 'printing' || stale) endJob(entry, 'unknown', 'The label designer was restarted while it printed');
-            else endJob(entry, 'failed', 'The label designer was restarted before it printed');
-        } else if (data.state === 'printed') endJob(entry, 'printed');
-        else if (data.state === 'failed' || data.state === 'removed') endJob(entry, 'failed', data.message || 'It was not printed');
-        else if (data.state === 'unknown') endJob(entry, 'unknown', data.message);
+        const end = jobEnd(r.status, data, entry);
+        if (end) endJob(entry, ...end);
         else if (data.state) sawJob(entry, data.state);
-        else if (entry.seen === 'failed') endJob(entry, 'failed', 'It was not printed');
     } catch (e) {
         // The next one asks again, unless the answer told the outcome already
         if (entry.seen === 'failed') endJob(entry, 'failed', 'It was not printed');
@@ -1640,10 +1676,16 @@ export function closeLayer(silent) {
     layer.innerHTML = '';
     const cb = onLayerClose;
     onLayerClose = null;
+    // The address names a dialog, e.g. #templates/all, only while it is open
+    if (/^#(templates|fill)/.test(location.hash)) history.replaceState(null, '', '#edit');
     if (cb && !silent) cb();
 }
 // Also the dialogs of sheets of labels, see sheet.js
 export const layerOpen = () => !$('#layer').hidden || !!($('#sheetLayer') && !$('#sheetLayer').hidden);
+// A field of a form has the focus, e.g. of a chip; the label's own text is none
+export const formField = el => !!el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+// The editor in view, no dialog over it
+export const editorShown = () => document.body.dataset.view === 'edit' && !!$('#stage') && !layerOpen();
 
 // --- Symbols -----------------------------------------------------------------
 

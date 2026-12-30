@@ -1,0 +1,69 @@
+{
+  "label_size": "60x86",
+  "orientation": "standard",
+  "sync_font_settings": false,
+  "print_color": "black",
+  "barcode_type": "QR",
+  "qrcode_size": "10",
+  "qrcode_correction": "M",
+  "code_text": "",
+  "image_mode": "black_and_white",
+  "image_fit": false,
+  "image_crop": false,
+  "image_scaling_factor": "100",
+  "image_rotation": "0",
+  "image_bw_threshold": "128",
+  "margin_top": "60",
+  "margin_bottom": "60",
+  "margin_left": "70",
+  "margin_right": "70",
+  "border_thickness": "6",
+  "border_roundness": "48",
+  "border_distance_x": "18",
+  "border_distance_y": "18",
+  "border_color": "black",
+  "print_type": "text",
+  "pdf_pages": "",
+  "shrink_text": true,
+  "title": "Namensschild für die Weihnachtsfeier",
+  "language": "de",
+  "text": [
+    {
+      "font": "DejaVu Sans,Bold",
+      "size": "150",
+      "inverted": false,
+      "checkbox": false,
+      "align": "center",
+      "line_spacing": "100",
+      "color": "black",
+      "text": "{{mdi:pine-tree}}"
+    },
+    {
+      "font": "DejaVu Sans,Bold",
+      "size": "130",
+      "inverted": false,
+      "checkbox": false,
+      "align": "center",
+      "line_spacing": "100",
+      "color": "black",
+      "text": "{{blank:Name}}"
+    },
+    {
+      "font": "Liberation Serif,Bold Italic",
+      "size": "64",
+      "inverted": false,
+      "checkbox": false,
+      "align": "center",
+      "line_spacing": "100",
+      "color": "black",
+      "text": "Weihnachtsfeier"
+    }
+  ],
+  "label_text": "{{mdi:pine-tree}}\n{{blank:Name}}\nWeihnachtsfeier",
+  "fields": {
+    "Name": {
+      "type": "text",
+      "default": "Anna"
+    }
+  }
+}

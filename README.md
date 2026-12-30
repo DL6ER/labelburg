@@ -52,6 +52,7 @@ Your labels are saved in the folder `labels`. To update, run `docker compose pul
 | Niimbot | B1, B1 Pro, B18, B21, B21 C2B, B21 L2B, B21 Pro, B21S, B21S C2B, B3S, B3S_P, B4, D11, D11-H, D11S, D101, D110, D110_M, H1S, K3, K3W, M2-H, M3, N1 |
 | Phomemo | D30, D35, M02, M02 Pro, M110, M120, M220, M421, Q30, T02 |
 | PUQU | Q00, Q1, AQ20, Reekon P1 Tagger (P1L) |
+| Supvan (Katasymbol) | T50M, T50M Plus, T50M Pro, T50 Pro, T50 Plus, T50 Max, T50A, T50S, T50i, A50 Pro, T80M, T80M Pro, T80 Pro, T80S, T80 Max, A80 Pro, E10, E11, E12, T1, T10, T10 Plus, T10 Pro, T11, T12, A10 Plus, A10 Pro |
 | TSC and others | TSPL label printers, e.g., Rollo X1038, Marklife X4, Phomemo PM-241-BT, VEVOR Y428BT |
 | Zebra and others | ZPL label printers, e.g., GK420t, Datamax E-4204B, 4BARCODE 4B-2054A (Arkscan 2054A), HP KE103 |
 | Other printer | Label printers in CUPS, LPrint or AirPrint |
@@ -63,12 +64,12 @@ Their labels and connections: [Printers](docs/printers.md).
 
 - **Text, codes and pictures:** any font, QR codes and barcodes, photos and PDFs, 7400 icons and emoji.
 - **Filled in when printing:** a name to type in, counters like "Box 1 of 6", today's date or a best-before date [in your language](docs/languages.md).
-- **Ready-made labels:** about 740 in English and German, e.g., addresses, safety signs, name badges and pictures for kids.
+- **Ready-made labels:** about 790 in English and German, e.g., addresses, safety signs, name badges, pictures for kids and Christmas.
 - **Printing:** copies, "Print a list" for one label per line, cutting, a print queue, and every label printed can be printed again.
 - **Everywhere:** on phones too, installed like an app, in dark mode.
 - **Several printers:** on USB, the network or Bluetooth, most found by themselves, the others added in the Settings.
 - **[Scan to print](docs/scan.md):** a barcode scanner or the camera prints a label for each code.
-- **Other programs:** [Grocy](docs/grocy.md), [Homebox](docs/homebox.md), [Home Assistant](docs/home-assistant.md), [Paperless-ngx](docs/paperless.md) and [AI assistants](docs/mcp.md) print through Labelburg.
+- **Other programs:** [Grocy](docs/grocy.md), [Homebox](docs/homebox.md), [Kept](docs/kept.md), [Part-DB](docs/part-db.md), [Bambuddy](docs/bambuddy.md), [Fridge Assistant](docs/fridge-assistant.md), [Home Assistant](docs/home-assistant.md), [Paperless-ngx](docs/paperless.md) and [AI assistants](docs/mcp.md) print through Labelburg.
 
 All features in detail, with screenshots: [Features](docs/features.md).
 

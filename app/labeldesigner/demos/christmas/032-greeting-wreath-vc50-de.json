@@ -1,0 +1,71 @@
+{
+  "label_size": "vc50",
+  "orientation": "rotated",
+  "sync_font_settings": false,
+  "print_color": "black",
+  "barcode_type": "QR",
+  "qrcode_size": "10",
+  "qrcode_correction": "M",
+  "code_text": "",
+  "image_mode": "colored",
+  "image_fit": true,
+  "image_crop": false,
+  "image_scaling_factor": "100",
+  "image_rotation": "0",
+  "image_bw_threshold": "128",
+  "margin_top": "20",
+  "margin_bottom": "20",
+  "margin_left": "20",
+  "margin_right": "50",
+  "border_thickness": "0",
+  "border_roundness": "0",
+  "border_distance_x": "0",
+  "border_distance_y": "0",
+  "border_color": "black",
+  "print_type": "image",
+  "pdf_pages": "",
+  "shrink_text": true,
+  "image_position": "left",
+  "title": "Weihnachtsgruß mit Adventskranz",
+  "language": "de",
+  "text": [
+    {
+      "font": "Liberation Serif,Bold Italic",
+      "size": "150",
+      "inverted": false,
+      "checkbox": false,
+      "align": "center",
+      "line_spacing": "100",
+      "color": "#b0182a",
+      "text": "Frohe Weihnachten"
+    },
+    {
+      "font": "DejaVu Sans,Bold",
+      "size": "56",
+      "inverted": false,
+      "checkbox": false,
+      "align": "center",
+      "line_spacing": "100",
+      "color": "#b8862b",
+      "text": "{{mdi:star-four-points-small}} {{mdi:star-four-points}} {{mdi:star-four-points-small}}"
+    },
+    {
+      "font": "DejaVu Sans,Book",
+      "size": "70",
+      "inverted": false,
+      "checkbox": false,
+      "align": "center",
+      "line_spacing": "100",
+      "color": "#3d444b",
+      "text": "Familie {{blank:Familie}}"
+    }
+  ],
+  "label_text": "Frohe Weihnachten\n{{mdi:star-four-points-small}} {{mdi:star-four-points}} {{mdi:star-four-points-small}}\nFamilie {{blank:Familie}}",
+  "fields": {
+    "Familie": {
+      "type": "text",
+      "default": "Mustermann"
+    }
+  },
+  "image": "christmas-wreath.jpg"
+}

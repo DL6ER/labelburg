@@ -7,6 +7,7 @@ import os
 import pytest
 
 from app.labeldesigner import counters, print_store, routes
+from app.labeldesigner.label import check_counter
 from app.labeldesigner.printer import PrinterQueue
 from tests.helpers import make_client, outcome
 
@@ -173,6 +174,11 @@ def test_the_next_number_is_set_by_hand(client, printed):
     ({'counter': '001:1', 'next': 'A'}, counters.NOT_LIKE_START),
     ({'counter': '001:1', 'next': ''}, 'A counter starts at a number or at letters, e.g., 001 or A'),
     ({'counter': 'x', 'next': '2'}, counters.NO_SUCH_COUNTER),
+    ({'counter': '1:2:3', 'next': '2'}, counters.NO_SUCH_COUNTER),
+    ({'counter': ':1', 'next': '2'}, counters.NO_SUCH_COUNTER),
+    ({'counter': '001:', 'next': '2'}, counters.NO_SUCH_COUNTER),
+    ({'counter': '\u00c4:1', 'next': '2'}, counters.NO_SUCH_COUNTER),
+    ({'counter': 42, 'next': '2'}, counters.NO_SUCH_COUNTER),
     ({'counter': '001:0', 'next': '2'}, 'The step of a counter is a whole number from 1 to 1000000'),
     ({'counter': 'a:1', 'next': 'B'}, counters.NOT_LIKE_START),
 ])
@@ -539,3 +545,58 @@ def test_a_label_printed_before_shows_the_numbers_it_printed(client, printed, sh
     assert response.status_code == 200 and shown == ['Box 003']
     response = client.post(f'{API}/preview', data={**BOX, 'counters': json.dumps({'001:1': 'A'})})
     assert (response.status_code, response.get_json()['message']) == (400, counters.NOT_LIKE_START)
+
+
+STEP = 'The step of a counter is a whole number from 1 to 1000000'
+
+
+def test_a_step_is_digits_0_to_9_of_any_length():
+    # Leading zeros do not count, thousands of digits are too large
+    assert check_counter('001', '0' * 5000 + '2') == 2
+    for step in ('9' * 5000, '\u00b2', '\u0663', '-1', '0', '000', ''):
+        with pytest.raises(ValueError, match=f'^{STEP}'):
+            check_counter('001', step)
+    # A refusal names only the start of a long start or step
+    for start, step in (('aB' * 2500, '1'), ('001', '9' * 5000)):
+        with pytest.raises(ValueError) as refused:
+            check_counter(start, step)
+        assert len(str(refused.value)) < 100
+
+
+@pytest.mark.parametrize('other', ['{{counter:1:0:continue}}', '{{counter:1:0}}'])
+def test_a_label_with_a_counter_that_is_none_takes_no_numbers(client, printed, other):
+    save(client)
+    changed = {**BOX, 'text': text('Box {{counter:001:1:continue}} ' + other), 'printer': 'simulation', 'saved': 'Box'}
+    response = client.post(f'{API}/print', data=changed)
+    assert (response.status_code, response.get_json()['message']) == (400, STEP)
+    assert kept(client) == {} and printed == []
+
+
+def test_a_step_of_thousands_of_digits_is_refused_plainly(client):
+    long = text('Box {{counter:001:' + '9' * 5000 + ':continue}}')
+    response = client.post(f'{API}/repository/save', json={'name': 'Box', **BOX, 'text': long})
+    assert (response.status_code, response.get_json()['message']) == (400, STEP)
+    # Also of a counter that does not go on
+    response = client.post(f'{API}/repository/save', json={'name': 'Box', **BOX, 'text': text('Box {{counter:1:0}}')})
+    assert (response.status_code, response.get_json()['message']) == (400, STEP)
+    response = client.post(f'{API}/preview', data={**BOX, 'text': long})
+    assert (response.status_code, response.get_json()['message']) == (400, STEP)
+
+
+def test_a_label_with_a_counter_that_is_none_tells_its_other_counters_and_is_removed(client, printed):
+    # E.g., copied in by hand
+    save(client)
+    print_saved(client, 2)
+    label = stored(client)
+    label['text'] = json.loads(text('Box {{counter:001:1:continue}} {{counter:1:' + '9' * 5000 + ':continue}} {{counter:aB:continue}}'))
+    with open(os.path.join(client.application.config['LABEL_REPOSITORY_DIR'], 'Box.json'), 'w', encoding='utf-8') as fh:
+        json.dump(label, fh)
+    assert client.get(f'{API}/repository/counter', query_string={'name': 'Box'}).get_json() == {'success': True, 'counters': {'001:1': '003'}}
+    assert client.post(f'{API}/repository/delete', json={'name': 'Box.json'}).status_code == 200
+
+
+def test_a_step_of_other_digits_is_no_counter(client, printed):
+    # As in the label designer
+    response = client.post(f'{API}/print', data={**BOX, 'text': text('Box {{counter:1:\u0663}}'), 'printer': 'simulation'})
+    assert outcome(client, response) == ('printed', '')
+    assert printed == [['Box {{counter:1:\u0663}}']]

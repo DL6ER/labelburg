@@ -228,11 +228,11 @@ class UsbPrinter(Printer):
         time.sleep(self.read_timeout / 1000.)
         return self._read_once(length)
 
-    def _read_once(self, length: int) -> bytes:
+    def _read_once(self, length: int, timeout: float | None = None) -> bytes:
         # A printer with nothing to tell may let the read time out instead
-        # of answering it empty
+        # of answering it empty; timeout in ms, answer_timeout if None
         try:
-            return bytes(self.read_dev.read(length, int(self.answer_timeout)))
+            return bytes(self.read_dev.read(length, int(self.answer_timeout if timeout is None else timeout)))
         except self._usb.core.USBTimeoutError:
             return b''
 
@@ -332,15 +332,20 @@ class UsbHidPrinter(UsbPrinter):
         found = super()._interface(config)
         return self._usb.util.find_descriptor(config, bInterfaceClass=3) if found is None else found
 
-    def _read_once(self, length: int) -> bytes:
+    def _read_once(self, length: int, timeout: float | None = None) -> bytes:
         # A packet of the full size does not end a transfer asked for more,
         # libusb would wait for the next: one packet, a HID report, at a
         # time, the rest kept for the next read. Bits 11 and 12 count extra
         # transactions on high speed.
         if not self._rest:
-            self._rest = super()._read_once(self.read_dev.wMaxPacketSize & 0x7ff)
+            self._rest = super()._read_once(self.read_dev.wMaxPacketSize & 0x7ff, timeout)
         data, self._rest = self._rest[:length], self._rest[length:]
         return data
+
+    def report(self, timeout: float) -> bytes:
+        """The next input report within timeout seconds, 1 ms at least: what is left of the packet read last, else
+        one packet; b'' if none came."""
+        return self._read_once(len(self._rest) or self.read_dev.wMaxPacketSize & 0x7ff, max(1, timeout * 1000))
 
 
 class UsbipPrinter(Printer):

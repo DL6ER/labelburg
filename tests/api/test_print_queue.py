@@ -234,6 +234,8 @@ def test_the_title_is_the_first_line_of_the_first_label(client, tmp_path):
     assert title(['{{mdi:lightbulb}}  Lamp  ']) == 'Lamp'
     assert title(['Spices\nShelf 2']) == 'Spices'
     assert title(['Spices'], title='Kitchen\nshelf  2') == 'Kitchen shelf 2'
+    # A row of a table as written
+    assert title(['Name | Price'], table='1') == 'Name | Price'
 
 
 def test_a_full_line_takes_no_archive_serial_number(client, tmp_path, queued, monkeypatch):

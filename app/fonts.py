@@ -243,7 +243,8 @@ def sample(path: str, text: str) -> bytes | None:
 
 
 def _sample(path: str, text: str) -> bytes | None:
-    font = ImageFont.truetype(path, SAMPLE_SIZE)
+    # As a line of a label draws it
+    font = ImageFont.truetype(path, SAMPLE_SIZE, layout_engine=ImageFont.Layout.BASIC)
     missing = font.getmask('\U0010fffd')
 
     def drawn(char):

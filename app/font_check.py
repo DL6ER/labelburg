@@ -2,7 +2,7 @@
 as labels do, in a process of its own with limits: an uploaded font is untrusted."""
 import sys
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, features
 
 import fonts
 
@@ -17,6 +17,8 @@ SECONDS = 60
 # Characters drawn at most at each size, spread over the ranges of the font:
 # fewer large, which take longest
 SIZES = ((8, 2000), (40, 2000), (200, 300))
+# Labels draw lines with right-to-left text with Raqm, the others without
+LAYOUTS = (ImageFont.Layout.BASIC, ImageFont.Layout.RAQM) if features.check('raqm') else (ImageFont.Layout.BASIC,)
 
 
 def limit(which: int, value: int):
@@ -33,10 +35,11 @@ def limit(which: int, value: int):
 
 def characters(path: str, most: int) -> str:
     """A sample of at most most characters the font at path has glyphs for, but
-    control characters and surrogates."""
+    control characters, surrogates and the paragraph separator, which Raqm
+    refuses to lay out."""
     ranges = fonts._glyph_ranges(path)
     every = [code for first, last in zip(*ranges) for code in range(first, last + 1)
-             if code >= 0x20 and not 0x7f <= code <= 0x9f and not 0xd800 <= code <= 0xdfff] if ranges else []
+             if code >= 0x20 and not 0x7f <= code <= 0x9f and not 0xd800 <= code <= 0xdfff and code != 0x2029] if ranges else []
     step = max(1, len(every) // most)
     return ''.join(chr(code) for code in every[::step][:most]) or 'Ag 0123'
 
@@ -45,8 +48,8 @@ def main(path: str):
     if resource is not None:
         limit(resource.RLIMIT_AS, MEMORY)
         limit(resource.RLIMIT_CPU, SECONDS)
-    for size, most in SIZES:
-        font, text = ImageFont.truetype(path, size), characters(path, most)
+    for (size, most), layout in ((size, layout) for size in SIZES for layout in LAYOUTS):
+        font, text = ImageFont.truetype(path, size, layout_engine=layout), characters(path, most)
         for i in range(0, len(text), 40):
             piece = text[i:i + 40]
             left, top, right, bottom = font.getbbox(piece)

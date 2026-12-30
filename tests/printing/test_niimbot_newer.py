@@ -363,7 +363,7 @@ def test_settings_add_a_niimbot_on_the_network_only_where_the_network_reaches_it
     from app.labeldesigner.drivers.brother import network as brother_network
     monkeypatch.setattr(brother_network, 'query_network_status', lambda device, model, label_printers_only=False: {'model': 'Unknown'})
     monkeypatch.setattr(adding, '_ipp_identity', lambda host: ({}, False))
-    monkeypatch.setattr(adding, '_described', lambda host: model)
+    monkeypatch.setattr(adding, '_described', lambda host: (model, ''))
     monkeypatch.setattr(adding, '_state', lambda address, model: {})
     if refused:
         with pytest.raises(ValueError, match=refused):
@@ -383,3 +383,12 @@ def test_settings_add_a_niimbot_on_the_network_only_where_the_network_reaches_it
 def test_unknown_niimbot_names_are_looked_up_without_underscores(name, services, told):
     found = unknown.on_bluetooth({'address': '00:00:5E:00:53:21', 'name': name, 'services': services, 'le': True})
     assert (found and found['name']) == told
+
+
+def test_k3w_on_the_network_counts_its_labels_off_the_labels_left(monkeypatch):
+    # Its roll is read before the first label, see test_niimbot.py
+    tag = bytes.fromhex('881d7e4fd9970000') + b'\x0810262260' + b'\x10PZ1G221322004205' + struct.pack('>HHBH', 276, 247, 1, 230)
+    printer = k3w({0x1a: p(0x1b, tag), 0xa3: [status(0, False), status(0, False), status(1, False)]})
+    message, _ = network(monkeypatch, printer)([ROWS])
+    state = devices.status_cache[devices.lock_key(NETWORK)]
+    assert message == '' and (state['labels_left'], state['roll_low']) == (23, True)

@@ -62,7 +62,7 @@ def test_a_label_removed_in_another_tab_is_not_printed(editor):  # noqa: F811
                'again': True, 'again_asks': [], 'date_blanks': [], 'open': False}
     editor.route('**/api/history?*', lambda route: route.fulfill(json={'enabled': True, 'entries': [removed]}))
     editor.click('[role=alertdialog] [data-close]')
-    editor.click('#templates')
+    editor.click('#tabs [data-tab="templates"]')
     editor.click('.tpl-nav [data-cat="printed"]')
     editor.wait_for_selector('.thumb small:text-is("Not printed: Removed from the queue")')
     editor.click('.thumb')

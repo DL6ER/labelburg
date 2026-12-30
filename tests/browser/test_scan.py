@@ -1241,7 +1241,7 @@ def test_reached_from_the_saved_label_and_the_search(station, server):
     page = station.page
     page.goto(server + '/labeldesigner/#edit')
     page.wait_for_selector('#field .ln')
-    page.click('#templates')
+    page.click('#tabs [data-tab="templates"]')
     page.click('.tpl-nav [data-cat="saved"]')
     page.click('.thumb:has-text("Box")')
     # In "Use from anywhere", not one more button next to it

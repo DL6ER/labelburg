@@ -72,7 +72,8 @@ RUN apk add --no-cache \
     ca-certificates \
     tzdata \
     bash \
-    libusb
+    libusb \
+    fribidi
 
 RUN --mount=type=bind,from=slim,source=/rundeps,target=/tmp/rundeps \
     xargs -r apk add --no-cache < /tmp/rundeps

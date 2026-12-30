@@ -3,13 +3,13 @@
 // whole label.
 
 import {
-    $, $$, esc, icon, clone, debounce, latest, toast, hideToast, own, load, storeQuiet, forget, S, C, SIZES, L, familyOf, faceOf, familyNamed, isBold, baseDesign, isEmptyDesign, withImage, withCode, labelFiles, codeWithText, textFit, setTextFit, wrapWhy, verticalAlign,
+    $, $$, esc, icon, clone, debounce, latest, toast, hideToast, own, load, storeQuiet, forget, S, C, SIZES, L, freshLine, familyOf, faceOf, familyNamed, isBold, baseDesign, isEmptyDesign, withImage, withCode, labelFiles, codeWithText, textFit, setTextFit, wrapWhy, verticalAlign, inPicture,
     hasRoom, NO_ROOM, sizeName, isColorTape, isEndless, setImageColors, showPreview, redTape, isDieCut, runsAlong, setRunsAlong, flagOn, hasLength, hasFixedLength,
     placeEdit, madeDesign, flagLost, placed, tapeKnown, asksLength, thePrinter, isDemo, onTape, preview, dpiOf, dotsToMm, mmToDots, blanksOf, defaults,
     fieldType, blankChoices, startOf,
     valuesNow, choicesMissing, printJob, entryName, printedActions, savedOf, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
-    loadSaved, roomFrom, isSheet, withTotal, cutsOneStrip, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount
+    loadSaved, roomFrom, isSheet, withTotal, cutsOneStrip, sheetNote, untold, isPaper, maxCopies, takesSheets, printAgain, marginPreset, setMargins, labelCount, editorShown, formField
 } from './core.js';
 import { paperLine, openSheet, sheetShown, chosenSheet, sheetHooks } from './sheet.js';
 import { mountField, renderField, markLine, focusLine, closePop } from './field.js';
@@ -18,11 +18,11 @@ import { swatchHTML, openColors, closeColors } from './colors.js';
 import { fontButton, openFontMenu, closeFontMenu, refreshFontMenu, hasItalic, familyLine, weightLine, widthLine, boldLine, italicLine } from './fontmenu.js';
 
 // Later parts of the editor register here: the toolbars of a code and an
-// image, adding them, files dropped or pasted on the page, the file or page
+// image, adding and removing them, files dropped or pasted on the page, the file or page
 // of several the preview shows (shown) and what a preview told (previewed)
-export const hooks = { toolbars: {}, addImage: null, addCode: null, files: null, shown: null, previewed: null };
+export const hooks = { toolbars: {}, remove: {}, addImage: null, addCode: null, files: null, shown: null, previewed: null };
 
-const ui = { pick: null, adv: false, last: null, full: null, grow: null, failed: false };
+const ui = { pick: null, adv: false, last: null, full: null, grow: null, failed: false, dragged: false };
 export const editorUI = ui;
 
 // --- The label in the editor ---------------------------------------------------
@@ -44,6 +44,7 @@ export function setEdit(edit) {
     hist.redo = [];
     hist.last = null;
     histImages.clear();
+    renamed.clear();
     ui.pick = null;
     ui.full = null;
     ui.failed = false;
@@ -84,8 +85,18 @@ function showLabel({ title, design, origin, values }) {
 
 const hist = { undo: [], redo: [], last: null };
 const histImages = new Map();
+// Images are kept by their key. One of them under another name, e.g. a
+// copy, comes back with its name, as the same object each time.
+const refOf = im => ({ ref: imageKey(im), name: im.name });
+const renamed = new Map();
+function named(im, r) {
+    if (!im || !r.name || im.name === r.name) return im;
+    const id = `${r.ref}\n${r.name}`;
+    if (!renamed.has(id)) renamed.set(id, Object.assign({}, im, { name: r.name }));
+    return renamed.get(id);
+}
 function snapshot(E) {
-    const keep = im => { const k = imageKey(im); histImages.set(k, im); return { ref: k }; };
+    const keep = im => { histImages.set(imageKey(im), im); return refOf(im); };
     const d = Object.assign({}, E.design);
     if (d.image) d.image = keep(d.image);
     if (d.more_images) d.more_images = d.more_images.map(keep);
@@ -93,7 +104,7 @@ function snapshot(E) {
 }
 function fromSnapshot(snap) {
     const o = JSON.parse(snap);
-    const get = r => (r && r.ref ? histImages.get(r.ref) : r);
+    const get = r => (r && r.ref ? named(histImages.get(r.ref), r) : r);
     if (o.d.image) o.d.image = get(o.d.image);
     if (o.d.more_images) o.d.more_images = o.d.more_images.map(get);
     return o;
@@ -162,9 +173,8 @@ function storeEdit() {
     }
     // Kept without them, the images stored before belong to no label kept
     if (!withImages) forget(DRAFT_IMAGES);
-    const ref = im => ({ ref: imageKey(im) });
     const plain = Object.assign({}, d, { image: undefined, more_images: undefined });
-    const keptDesign = withImages ? Object.assign({}, d, { image: d.image ? ref(d.image) : undefined, more_images: d.more_images ? d.more_images.map(ref) : undefined }) : plain;
+    const keptDesign = withImages ? Object.assign({}, d, { image: d.image ? refOf(d.image) : undefined, more_images: d.more_images ? d.more_images.map(refOf) : undefined }) : plain;
     const keep = { title: E.title, origin: E.origin, values: E.values, made: E.made, copies: E.copies, kept: E.kept, histId: E.histId };
     if (!storeQuiet(DRAFT, Object.assign({}, keep, { design: keptDesign }))) {
         // The newest text before any image
@@ -186,7 +196,7 @@ export function loadEdit() {
     const edit = load(DRAFT, null);
     if (!edit || !edit.design) return null;
     const images = new Map(load(DRAFT_IMAGES, []).map(im => [imageKey(im), im]));
-    const get = r => (r && r.ref ? images.get(r.ref) : r);
+    const get = r => (r && r.ref ? named(images.get(r.ref), r) : r);
     const d = codeWithText(edit.design);
     if (d.image) d.image = get(d.image);
     if (!d.image) delete d.image;
@@ -391,9 +401,12 @@ function bindStage() {
     title.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); title.blur(); } });
     $('#addImage').onclick = () => hooks.addImage();
     $('#addCode').onclick = () => hooks.addCode();
+    $('#picks').addEventListener('pointerdown', dragText);
     $('#picks').addEventListener('click', e => {
-        const b = e.target.closest('[data-part]');
-        if (!b) return;
+        const b = e.target.closest('[data-part]'), dragEnd = ui.dragged && e.detail > 0;
+        ui.dragged = false;
+        // A drag of the text ends without picking, the keyboard picks
+        if (!b || dragEnd) return;
         const p = { part: b.dataset.part, index: b.dataset.i === undefined ? undefined : +b.dataset.i };
         pick(p, true);
     });
@@ -431,15 +444,25 @@ function unpick() {
     markPicks();
     markLine(-1);
 }
+// Nothing over the label: no dialog, menu or Advanced
+const labelFree = () => editorShown() && $('#adv').hidden && !$('.menu, .chip-pop');
 // Esc lets the picked part go where it closes nothing else, e.g. a menu
 addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || !ui.pick || !$('#stage') || document.body.dataset.view === 'settings') return;
-    if ($('.menu, .chip-pop') || !$('#layer').hidden || !$('#adv').hidden || document.activeElement === $('#title')) return;
+    if (e.key !== 'Escape' || !ui.pick || !labelFree() || document.activeElement === $('#title')) return;
     // The caret's line is picked too: the caret leaves the field
     const sel = getSelection();
     if (sel.rangeCount && $('#field').contains(sel.anchorNode)) { sel.removeAllRanges(); $('#field').blur(); }
     unpick();
 }, true);
+// Delete or Backspace takes the picked image or code away, never typing
+addEventListener('keydown', e => {
+    if (!['Delete', 'Backspace'].includes(e.key) || e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    const remove = ui.pick && hooks.remove[ui.pick.part], at = document.activeElement;
+    if (!remove || !labelFree()) return;
+    if (formField(at) || at.isContentEditable) return;
+    e.preventDefault();
+    remove();
+});
 
 function pick(p, fromLabel) {
     ui.pick = p;
@@ -883,6 +906,7 @@ function drawPicks(k) {
     for (const p of v.parts) if (!merged.some(m => m.part === p.part && m.index === p.index)) merged.push(p);
     const shown = merged.filter(p => p.part !== 'line' || (p.index >= 0 && p.index < S.edit.design.text.length));
     const boxes = shown.map(p => p.box.map(n => n * k));
+    const dragged = inPicture(S.edit.design);
     box.innerHTML = shown.map((p, i) => {
         const b = boxes[i], others = boxes.filter((_, j) => j !== i);
         // The dashes a few pixels off what is printed, the button a little
@@ -891,10 +915,42 @@ function drawPicks(k) {
         const w = b[2] - b[0] + pad[0] + pad[2], h = b[3] - b[1] + pad[1] + pad[3];
         const ow = b[2] - b[0] + gap[0] + gap[2], oh = b[3] - b[1] + gap[1] + gap[3];
         const what = p.part === 'line' ? `Line ${p.index + 1}` : p.part === 'code' ? 'The code' : 'The image';
-        return `<button type="button" class="pk" data-part="${esc(p.part)}"${p.index !== undefined ? ` data-i="${esc(p.index)}"` : ''} title="${esc(what)}" aria-label="${esc(what)}" aria-pressed="false"
+        return `<button type="button" class="pk${p.part === 'line' && dragged ? ' drag' : ''}" data-part="${esc(p.part)}"${p.index !== undefined ? ` data-i="${esc(p.index)}"` : ''} title="${esc(what)}" aria-label="${esc(what)}" aria-pressed="false"
             style="left:${esc(b[0] - pad[0])}px;top:${esc(b[1] - pad[1])}px;width:${esc(w)}px;height:${esc(h)}px"><svg class="ants" width="${esc(ow)}" height="${esc(oh)}" aria-hidden="true" style="left:${esc(pad[0] - gap[0])}px;top:${esc(pad[1] - gap[1])}px"><rect x=".75" y=".75" width="${esc(Math.max(0, ow - 1.5))}" height="${esc(Math.max(0, oh - 1.5))}" rx="3"/></svg></button>`;
     }).join('');
     markPicks();
+}
+// The text in the picture dragged up or down goes to the top, middle or
+// bottom third of it that its middle is dropped in
+const DRAG_START = 6;
+function dragText(e) {
+    const b = e.target.closest('.pk[data-part="line"]'), picture = $('#picks .pk[data-part="image"]');
+    ui.dragged = false;
+    if (!b || !picture || e.button !== 0 || !inPicture(S.edit.design)) return;
+    const lines = $$('#picks .pk[data-part="line"]'), rects = lines.map(l => l.getBoundingClientRect()), y0 = e.clientY;
+    const middle = (Math.min(...rects.map(r => r.top)) + Math.max(...rects.map(r => r.bottom))) / 2;
+    let dy = 0;
+    const move = ev => {
+        dy = ev.clientY - y0;
+        if (!ui.dragged && Math.abs(dy) < DRAG_START) return;
+        ui.dragged = true;
+        lines.forEach(l => { l.style.transform = `translateY(${dy}px)`; l.classList.add('lifted'); });
+    };
+    const up = ev => {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        document.removeEventListener('pointercancel', up);
+        lines.forEach(l => { l.style.transform = ''; l.classList.remove('lifted'); });
+        if (!ui.dragged) return;
+        // A click follows on the picks only where let go of on them
+        if (ev.type === 'pointercancel' || !$('#picks').contains(ev.target)) ui.dragged = false;
+        const box = picture.getBoundingClientRect(), at = (middle + dy - box.top) / box.height;
+        const place = at < 1 / 3 ? 'top' : at > 2 / 3 ? 'bottom' : 'center';
+        if (place !== verticalAlign(S.edit.design)) apply(x => { x.vertical_align = place; });
+    };
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
 }
 // How far the outline of a part and its button reach out from its box b, in
 // CSS pixels: most, at most half way to a part beside it so that a click on
@@ -903,12 +959,14 @@ function reach(b, others, most) {
     const r = [most, most, most, most];
     for (const o of others) {
         const gx = Math.max(o[0] - b[2], b[0] - o[2]), gy = Math.max(o[1] - b[3], b[1] - o[3]), gap = Math.max(gx, gy);
-        if (gap >= 2 * most) continue;
+        // A part within another, e.g. the text in the picture, is no neighbor
+        if (gap >= 2 * most || within(b, o) || within(o, b)) continue;
         const side = gy >= gx ? (o[1] >= b[1] ? 3 : 1) : (o[0] >= b[0] ? 2 : 0);
         r[side] = Math.min(r[side], Math.max(0, gap / 2));
     }
     return r;
 }
+const within = (b, o) => o[0] <= b[0] && o[1] <= b[1] && b[2] <= o[2] && b[3] <= o[3];
 function markPicks() {
     $$('#picks .pk').forEach(b => {
         const on = !!ui.pick && b.dataset.part === ui.pick.part && (ui.pick.part !== 'line' || +b.dataset.i === ui.pick.index);
@@ -977,6 +1035,7 @@ const sizeStep = stepper(), spacingStep = stepper(), allStep = stepper();
 const ALIGNS = { left: ['left', 'Left'], center: ['center', 'Centered'], right: ['right', 'Right'] };
 // The steps of the letter spacing of a line, in parts of its size
 const LETTER_SPACINGS = [[-0.05, 'Narrow'], [0, 'Normal'], [0.1, 'Wide'], [0.2, 'Wider']];
+const TABLE_ROW = 'The table has its own lines';
 const letterSpacing = l => +l.letter_spacing || 0;
 // Another value, e.g. sent to the API, is named as the step nearest to it
 const letterSpacingName = v => LETTER_SPACINGS.reduce((a, b) => Math.abs(b[0] - v) < Math.abs(a[0] - v) ? b : a)[1];
@@ -1055,7 +1114,7 @@ export function renderToolbar() {
         <button type="button" class="tb" data-align title="Alignment: ${esc(al[1])}" aria-label="Alignment: ${esc(al[1])}">${icon(al[0])}</button>
         ${swatchHTML('data-lcolor', l.color, onTape(d), 'the line')}
         <span class="sep"></span>
-        <button type="button" class="tb${l.inverted || l.checkbox || l.caps || letterSpacing(l) || +l.line_spacing !== 100 ? ' dot' : ''}" data-more aria-expanded="false" title="More for this line" aria-label="More for this line">${icon('more')}</button>`;
+        <button type="button" class="tb${l.inverted || l.checkbox || l.caps || l.rule || l.box || (inPicture(d) && (l.outline || l.glow)) || letterSpacing(l) || +l.line_spacing !== 100 ? ' dot' : ''}" data-more aria-expanded="false" title="More for this line" aria-label="More for this line">${icon('more')}</button>`;
     $('[data-font]', bar).onclick = () => openFontMenu({
         owner: 'line', anchor: () => $('#ltb [data-font]'), label: `Font of line ${i + 1}`,
         state: () => { const m = S.edit.design.text[i], f = m && faceOf(m.font); return { family: m ? familyOf(m.font) : '', faces: [f] }; },
@@ -1093,8 +1152,8 @@ export function renderToolbar() {
     refreshFontMenu();
 }
 
-// "..." of a line: white on black, the to-do box, capitals, line and letter
-// spacing, removing it
+// "..." of a line: white on black, the to-do box, capitals, a line under it
+// and a box around it, line and letter spacing, removing it
 function lineMenu(btn, i) {
     const d = S.edit.design, l = d.text[i];
     const old = $('.line-menu');
@@ -1102,9 +1161,16 @@ function lineMenu(btn, i) {
     const el = document.createElement('div');
     el.className = 'menu line-menu';
     const spacing = +(l.line_spacing || 100);
+    // The server tells which lines are rows of a table; set before, they can be turned off
+    const row = ((ui.last && ui.last.rows) || []).includes(i);
+    const off = key => row && !l[key] ? ` disabled title="${esc(TABLE_ROW)}"` : '';
     el.innerHTML = `<button type="button" data-act="invert" class="${l.inverted ? 'on' : ''}">${icon('contrast')}<span>White on black</span>${l.inverted ? icon('check') : ''}</button>
         <button type="button" data-act="todo" class="${l.checkbox ? 'on' : ''}">${icon('todo')}<span>To-do box</span><small>in front</small>${l.checkbox ? icon('check') : ''}</button>
         <button type="button" data-act="caps" class="${l.caps ? 'on' : ''}">${icon('caps')}<span>All capitals</span>${l.caps ? icon('check') : ''}</button>
+        <button type="button" data-act="rule" class="${l.rule ? 'on' : ''}"${off('rule')}>${icon('rule')}<span>Line under it</span>${l.rule ? icon('check') : ''}</button>
+        <button type="button" data-act="box" class="${l.box ? 'on' : ''}"${off('box')}>${icon('box')}<span>Box around it</span>${l.box ? icon('check') : ''}</button>
+        ${inPicture(d) ? `<button type="button" data-act="outline" class="${l.outline ? 'on' : ''}">${icon('outline')}<span>Outline</span><small>stands out</small>${l.outline ? icon('check') : ''}</button>
+        <button type="button" data-act="glow" class="${l.glow ? 'on' : ''}">${icon('sun')}<span>Glow</span><small>stands out</small>${l.glow ? icon('check') : ''}</button>` : ''}
         <div class="mi">${icon('spacing')}<span>Line spacing</span><span class="az sm"><button type="button" class="azb" data-sp="-1" aria-label="Less">${icon('minus', '')}</button><span class="anum" data-spv>${esc(spacing)} %</span><button type="button" class="azb" data-sp="1" aria-label="More">${icon('plus', '')}</button></span></div>
         <div class="mi">${icon('tracking')}<span>Letter spacing</span><span class="az sm"><button type="button" class="azb" data-ls="-1" aria-label="Less">${icon('minus', '')}</button><span class="anum" data-lsv></span><button type="button" class="azb" data-ls="1" aria-label="More">${icon('plus', '')}</button></span></div>
         <button type="button" data-act="remove" class="danger"${d.text.length > 1 || String(l.text).length ? '' : ' disabled'}>${icon('trash')}<span>Remove the line</span></button>`;
@@ -1121,7 +1187,7 @@ function lineMenu(btn, i) {
         if (act === 'remove') {
             el.remove();
             document.removeEventListener('mousedown', close, true);
-            apply(x => { x.text.splice(i, 1); if (!x.text.length) x.text.push(L('', C.defaults.font_size, true)); }, { field: true });
+            apply(x => { const gone = x.text.splice(i, 1); if (!x.text.length) x.text.push(freshLine(gone)); }, { field: true });
             pick({ part: 'line', index: Math.max(0, i - 1) }, false);
             return;
         }
@@ -1130,6 +1196,7 @@ function lineMenu(btn, i) {
             if (act === 'invert') m.inverted = !m.inverted;
             if (act === 'todo') m.checkbox = !m.checkbox;
             if (act === 'caps') { if (m.caps) delete m.caps; else m.caps = true; }
+            if (act === 'outline' || act === 'glow' || act === 'rule' || act === 'box') { if (m[act]) delete m[act]; else m[act] = true; }
         });
         again();
     });
@@ -1229,6 +1296,7 @@ export function renderAdvanced() {
                 <button type="button" class="tb${d.mirror === '1' ? ' on' : ''}" data-mirror aria-pressed="${d.mirror === '1'}" title="Mirrored, to be read through clear tape behind glass" aria-label="Mirrored">${icon('mirror')}</button></span>
             <span class="k${room ? '' : ' off'}">Position</span>${seg('valign', [['top', icon('vtop'), 'Top', !room], ['center', icon('vpos'), 'Middle', !room], ['bottom', icon('vbottom'), 'Bottom', !room]], verticalAlign(d), room ? '' : ` title="${esc(NO_ROOM)}"`)}
             <span class="k">Long lines</span>${seg('long', [['shrink', 'Shrink', 'Smaller where they do not fit'], ['wrap', 'Wrap', why || 'Wrapped into several lines', !!why], ['keep', 'Keep size', 'The lines keep their size, also where they do not fit']], longLines)}
+            <span class="k">Table</span><span class="row"><button type="button" class="auto${d.table === '1' ? ' on' : ''}" data-table aria-pressed="${d.table === '1'}">${d.table === '1' ? 'On' : 'Off'}</button><small>lines with | between cells</small></span>
             <span class="k">Frame</span><span class="row wrap">${seg('frame', [['none', 'None'], ['square', 'Square'], ['rounded', 'Rounded']], frame)}${frame !== 'none' ? swatchHTML('data-fcolor', d.border_color, onTape(d), 'the frame') : ''}<button type="button" class="custom${frameMore ? ' on' : ''}" data-fcustom aria-expanded="${!!frameMore}">Custom</button></span>
             ${frameMore ? `<span class="k"></span><span class="mm4 frame4">${FRAME_KEYS.map(([k, n]) => `<label${k === 'border_roundness' && frame !== 'rounded' ? ' class="off" title="Only for rounded frames"' : ''}><small>${esc(n)}</small><input class="in num" type="number" min="${k === 'border_thickness' ? '0.1' : '0'}" max="${k === 'border_thickness' ? '5' : '20'}" step="${k === 'border_thickness' ? '0.1' : '0.5'}" data-fk="${esc(k)}" value="${esc(dotsToMm(d[k], dpi))}"${k === 'border_roundness' && frame !== 'rounded' ? ' disabled' : ''} aria-label="${esc(n)} of the frame in mm"></label>`).join('')}<small class="unit">mm</small></span>
             <span class="k"></span><small class="muted fnote">Sides, top and bottom: the distance from the edge of the label. The margins grow so that the text stays inside.</small>` : ''}
@@ -1267,6 +1335,7 @@ export function renderAdvanced() {
     $('[data-auto]', box).onclick = () => apply(x => setTextFit(x, textFit(x) === 'fill' ? 'shrink' : 'fill'));
     $$('[data-dir]', box).forEach(b => b.onclick = () => apply(x => setRunsAlong(x, b.dataset.dir === 'along')));
     $('[data-mirror]', box).onclick = () => apply(x => { x.mirror = x.mirror === '1' ? '0' : '1'; });
+    $('[data-table]', box).onclick = () => apply(x => { x.table = x.table === '1' ? '0' : '1'; });
     $$('[data-valign]', box).forEach(b => b.onclick = () => apply(x => { x.vertical_align = b.dataset.valign; }));
     $$('[data-long]', box).forEach(b => b.onclick = () => apply(x => {
         if (b.dataset.long === 'wrap') { x.text_wrap = '1'; return; }
