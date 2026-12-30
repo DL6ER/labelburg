@@ -943,16 +943,12 @@ def test_printers_are_closed_while_a_query_is_collected(host, monkeypatch):
     assert usbip._printers == {} and query.dev.broken
 
 
-def test_closed_host_leaves_no_thread_running():
-    before = set(threading.enumerate())
-    host = FakeHost(SharedDevice())
-    FakeQL(host.devices[0])
-    usb.query_status(host.address())
-    host.close()
-    deadline = time.monotonic() + 5
-    while (left := set(threading.enumerate()) - before) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert left == set()
+def test_printers_are_closed_while_another_thread_lets_the_last_one_go():
+    class Emptied(dict):
+        def __len__(self):
+            # As it was before the other thread took it out
+            return 1
+    close_shared(Emptied())
 
 
 def test_connection_that_failed_is_let_go_once_released(host):

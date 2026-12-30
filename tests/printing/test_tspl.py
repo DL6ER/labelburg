@@ -18,7 +18,7 @@ from app.labeldesigner import adding, snmp
 from app.labeldesigner.drivers import backends, devices, diecut, progress, reach, tspl, zpl
 from app.labeldesigner.drivers.brother import network as brother_network
 from app.labeldesigner.drivers.tspl import protocol
-from tests.helpers import make_client, outcome, without_status
+from tests.helpers import make_client, outcome, stop_serving, without_status
 from tests.printing.test_adding import connections, identity, print_port  # noqa: F401
 from tests.printing.test_ipp import fake_printer, response  # noqa: F401
 from tests.printing.test_snmp import agent  # noqa: F401
@@ -140,7 +140,7 @@ class FakeNetworkTspl(FakeTspl):
                         conn.sendall(answer)
 
     def close(self):
-        self.server.close()
+        stop_serving(self.server)
 
 
 @pytest.fixture

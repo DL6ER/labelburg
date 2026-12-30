@@ -28,7 +28,7 @@ from app.labeldesigner.drivers.brother import usb
 from app.labeldesigner.drivers.vc500w import image as vc_image
 from app.labeldesigner.drivers.vc500w import protocol as vc500w
 from app.labeldesigner.drivers.vc500w import status as vc_status
-from tests.helpers import Answering, _on_paper, as_sent, make_client, near_sent, outcome, sent_colors, within
+from tests.helpers import Answering, _on_paper, as_sent, make_client, near_sent, outcome, sent_colors, stop_serving, within
 from tests.printing.usbip_host import VC500W_ID, FakeHost, SharedDevice
 
 CONFIG = b'''<?xml version="1.0" encoding="UTF-8"?>
@@ -132,6 +132,7 @@ class FakeVC500W:
         else:
             self.server = socket.create_server(('127.0.0.1', 0))
             self.target, self.port = '127.0.0.1', self.server.getsockname()[1]
+            self.connections = []
             threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self):
@@ -140,6 +141,7 @@ class FakeVC500W:
                 connection, _ = self.server.accept()
             except OSError:
                 return
+            self.connections.append(connection)
             threading.Thread(target=self._handle, args=(connection,), daemon=True).start()
 
     def _handle(self, connection):
@@ -235,7 +237,7 @@ class FakeVC500W:
                 pass
             self._thread.join(5)
         elif hasattr(self, 'server'):
-            self.server.close()
+            stop_serving(self.server, *self.connections)
         elif self._slave >= 0:
             # That hangs up the pty: its thread stops reading and closes the
             # other end itself, a later fake may get the descriptor only then

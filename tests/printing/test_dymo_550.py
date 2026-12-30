@@ -14,7 +14,7 @@ import pytest
 from app.labeldesigner import drivers
 from app.labeldesigner.drivers import devices, dymo
 from app.labeldesigner.drivers.dymo import lw5, protocol
-from tests.helpers import make_client, outcome
+from tests.helpers import make_client, outcome, stop_serving
 from tests.printing.test_dymo import _Label
 from tests.printing.test_usb_jobs import Clock
 
@@ -538,7 +538,7 @@ class FakeNetworkLw5(Lw5):
                         conn.sendall(reply[10:])
 
     def close(self):
-        self.server.close()
+        stop_serving(self.server)
 
 
 @pytest.fixture

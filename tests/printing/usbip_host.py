@@ -10,6 +10,7 @@ import threading
 import time
 
 from app.labeldesigner.drivers import usbip
+from tests.helpers import stop_serving
 
 QL1100_ID = 'MFG:Brother;CMD:PT-CBP;MDL:QL-1100;CLS:PRINTER;CID:Brother LabelPrinter TypeD;'
 VC500W_ID = 'MFG:Brother;MDL:VC-500W;CID:Brother_VC-500W;CMD:LABEL;CLS:PRINTER;SN:000000000000000'
@@ -198,19 +199,8 @@ class FakeHost:
         return _answer(seqnum, -32)
 
     def close(self):
-        # The server too: closing it does not wake the thread in accept(). The
-        # devices last, the printers behind them end with the host.
-        for each in (self.server, *self.connections, *(device._host_end for device in self.devices)):
-            _shut_down(each)
-        self.server.close()
-
-
-def _shut_down(sock):
-    try:
-        sock.shutdown(socket.SHUT_RDWR)
-    except OSError:
-        # Closed or shut down before
-        pass
+        # The devices last, the printers behind them end with the host
+        stop_serving(self.server, *self.connections, *(device._host_end for device in self.devices))
 
 
 def _answer(seqnum, status, data=b'', length=None):
@@ -274,5 +264,4 @@ class TricklingHost:
 
     def close(self):
         self.closed.set()
-        _shut_down(self.server)
-        self.server.close()
+        stop_serving(self.server)

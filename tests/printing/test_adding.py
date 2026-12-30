@@ -14,7 +14,7 @@ from app.labeldesigner.drivers import canonical, for_model, ipp as other, reach,
 from app.labeldesigner.drivers.brother import network
 from app.labeldesigner.drivers.vc500w import protocol as vc500w
 from config import Config
-from tests.helpers import within
+from tests.helpers import stop_serving, within
 from tests.printing.test_ipp import attribute, fake_printer, fixture, response  # noqa: F401
 from tests.printing.test_other_printer import FakePrinter, printer_attributes
 from tests.printing.test_reach import names  # noqa: F401
@@ -302,6 +302,7 @@ def test_host_alone_that_does_not_speak_usbip_is_asked_on_the_network(fake_print
                     connection.sendall(b'HTTP/1.1 400 Bad Request\r\n\r\n')
         threading.Thread(target=answer, daemon=True).start()
         found = adding.identify('127.0.0.1', 'local')
+        stop_serving(other)
     assert (found['address'], found['model']) == ('tcp://127.0.0.1', 'QL-810W')
 
 
@@ -434,12 +435,7 @@ class PrintPort:
                     pass
 
     def close(self):
-        # Wakes the accept() waiting, it would keep the port open
-        try:
-            self.server.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        self.server.close()
+        stop_serving(self.server)
 
 
 @pytest.fixture

@@ -3,6 +3,7 @@ import ipaddress
 import os
 import socket
 import threading
+import time
 
 import pytest
 
@@ -13,7 +14,7 @@ from app.labeldesigner.drivers import escpos as escpos_driver
 from app.labeldesigner.drivers.escpos import protocol as escpos
 from app.labeldesigner.drivers.phomemo import protocol as phomemo
 
-from tests.helpers import close_shared, search_ended
+from tests.helpers import close_shared, search_ended, threads_of_tests
 from tests.isolation import isolate
 
 
@@ -30,6 +31,18 @@ def no_print_store():
         patch.setattr(print_store, 'ENABLED', False)
         yield
     assert [os.path.exists(path) for path in kept] == before, 'A test kept print jobs in the labels of the working tree'
+
+
+@pytest.fixture(autouse=True)
+def no_thread_left():
+    """The fakes of a test end with it: a thread still serving one would hold
+    its port and could reach into the next test."""
+    before = set(threading.enumerate())
+    yield
+    deadline = time.monotonic() + 5
+    while (left := threads_of_tests(before)) and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert left == [], 'A thread outlived the test'
 
 
 @pytest.fixture(autouse=True)
@@ -81,7 +94,7 @@ def printer_output(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_known_printers(monkeypatch):
+def no_known_printers(monkeypatch, no_thread_left):
     # What one test found stays out of the next
     monkeypatch.setattr(printer, '_bluetooth_thread', None)
     monkeypatch.setattr(printer, '_cached_printers', [])
@@ -127,6 +140,9 @@ def no_known_printers(monkeypatch):
     monkeypatch.setattr(bluetooth, '_read', None)
     monkeypatch.setattr(bluetooth, '_told_unreadable', False)
     yield
+    # The links to its Bluetooth printers are closed, before no_thread_left looks
+    for link in list(transports._kept.values()):
+        link.close()
     # A search on Bluetooth the test started ended with it, before monkeypatch forgets it
     search = printer._bluetooth_thread
     search_ended()
