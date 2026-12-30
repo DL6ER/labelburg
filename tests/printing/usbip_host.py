@@ -229,6 +229,7 @@ class TricklingHost:
         self.closed = threading.Event()
         self.server = socket.create_server(('127.0.0.1', 0))
         self.port = self.server.getsockname()[1]
+        self.connections = []
         threading.Thread(target=self._serve, daemon=True).start()
 
     def address(self):
@@ -240,6 +241,7 @@ class TricklingHost:
                 connection, _ = self.server.accept()
             except OSError:
                 return
+            self.connections.append(connection)
             threading.Thread(target=self._answer, args=(connection,), daemon=True).start()
 
     def _answer(self, connection):
@@ -264,4 +266,4 @@ class TricklingHost:
 
     def close(self):
         self.closed.set()
-        stop_serving(self.server)
+        stop_serving(self.server, *self.connections)

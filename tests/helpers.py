@@ -364,6 +364,14 @@ def threads_of_tests(before: set) -> list:
             if thread not in before and of_tests(getattr(thread, '_target', None))]
 
 
+def threads_left(before: set, timeout: float = 5) -> list:
+    """Those of threads_of_tests() that do not end within timeout seconds."""
+    deadline = time.monotonic() + timeout
+    while (left := threads_of_tests(before)) and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return left
+
+
 def search_ended(timeout: float = 5, started: bool = False):
     """Waits for a search on Bluetooth a test left running, see
     printer._bluetooth_thread; with started, one that must have started and

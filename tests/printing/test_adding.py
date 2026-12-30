@@ -416,7 +416,7 @@ class PrintPort:
     def __init__(self):
         self.server = socket.create_server(('127.0.0.1', 0))
         self.port = self.server.getsockname()[1]
-        self.taken, self.received = 0, b''
+        self.taken, self.received, self.connections = 0, b'', []
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self):
@@ -425,6 +425,7 @@ class PrintPort:
                 connection, _ = self.server.accept()
             except OSError:
                 return
+            self.connections.append(connection)
             with connection:
                 self.taken += 1
                 connection.settimeout(1)
@@ -435,7 +436,7 @@ class PrintPort:
                     pass
 
     def close(self):
-        stop_serving(self.server)
+        stop_serving(self.server, *self.connections)
 
 
 @pytest.fixture

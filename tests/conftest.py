@@ -3,7 +3,6 @@ import ipaddress
 import os
 import socket
 import threading
-import time
 
 import pytest
 
@@ -14,7 +13,7 @@ from app.labeldesigner.drivers import escpos as escpos_driver
 from app.labeldesigner.drivers.escpos import protocol as escpos
 from app.labeldesigner.drivers.phomemo import protocol as phomemo
 
-from tests.helpers import close_shared, search_ended, threads_of_tests
+from tests.helpers import close_shared, search_ended, threads_left
 from tests.isolation import isolate
 
 
@@ -39,10 +38,7 @@ def no_thread_left():
     its port and could reach into the next test."""
     before = set(threading.enumerate())
     yield
-    deadline = time.monotonic() + 5
-    while (left := threads_of_tests(before)) and time.monotonic() < deadline:
-        time.sleep(0.005)
-    assert left == [], 'A thread outlived the test'
+    assert threads_left(before) == [], 'A thread outlived the test'
 
 
 @pytest.fixture(autouse=True)
@@ -150,7 +146,7 @@ def no_known_printers(monkeypatch, no_thread_left):
 
 
 @pytest.fixture(autouse=True)
-def shared_printers(monkeypatch):
+def shared_printers(monkeypatch, no_known_printers):
     # Printers shared over USB/IP stay imported, each test begins without any
     printers = {}
     monkeypatch.setattr(usbip, '_printers', printers)
@@ -162,9 +158,11 @@ def shared_printers(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def jobs_end_before_the_answer(request, monkeypatch):
+def jobs_end_before_the_answer(request, monkeypatch, only_this_host, shared_printers):
     """A print request is answered once its job ended, so that a test reads
-    what was printed right after it. Tests of the queue itself use queued."""
+    what was printed right after it. Tests of the queue itself use queued.
+    After the fixtures it names, so that a job still running ends before
+    they close its printer and look for what the test left."""
     print_queue.reset()
     if 'queued' not in request.fixturenames:
         add = print_queue.add
