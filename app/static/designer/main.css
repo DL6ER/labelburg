@@ -219,9 +219,9 @@ small, .small { font-size: 12px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 /* Tape in its colors has an edge, e.g. black tape on the dark stage. Clear
    tape shows the stage, behind print that would vanish on it a backdrop. */
-.labelbox.taped .paper, .labelbox.taped .lead { box-shadow: 0 0 0 1px var(--line-2), 0 10px 24px rgba(16, 24, 40, .12); }
-.labelbox.clear .paper, .labelbox.clear .lead { background: var(--under-clear); }
-.labelbox.clear.light-ink .paper, .labelbox.clear.light-ink .lead { background: var(--under-clear-light); }
+.labelbox.taped .paper, .labelbox.taped .lead, .labelbox.taped .trail { box-shadow: 0 0 0 1px var(--line-2), 0 10px 24px rgba(16, 24, 40, .12); }
+.labelbox.clear .paper, .labelbox.clear .lead, .labelbox.clear .trail { background: var(--under-clear); }
+.labelbox.clear.light-ink .paper, .labelbox.clear.light-ink .lead, .labelbox.clear.light-ink .trail { background: var(--under-clear-light); }
 /* The printer: its body with the state light, its
    name and the slot the label comes out of, below the label where the top
    leaves first, above it where the bottom does, beside labels along the tape */
@@ -251,6 +251,11 @@ small, .small { font-size: 12px; }
 .from-top .lead { order: 2; border-radius: 0 0 4px 4px; border-bottom: 0; border-top: 1px dashed rgba(0, 0, 0, .18); }
 .side .lead { order: 2; border-radius: 0 4px 4px 0; border-bottom: 0; border-left: 1px dashed rgba(0, 0, 0, .18); }
 .side.back .lead { order: 0; border-radius: 4px 0 0 4px; border-left: 0; border-right: 1px dashed rgba(0, 0, 0, .18); }
+/* The blank paper at the other end, still in the printer's slot */
+.trail { position: relative; z-index: 1; order: 2; background: var(--tape, #fff); border-radius: 0 0 4px 4px; border-top: 1px dashed rgba(0, 0, 0, .18); box-shadow: 0 10px 24px rgba(16, 24, 40, .12); }
+.from-top .trail { order: 0; border-radius: 4px 4px 0 0; border-top: 0; border-bottom: 1px dashed rgba(0, 0, 0, .18); }
+.side .trail { order: 0; border-radius: 4px 0 0 4px; border-top: 0; border-right: 1px dashed rgba(0, 0, 0, .18); }
+.side.back .trail { order: 2; border-radius: 0 4px 4px 0; border-right: 0; border-left: 1px dashed rgba(0, 0, 0, .18); }
 .cutmark { position: absolute; z-index: 2; color: #8a939d; }
 .cutmark.h { border-top: 2px dashed #9aa3ac; }
 .cutmark.v { border-left: 2px dashed #9aa3ac; }

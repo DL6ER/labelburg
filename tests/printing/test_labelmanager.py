@@ -1042,6 +1042,14 @@ def test_capabilities():
     assert [labelmanager.DRIVER.print_speed(model, True, False)[0] for model in labelmanager.MODELS] == [12, 15, 12, 10, 10]
 
 
+@pytest.mark.parametrize('model', labelmanager.MODELS)
+def test_a_label_is_cut_with_as_much_blank_tape_after_it_as_before_it(model):
+    caps = labelmanager.DRIVER.capabilities(model)
+    assert caps['trail_mm'] == caps['lead_mm'] > 0
+    # Both are fed after the label, the one before it is that of the label before
+    assert caps['lead_mm'] + caps['trail_mm'] == pytest.approx(labelmanager.FEED[model] * 25.4 / labelmanager.DPI, abs=0.1)
+
+
 def test_capabilities_of_a_duo():
     caps = labelmanager.DRIVER.capabilities(DUO)
     # Its automatic cutter is 61 rows of 180 dpi after its head

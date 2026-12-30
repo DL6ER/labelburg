@@ -3,6 +3,8 @@ leaves the printer, its length as cut, the large preview, the tape line, the
 blanks to fill in, renaming a label, the steps to undo, and printing on
 another printer than the one chosen."""
 import json
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 import pytest
 
@@ -35,6 +37,60 @@ def rects(page, *sels):
 
 def overlap(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def demo_model(page, server, model, **settings):
+    """The demo printer prints as model, the page loaded again."""
+    for name, value in {'demo_model': model, **settings}.items():
+        with urlopen(f'{server}/labeldesigner/api/settings', urlencode({'printer': 'simulation', name: value}).encode()) as r:
+            assert json.load(r)['success']
+    page.goto(server + '/labeldesigner/')
+    page.wait_for_selector('#field .ln')
+    wait_for_preview(page)
+
+
+def printed_mm(page, dpi, side):
+    """The length of the print of the preview along the tape."""
+    width, height = page.evaluate("() => { const i = document.querySelector('#labelImg'); return [i.naturalWidth, i.naturalHeight]; }")
+    return round((width if side else height) / dpi * 25.4)
+
+
+@pytest.mark.parametrize('model, label_size, blank', [
+    ('DYMO/LabelManager-PnP', 'd1-12', 8.1), ('DYMO/LabelManager-PC-II', 'd1-12-pc2', 8.1), ('DYMO/LabelWriter-450-Duo-Tape', 'd1-12-duo', 8.6)])
+@pytest.mark.parametrize('leaves_first', ['top', 'bottom'])
+@pytest.mark.parametrize('side', [True, False])
+def test_a_tape_label_is_shown_with_the_blank_tape_at_both_ends(designer, server, model, label_size, blank, leaves_first, side):  # noqa: F811
+    demo_model(designer, server, model, label_size=label_size, leaves_first=leaves_first)
+    type_label(designer, 'Garden tools')
+    if designer.evaluate("() => document.querySelector('#center').classList.contains('side')") != side:
+        designer.click('#advBtn')
+        changed_preview(designer, lambda: designer.click(f'#adv [data-dir="{"along" if side else "across"}"]'))
+        # The panel moves the stage, which stands still once it is closed
+        designer.click('#advBtn')
+        wait_for_preview(designer)
+    assert designer.evaluate("() => document.querySelector('#center').classList.contains('side')") == side
+    assert [designer.get_attribute(end, 'title') for end in ('#lead', '#trail')] == [f'Blank paper, {blank} mm'] * 2
+    # The length as cut has both, without the rounding errors of a sum
+    assert designer.inner_text('#dimL b') == f'{round(printed_mm(designer, 180, side) + 2 * blank, 1):g} mm'
+    lead, paper, trail, length, printer = rects(designer, '#lead', '#paper', '#trail', '#dimL', '#vslot' if side else '#slot')
+    start, end = (0, 2) if side else (1, 3)
+    # The end that leaves first is away from the printer, the other one in it
+    order = sorted((lead, paper, trail, printer), key=lambda r: r[start])
+    assert order in ([printer, trail, paper, lead], [lead, paper, trail, printer])
+    assert trail[end] - trail[start] == pytest.approx(lead[end] - lead[start], abs=1)
+    # The bar of the length spans all three
+    assert (length[start], length[end]) == (pytest.approx(min(lead[start], trail[start]), abs=1.5),
+                                            pytest.approx(max(lead[end], trail[end]), abs=1.5))
+
+
+def test_a_receipt_is_cut_right_after_its_print(designer, server):  # noqa: F811
+    demo_model(designer, server, 'Epson/ESC-POS', label_size='escpos80')
+    type_label(designer, 'Milk')
+    assert designer.is_visible('#lead') and designer.is_hidden('#trail')
+    # Nor has a printer that feeds none
+    demo_model(designer, server, 'QL-800', label_size='62')
+    type_label(designer, 'Milk')
+    assert designer.is_hidden('#lead') and designer.is_hidden('#trail')
 
 
 def test_how_the_label_leaves_the_printer(editor):  # noqa: F811
