@@ -1461,7 +1461,7 @@ class FakeQL810W(FakeQL):
 def test_switch_off_is_told_to_a_shared_printer():
     # e.g. a QL-810W with its Wi-Fi off on a USB/IP host: its status first, then the setting, asked back
     shared = FakeHost(SharedDevice(product=0x209C, device_id='MFG:Brother;CMD:PT-CBP;MDL:QL-810W;CLS:PRINTER;'))
-    sent = (b'\x1biS\x1b@\x1bia\x01\x1biUA\x00\x00\x01\x1b~S\x1bia\xff'
+    sent = (b'\x1biS\x1b@\x1bia\x01\x1biUA\x00\x00\x01\x1biUA\x02\x00\x00\x1b~S\x1bia\xff'
             b'\x1b@\x1bia\x01\x1biUA\x01\x00\x1bia\xff')
     try:
         ql = FakeQL810W(shared.devices[0])

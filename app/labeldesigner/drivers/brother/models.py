@@ -204,9 +204,6 @@ SWITCH_OFF_MODELS = {'QL-700': '', 'QL-800': '', 'QL-810W': 'wifi', 'QL-820NWB':
 # Of a timer each for the AC adapter and the battery, that of the AC adapter
 # told; they take 10 to 60 minutes, a QL-810W ignores never
 TWO_TIMERS = ('QL-810W', 'QL-820NWB')
-# Told a setting alone and not asked, as users sent it (brother_ql issue 50):
-# Brother's Printer Setting Tool 1.3.5 has no QL-700
-TOLD_ALONE = ('QL-700',)
 # Not found on Bluetooth by name, Brother's guides name none
 UNNAMED_ON_BLUETOOTH = ('PT-E310BT', 'PT-E560BT')
 

@@ -1,8 +1,10 @@
 """When a Brother QL-700 or a printer of the QL-800 family switches itself off
 unused: a setting of the printer, told to it as it is chosen and asked back, as
-Brother's Printer Setting Tool does: ESC i U A 00 n with n in 10 minutes, of a
-QL-810W or QL-820NWB ESC i U A 00 00 n for the timer of its AC adapter."""
+Brother's Printer Setting Tool does, and for a QL-700 the utility of its driver:
+ESC i U A 00 n with n in 10 minutes, of a QL-810W or QL-820NWB ESC i U A 00 00 n
+for the timer of its AC adapter, followed by ESC i U A 02 00 00."""
 import contextlib
+import dataclasses
 import errno
 import time
 from types import SimpleNamespace
@@ -12,7 +14,7 @@ import pytest
 from app.labeldesigner import printer, printer_settings, refusals
 from app.labeldesigner.drivers import backends, devices, transports, usbip
 from app.labeldesigner.drivers.base import SWITCH_OFF_NOT_TAKEN, SWITCH_OFF_UNSURE
-from app.labeldesigner.drivers.brother import DRIVER, network, usb
+from app.labeldesigner.drivers.brother import DRIVER, commands, network, usb
 from app.labeldesigner.drivers.brother.models import MODELS
 from tests.helpers import make_client, within, without_status
 from tests.printing.test_usb_jobs import ERROR, PHASE_CHANGE, PRINTING, REPLY, WAITING, status
@@ -30,11 +32,12 @@ TWO_TIMERS = ('QL-810W', 'QL-820NWB')
 def told(n, model='QL-800'):
     """What a printer of the model is sent to switch off after n times 10
     minutes, 0 never, and to tell what it holds then, as Brother's Printer
-    Setting Tool sends it; a QL-700 is sent the setting alone."""
-    timer = b'\x00' if model in TWO_TIMERS else b''
+    Setting Tool sends it, a QL-700 as the utility of its driver."""
     if model == 'QL-700':
-        return [b'\x1biUA\x00' + bytes([n])]
-    return [START, b'\x1biUA\x00' + timer + bytes([n]), SET_END, START, b'\x1biUA\x01' + timer, ASKED_END]
+        return [b'\x1bia\x01', b'\x1biUA\x00' + bytes([n]), b'\x1bia\x01', b'\x1biUA\x01']
+    if model in TWO_TIMERS:
+        return [START, b'\x1biUA\x00\x00' + bytes([n]) + b'\x1biUA\x02\x00\x00', SET_END, START, b'\x1biUA\x01\x00', ASKED_END]
+    return [START, b'\x1biUA\x00' + bytes([n]), SET_END, START, b'\x1biUA\x01', ASKED_END]
 
 
 def report(n, codes=(0x34, 0x38)):
@@ -70,7 +73,7 @@ def written(monkeypatch):
     """What the printer was sent on USB, its status requests answered, and
     anything sent on the network."""
     sent = Sent()
-    monkeypatch.setattr(usb, 'SETTLED', 0.02)
+    monkeypatch.setattr(usb, 'setting_frame', lambda model: dataclasses.replace(commands.setting_frame(model), settled=0.02))
 
     class Backend:
         def __init__(self, device_specifier):
@@ -91,7 +94,7 @@ def written(monkeypatch):
             if data == SET_END:
                 self.replies += sent.after
             if data.startswith(b'\x1biUA\x00') and sent.takes:
-                sent.held = data[-1]
+                sent.held = data.removesuffix(b'\x1biUA\x02\x00\x00')[-1]
             elif data.startswith(b'\x1biUA\x01'):
                 self.asked = True
                 self.replies += sent.late + [report(sent.held, sent.codes)] * sent.answers
@@ -231,8 +234,8 @@ def test_demo_printer_keeps_switch_off_and_tells_nothing(tmp_path, written):
 
 
 @pytest.mark.parametrize('model, tell, ask', [('QL-800', b'\x1b\x69\x55\x41\x00\x03', b'\x1b\x69\x55\x41\x01'),
-                                              ('QL-810W', b'\x1b\x69\x55\x41\x00\x00\x03', b'\x1b\x69\x55\x41\x01\x00'),
-                                              ('QL-820NWB', b'\x1b\x69\x55\x41\x00\x00\x03', b'\x1b\x69\x55\x41\x01\x00')])
+                                              ('QL-810W', b'\x1b\x69\x55\x41\x00\x00\x03\x1b\x69\x55\x41\x02\x00\x00', b'\x1b\x69\x55\x41\x01\x00'),
+                                              ('QL-820NWB', b'\x1b\x69\x55\x41\x00\x00\x03\x1b\x69\x55\x41\x02\x00\x00', b'\x1b\x69\x55\x41\x01\x00')])
 def test_switch_off_is_told_and_asked_back_as_brothers_tool_does(tmp_path, written, model, tell, ask):
     # Each after ESC @ and raster mode, ended so that the printer waits for no job
     # (Printer Setting Tool 1.3.5); the QL-810W and QL-820NWB name the timer of the AC adapter
@@ -243,12 +246,38 @@ def test_switch_off_is_told_and_asked_back_as_brothers_tool_does(tmp_path, writt
                              b'\x1b\x40\x1b\x69\x61\x01', ask, b'\x1b\x69\x61\xff']
 
 
-def test_a_ql_700_is_told_the_setting_alone(tmp_path, written):
-    # As users sent it (brother_ql issue 50): it takes no raster mode, ESC i a, and is not asked
-    written.codes, written.takes = (MODELS['QL-700'].series_code, MODELS['QL-700'].model_code), False
+@pytest.mark.parametrize('value, n', [('never', 0), ('30', 3)])
+def test_a_ql_700_is_told_and_asked_back_as_the_utility_of_its_driver_does(tmp_path, written, value, n):
+    # Raster mode before, neither ESC @, ESC ~ S nor ESC i a FF
+    written.codes = (MODELS['QL-700'].series_code, MODELS['QL-700'].model_code)
     client = make_client(tmp_path, empty_repo=True, model='QL-700', printer=USB)
-    assert settings(client, USB, 'QL-700', switch_off='never').status_code == 200
-    assert written == [(USB, b'\x1b\x69\x55\x41\x00\x00'), (USB, 'closed')]
+    assert settings(client, USB, 'QL-700', switch_off=value).status_code == 200
+    assert data(written) == [b'\x1b\x69\x61\x01', b'\x1b\x69\x55\x41\x00' + bytes([n]), b'\x1b\x69\x61\x01', b'\x1b\x69\x55\x41\x01']
+
+
+def test_a_ql_700_that_holds_another_did_not_take_it_and_one_that_does_not_answer_keeps_it(monkeypatch, written):
+    monkeypatch.setattr(usb, 'SETTING_WAIT', 0.05)
+    written.codes, written.takes = (MODELS['QL-700'].series_code, MODELS['QL-700'].model_code), False
+    with pytest.raises(devices.Refused, match=SWITCH_OFF_NOT_TAKEN):
+        DRIVER.switch_off(USB, 'QL-700', 10)
+    written.answers = False
+    DRIVER.switch_off(USB, 'QL-700', 10)
+    assert data(written) == told(1, 'QL-700') * 2
+
+
+def test_a_ql_700_may_hold_a_setting_whose_write_failed(written):
+    # Nothing it is sent after keeps the setting, as ESC ~ S does on the others
+    written.codes = (MODELS['QL-700'].series_code, MODELS['QL-700'].model_code)
+    written.fails = {told(1, 'QL-700')[1]: TimeoutError('not sent')}
+    with pytest.raises(devices.Refused, match=SWITCH_OFF_UNSURE):
+        DRIVER.switch_off(USB, 'QL-700', 10)
+    assert data(written) == told(1, 'QL-700')[:2]
+    # Raster mode alone sets nothing
+    written.clear()
+    written.fails = {told(1, 'QL-700')[0]: TimeoutError('not sent')}
+    with pytest.raises(TimeoutError):
+        DRIVER.switch_off(USB, 'QL-700', 10)
+    assert data(written) == told(1, 'QL-700')[:1]
 
 
 @pytest.mark.parametrize('model', TWO_TIMERS)
@@ -376,7 +405,7 @@ def test_switch_off_waits_for_the_answer_of_the_printer(monkeypatch):
 
 
 def test_switch_off_asks_a_printer_that_keeps_talking_after_a_while(monkeypatch):
-    # Not silent for usb.SETTLED, e.g. one that tells phase changes
+    # Not silent long enough to be asked, e.g. one that tells phase changes
     reads = []
 
     class Backend:
