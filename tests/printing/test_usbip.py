@@ -939,6 +939,20 @@ def test_connection_that_failed_is_let_go_once_released(host):
     assert usbip.key(host.address()) not in usbip._printers
 
 
+def test_printer_taken_out_while_it_is_let_go(host, monkeypatch):
+    # Python may collect a query of the printer in between, which lets it go too
+    class Collecting(dict):
+        def get(self, name, default=None):
+            found = super().get(name, default)
+            self.clear()
+            return found
+    printer_ = usbip.connect(host.address())
+    name = usbip.key(host.address())
+    monkeypatch.setattr(usbip, '_printers', Collecting({name: printer_}))
+    usbip._let_go(name, printer_)
+    assert name in usbip._released and printer_.broken
+
+
 def test_answer_between_queries_is_kept(host):
     # One read stays submitted: what the printer sends meanwhile is not lost
     shared = usbip.connect(host.address())
