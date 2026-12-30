@@ -240,12 +240,12 @@ def moves(size_id: str, tape: Tape) -> bool:
     on the printer's size of the same paper, see same_paper(), on an office
     printer else on its sheet, see _onto_sheet(). One of the size of the
     tape only takes its name, one for black and red keeps it where the
-    printer cannot tell whether its roll has red."""
+    printer prints it and cannot tell whether its roll has red."""
     if size_id not in SIZES:
         return False
     if not tape.known:
         return same_paper(size_id, tape.model) != size_id or _onto_sheet(size_id, tape)
-    return size_id != tape.id and not (tape.red_unknown and fits(size_id, tape))
+    return size_id != tape.id and not (tape.red_unknown and fits(size_id, tape) and not label_size_problem(size_id, tape.model))
 
 
 def placed(size_id: str, tape: Tape) -> bool:
