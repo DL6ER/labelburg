@@ -5,6 +5,7 @@ import pytest
 
 from app.labeldesigner import drivers
 from app.labeldesigner import tape
+from app.labeldesigner.label_names import label_size_problem
 from app.labeldesigner.tape import Tape
 
 
@@ -17,6 +18,29 @@ def test_dk_and_tze_tape_of_one_size_are_told_apart_by_the_model():
     assert tape.detect(reported('QL-800', 62, red_roll=False), '', '62') == Tape('62', assumed=False)
     # Without red_roll a QL-800 cannot tell whether its roll has red
     assert tape.detect(reported('QL-800', 62), '', '62').red_unknown
+
+
+def test_a_label_the_printer_cannot_print_goes_on_its_tape_of_the_same_paper():
+    # Black and red prints in black where the printer has no red
+    t = tape.detect(reported('QL-1100', 62), '', '62')
+    assert (t.id, t.red_unknown) == ('62', True)
+    assert tape.on_tape({'label_size': '62red', 'orientation': 'standard'}, t) == {'label_size': '62', 'orientation': 'standard'}
+    # A QL-800 that cannot tell whether its roll has red keeps it
+    assert not tape.moves('62red', tape.detect(reported('QL-800', 62), '', '62'))
+    # "103" is a size of the QL-1100, not of the QL-1050
+    for model, moved in (('QL-1100', False), ('QL-1050', True)):
+        t = tape.detect(reported(model, 104), '', '62')
+        assert (t.id, t.red_unknown, tape.moves('103', t)) == ('104', True, moved)
+
+
+@pytest.mark.parametrize('model', drivers.MODELS)
+def test_a_label_left_on_a_tape_of_its_size_can_be_printed(model):
+    # Also where the printer cannot tell whether its roll has red
+    for size in tape.takes(model):
+        t = Tape(size, assumed=False, red_unknown=True, model=model)
+        for other in tape.SIZES:
+            if tape.fits(other, t) and not tape.moves(other, t):
+                assert label_size_problem(other, model) == '', (other, size)
 
 
 def test_tape_the_printer_reports_wins_over_one_set_by_hand():
