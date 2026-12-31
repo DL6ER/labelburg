@@ -10,6 +10,7 @@ import threading
 import time
 
 from app.labeldesigner.drivers import usbip
+from tests.helpers import stop_serving
 
 QL1100_ID = 'MFG:Brother;CMD:PT-CBP;MDL:QL-1100;CLS:PRINTER;CID:Brother LabelPrinter TypeD;'
 VC500W_ID = 'MFG:Brother;MDL:VC-500W;CID:Brother_VC-500W;CMD:LABEL;CLS:PRINTER;SN:000000000000000'
@@ -198,12 +199,8 @@ class FakeHost:
         return _answer(seqnum, -32)
 
     def close(self):
-        self.server.close()
-        for connection in self.connections:
-            try:
-                connection.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+        # The devices last, the printers behind them end with the host
+        stop_serving(self.server, *self.connections, *(device._host_end for device in self.devices))
 
 
 def _answer(seqnum, status, data=b'', length=None):
@@ -232,6 +229,7 @@ class TricklingHost:
         self.closed = threading.Event()
         self.server = socket.create_server(('127.0.0.1', 0))
         self.port = self.server.getsockname()[1]
+        self.connections = []
         threading.Thread(target=self._serve, daemon=True).start()
 
     def address(self):
@@ -243,6 +241,7 @@ class TricklingHost:
                 connection, _ = self.server.accept()
             except OSError:
                 return
+            self.connections.append(connection)
             threading.Thread(target=self._answer, args=(connection,), daemon=True).start()
 
     def _answer(self, connection):
@@ -267,4 +266,4 @@ class TricklingHost:
 
     def close(self):
         self.closed.set()
-        self.server.close()
+        stop_serving(self.server, *self.connections)

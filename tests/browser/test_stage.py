@@ -3,6 +3,8 @@ leaves the printer, its length as cut, the large preview, the tape line, the
 blanks to fill in, renaming a label, the steps to undo, and printing on
 another printer than the one chosen."""
 import json
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 import pytest
 
@@ -35,6 +37,60 @@ def rects(page, *sels):
 
 def overlap(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def demo_model(page, server, model, **settings):
+    """The demo printer prints as model, the page loaded again."""
+    for name, value in {'demo_model': model, **settings}.items():
+        with urlopen(f'{server}/labeldesigner/api/settings', urlencode({'printer': 'simulation', name: value}).encode()) as r:
+            assert json.load(r)['success']
+    page.goto(server + '/labeldesigner/')
+    page.wait_for_selector('#field .ln')
+    wait_for_preview(page)
+
+
+def printed_mm(page, dpi, side):
+    """The length of the print of the preview along the tape."""
+    width, height = page.evaluate("() => { const i = document.querySelector('#labelImg'); return [i.naturalWidth, i.naturalHeight]; }")
+    return round((width if side else height) / dpi * 25.4)
+
+
+@pytest.mark.parametrize('model, label_size, blank', [
+    ('DYMO/LabelManager-PnP', 'd1-12', 8.1), ('DYMO/LabelManager-PC-II', 'd1-12-pc2', 8.1), ('DYMO/LabelWriter-450-Duo-Tape', 'd1-12-duo', 8.6)])
+@pytest.mark.parametrize('leaves_first', ['top', 'bottom'])
+@pytest.mark.parametrize('side', [True, False])
+def test_a_tape_label_is_shown_with_the_blank_tape_at_both_ends(designer, server, model, label_size, blank, leaves_first, side):  # noqa: F811
+    demo_model(designer, server, model, label_size=label_size, leaves_first=leaves_first)
+    type_label(designer, 'Garden tools')
+    if designer.evaluate("() => document.querySelector('#center').classList.contains('side')") != side:
+        designer.click('#advBtn')
+        changed_preview(designer, lambda: designer.click(f'#adv [data-dir="{"along" if side else "across"}"]'))
+        # The panel moves the stage, which stands still once it is closed
+        designer.click('#advBtn')
+        wait_for_preview(designer)
+    assert designer.evaluate("() => document.querySelector('#center').classList.contains('side')") == side
+    assert [designer.get_attribute(end, 'title') for end in ('#lead', '#trail')] == [f'Blank paper, {blank} mm'] * 2
+    # The length as cut has both, without the rounding errors of a sum
+    assert designer.inner_text('#dimL b') == f'{round(printed_mm(designer, 180, side) + 2 * blank, 1):g} mm'
+    lead, paper, trail, length, printer = rects(designer, '#lead', '#paper', '#trail', '#dimL', '#vslot' if side else '#slot')
+    start, end = (0, 2) if side else (1, 3)
+    # The end that leaves first is away from the printer, the other one in it
+    order = sorted((lead, paper, trail, printer), key=lambda r: r[start])
+    assert order in ([printer, trail, paper, lead], [lead, paper, trail, printer])
+    assert trail[end] - trail[start] == pytest.approx(lead[end] - lead[start], abs=1)
+    # The bar of the length spans all three
+    assert (length[start], length[end]) == (pytest.approx(min(lead[start], trail[start]), abs=1.5),
+                                            pytest.approx(max(lead[end], trail[end]), abs=1.5))
+
+
+def test_a_receipt_is_cut_right_after_its_print(designer, server):  # noqa: F811
+    demo_model(designer, server, 'Epson/ESC-POS', label_size='escpos80')
+    type_label(designer, 'Milk')
+    assert designer.is_visible('#lead') and designer.is_hidden('#trail')
+    # Nor has a printer that feeds none
+    demo_model(designer, server, 'QL-800', label_size='62')
+    type_label(designer, 'Milk')
+    assert designer.is_hidden('#lead') and designer.is_hidden('#trail')
 
 
 def test_how_the_label_leaves_the_printer(editor):  # noqa: F811
@@ -624,3 +680,41 @@ def test_mm_of_a_label_made_for_another_resolution_come_out_in_high_quality(desi
         return [core.drawnSize(d), core.mmToDots(4, core.dotsDpi(d))]; }""")
     # As the server draws them, 300/203 times as many
     assert dots[0] == '50' and round(dots[1] * 300 / 203) == pytest.approx(4 * 600 / 25.4, abs=1)
+
+
+def test_a_label_for_the_tube_of_the_other_print_head_is_measured_at_normal_resolution(designer, server):  # noqa: F811
+    tube = {'media_type': 'Heat-Shrink Tube (HS 2:1)', 'settings': {'quality': 'high'}}
+    printers_are(designer, server, {**SMALL, **tube}, {**WIDE, **tube})
+    type_label(designer, 'Pump')
+    switch_to(designer, 1)
+    told = """async () => { const core = await import('/static/designer/core.js'), d = labelEditor.S.edit.design;
+        const asked = core.formFor(core.onTape(d));
+        return [d.label_size, core.drawnSize(d), core.dotsDpi(d), asked.get('on_size'), asked.get('high_res')]; }"""
+    assert designer.evaluate(told) == ['hs11.7', 'hs11.7-360', 180, 'hs11.7-360', '0']
+
+
+def test_the_printer_chip_tells_tube_from_tape(designer, server):  # noqa: F811
+    printers_are(designer, server, {'path': 'simulation', 'model': 'PT-P750W', 'name': 'Cables', 'media_width': 12, 'media_length': 0, 'media_type': 'Heat-Shrink Tube (HS 2:1)'})
+    assert '11.7 mm tube' in designer.inner_text('#printerChip')
+
+
+@pytest.mark.parametrize('printer', [True, False])
+def test_a_label_on_tube_is_measured_at_normal_resolution_whatever_tape_is_assumed(designer, server, printer):  # noqa: F811
+    # The printer does not tell its tape, 18 mm is assumed; print quality is high
+    printers_are(designer, server, {'path': 'simulation', 'model': 'PT-P900W', 'name': 'Cables', 'media_width': None, 'settings': {'quality': 'high'}})
+    type_label(designer, 'Pump')
+    assert designer.evaluate('() => labelEditor.S.tape') == '18'
+    # mm to dots and the request, of the label rather than of the tape
+    measured = """async withPrinter => {
+        const core = await import('/static/designer/core.js'), S = labelEditor.S;
+        if (!withPrinter) S.printer = null;
+        S.printers.forEach(p => { p.settings = { quality: 'high' }; });
+        return ['hs11.7-360', 'pt12-360'].map(size => {
+            const design = Object.assign({}, S.edit.design, { label_size: size });
+            return [core.dpiOf(size), core.formFor(design).get('high_res')];
+        });
+    }"""
+    tube, tape = designer.evaluate(measured, printer)
+    assert tube == [360, '0']
+    if printer:
+        assert tape == [720, '1']

@@ -315,6 +315,7 @@ export function renderEditor() {
                     <div class="labelbox" id="labelbox">
                         <span class="printer vslot" id="vslot" aria-hidden="true"><span class="led"></span><span class="model"></span><span class="mouth"></span></span>
                         <div class="lead" id="lead" hidden></div>
+                        <div class="trail" id="trail" hidden></div>
                         <div class="paper" id="paper"><img id="labelImg" alt="Label preview"><svg class="pagecuts" id="pagecuts" aria-hidden="true"></svg><div class="picks" id="picks"></div></div>
                         <span class="cutmark" id="cutmark" aria-hidden="true" hidden>${icon('scissors')}</span>
                         <span class="dim" id="dimW" title="Width of the tape"><b></b><i></i></span>
@@ -782,7 +783,7 @@ function toggleLarge() {
 // comes out: labels across the tape leave it top or bottom first, those
 // along the tape sideways (side), the printer on their left, on their right
 // (back) where the other end leaves first. Some printers feed blank paper
-// before each label (lead).
+// before each label (lead), some also after it before the cut (trail).
 function stageOf(v) {
     const known = SIZES[v.labelSize] || { tape: [62, 0], dots: [696, 0], form: 'endless' };
     // Of a sheet of labels one is shown, with its size as it is turned
@@ -793,12 +794,12 @@ function stageOf(v) {
     const spans = n => Math.abs(n - span) <= 4 * scale;
     const side = spans(v.h) && (!spans(v.w) || v.along);
     const caps = sizeCaps(v.labelSize), top = leavesFirst(caps) === 'top';
-    const lead = isEndless(size) ? caps.lead_mm || 0 : 0;
+    const [lead, trail] = isEndless(size) ? [caps.lead_mm || 0, caps.trail_mm || 0] : [0, 0];
     const along = Math.round((side ? v.w : v.h) / dpi * 25.4);
     const d = S.edit.design;
     // An endless label of a given length is as long as that when cut
-    const length = !isEndless(size) ? size.tape[1] : hasLength(d) && +d.label_length > 0 ? +d.label_length : along + lead;
-    return { size, dpi, side, top, back: side && top !== !!caps.leaves_turned, lead, leadDots: lead / 25.4 * dpi, length, caps, endless: isEndless(size) };
+    const length = !isEndless(size) ? size.tape[1] : hasLength(d) && +d.label_length > 0 ? +d.label_length : Math.round((along + lead + trail) * 10) / 10;
+    return { size, dpi, side, top, back: side && top !== !!caps.leaves_turned, lead, trail, leadDots: lead / 25.4 * dpi, trailDots: trail / 25.4 * dpi, length, caps, endless: isEndless(size) };
 }
 
 export function fitLabel() {
@@ -806,13 +807,13 @@ export function fitLabel() {
     if (!v || !img) return;
     laidOut(false);
     const center = $('#center'), g = stageOf(v);
-    const wide = v.w + (g.side ? g.leadDots : 0), tall = v.h + (g.side ? 0 : g.leadDots);
+    const blank = g.leadDots + g.trailDots, wide = v.w + (g.side ? blank : 0), tall = v.h + (g.side ? 0 : blank);
     // Room on both sides for the printer, the dimensions and the scissors
     const maxW = Math.max(160, Math.min(640, center.clientWidth - 190)), maxH = Math.max(90, Math.min(380, innerHeight * .38));
     let k = Math.min(.85 / (v.highRes ? 2 : 1), maxW / wide, maxH / tall);
     const large = largePreview();
     if (large) k = Math.max(k, Math.min(LARGE_PX_PER_MM * 25.4 / g.dpi, (center.clientWidth - 160) / wide, (innerHeight - 340) / tall));
-    const w = Math.round(v.w * k), h = Math.round(v.h * k), leadPx = Math.round(g.leadDots * k);
+    const w = Math.round(v.w * k), h = Math.round(v.h * k);
     img.style.width = `${w}px`;
     img.style.height = `${h}px`;
     // A label of a sheet with its round corners
@@ -824,11 +825,13 @@ export function fitLabel() {
     center.classList.toggle('back', g.back);
     center.classList.toggle('from-top', !g.side && !g.top);
     center.classList.toggle('large', large);
-    const lead = $('#lead');
-    lead.hidden = !leadPx;
-    lead.style.width = g.side ? `${leadPx}px` : `${w}px`;
-    lead.style.height = g.side ? `${h}px` : `${leadPx}px`;
-    lead.title = `Blank paper, ${g.lead} mm`;
+    for (const [end, dots, mm] of [[$('#lead'), g.leadDots, g.lead], [$('#trail'), g.trailDots, g.trail]]) {
+        const px = Math.round(dots * k);
+        end.hidden = !px;
+        end.style.width = g.side ? `${px}px` : `${w}px`;
+        end.style.height = g.side ? `${h}px` : `${px}px`;
+        end.title = `Blank paper, ${mm} mm`;
+    }
     const cut = cutOf(S.edit.design), cutEnd = noCutter(g.caps) ? 'none' : chainOf(cut, g.caps) ? 'chain' : cut.cut === 'none' ? 'none' : 'full';
     $('#cutmark').hidden = !g.endless || cutEnd !== 'full';
     $('#slot').style.width = `${w + 72}px`;
@@ -852,7 +855,7 @@ addEventListener('resize', () => fitLabel());
 // clear of the printer's slot (on the left where the printer is on the
 // right), off the cut line.
 function drawDims(g) {
-    const lb = $('#labelbox'), strip = [$('#paper'), $('#lead')].filter(e => !e.hidden);
+    const lb = $('#labelbox'), strip = [$('#paper'), $('#lead'), $('#trail')].filter(e => !e.hidden);
     const left = Math.min(...strip.map(e => e.offsetLeft)), top = Math.min(...strip.map(e => e.offsetTop));
     const right = Math.max(...strip.map(e => e.offsetLeft + e.offsetWidth)), bottom = Math.max(...strip.map(e => e.offsetTop + e.offsetHeight));
     // The cut at the end that leaves first, reaching out on the side of the

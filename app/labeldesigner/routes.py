@@ -31,11 +31,11 @@ from .drivers import DEVICE_PATTERNS, devices, diecut, progress, reach, resoluti
 from .drivers.devices import flock_within, look_again
 from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICTURE_NOT_MADE, Drawn, PrinterQueue, clear_demo_pictures, configured_printers, cut_shortest, demo_picture, device_state,
                       demo_epoch, found_devices, found_model, get_ptr_status, is_simulation, last_ptr_status, status_of_printer, unknown_printers)
-from .drivers.labels import FormFactor
+from .drivers.labels import ENDLESS_FORMS, FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
 from .dates import LANGUAGES as DATE_LANGUAGES
 from .label import BLANK_TEMPLATE, CODE_PRINT_TYPES, DEFAULT_CODE_DOTS, IMAGE_CONTENTS, MAX_TEXT_LENGTH, SimpleLabel, LabelContent, LabelOrientation, LabelType, TextTooLong, check_blank_choice, check_blank_choices, check_image_position, check_image_size, check_letter_spacing, check_parts_direction, check_parts_order, check_vertical_align, datetime_codes, parse_color, shift_date, DATE_OFFSET, iso_date
-from .label_names import (LABELS, MODELS, PRINTED_COLORS, check_cut, label_dpi, label_length_problem, label_name, label_of, label_palette,
+from .label_names import (LABELS, MODELS, PRINTED_COLORS, check_cut, label_dpi, label_length_problem, label_name, label_of, label_palette, prints_dense,
                           label_saturation, label_size_problem, length_limits, saturates,
                           MARGIN_SIDES, configured_margins)
 from .printer_settings import CUTS
@@ -1933,7 +1933,7 @@ def _stored_job(data: dict) -> tuple[PrinterQueue, dict, bool, bool]:
     _on_sheet(printer, lambda key: _given(_requested(key), kept.get(key)), _settings_of(device))
     printer.cut, printer.half_cut, printer.chain = _cutting(_requested, data)
     check_cut(printer.cut, printer.model)
-    high_res = _whole(_option('high_res', data, 0)) != 0
+    high_res = _whole(_option('high_res', data, 0)) != 0 and prints_dense(_drawn_size(data))
     fast = _whole(_option('fast_printing', data, 0)) != 0
     # Of the request, else as set for the printer, never of the label
     printer.leaves_first = _leaves_first(kept.get('leaves_first'))
@@ -2667,7 +2667,7 @@ def _length_problem(values: dict, im, model: str | None = None, device: str | No
     high_res = _high_res(values)
     across = _get_label_dimensions(label_size, high_res)[0]
     along = im.height if im.width == across else im.width
-    return drivers.for_model(model).length_problem(model, along, high_res, device or '')
+    return drivers.for_model(model).length_problem(model, along, high_res, device or '', label_size)
 
 
 def _preview_refused(error: Exception):
@@ -3875,7 +3875,7 @@ def _image_job_again(entry: dict, images: list, copies: int) -> tuple[PrinterQue
     settings = _settings_of(device)
     given = printer_settings.for_printing(settings, model, {key: _requested(key) for key in PRINTER_PARAMETERS})
     # Images stay in color on the tapes of the VC-500W, printed at its resolution
-    high_res = _whole_or(given.get('high_res'), 0) != 0 and _palette(label_size) != 'color'
+    high_res = _whole_or(given.get('high_res'), 0) != 0 and _palette(label_size) != 'color' and prints_dense(label_size)
     fast = _whole_or(given.get('fast_printing'), 0) != 0
     printer = _queue(model, device, label_size)
     _on_sheet(printer, _requested, settings)
@@ -3942,7 +3942,7 @@ def print_label():
         print_count = _check_print_count(_whole_or(values.get('print_count'), 1), _drawn_size(values))
         printer.cut, printer.half_cut, printer.chain = _cutting(values.get)
         check_cut(printer.cut, printer.model)
-        high_res = _whole_or(values.get('high_res'), 0) != 0
+        high_res = _whole_or(values.get('high_res'), 0) != 0 and prints_dense(_drawn_size(values))
         fast = _whole_or(values.get('fast_printing'), 0) != 0
         collate = _whole_or(values.get('collate'), _label_settings()['collate'] or 1) != 0
         printer.leaves_first = _leaves_first(values.get('leaves_first'))
@@ -4159,7 +4159,7 @@ CODE_AND_TEXT_CONTENT = {'text': LabelContent.TEXT_ONLY, 'qrcode': LabelContent.
 def _label_type(kind: FormFactor) -> LabelType:
     """The label type of a form factor. P-touch tapes are endless,
     they were taken for round die-cut labels and came out 1 dot long."""
-    if kind in (FormFactor.ENDLESS, FormFactor.PTOUCH_ENDLESS):
+    if kind in ENDLESS_FORMS:
         return LabelType.ENDLESS_LABEL
     if kind == FormFactor.DIE_CUT:
         return LabelType.DIE_CUT_LABEL
@@ -4547,8 +4547,10 @@ def _kept_of(device: str) -> dict:
 
 
 def _high_res(d: dict) -> bool:
-    """Whether a label is made at 600 dpi: high_res 1, not on color tape."""
-    return _whole_or(d.get('high_res'), 0) != 0 and _palette(_drawn_size(d)) != 'color'
+    """Whether a label is made at 600 dpi: high_res 1, not on color tape nor
+    on heat-shrink tube."""
+    size = _drawn_size(d)
+    return _whole_or(d.get('high_res'), 0) != 0 and _palette(size) != 'color' and prints_dense(size)
 
 
 def _flag(d: dict, key: str) -> bool:
@@ -4760,7 +4762,8 @@ def load_label_images(d: dict, files: dict, first_only: bool = False, copies: in
     bw_threshold = int(d.get('image_bw_threshold', 70))
     contrast = _image_contrast(d) if contrast is None else contrast
     # PDFs are rendered at the resolution the label is printed with
-    dpi = label_dpi(_drawn_size(d), _whole_or(d.get('high_res'), 0) != 0)
+    size = _drawn_size(d)
+    dpi = label_dpi(size, _whole_or(d.get('high_res'), 0) != 0 and prints_dense(size))
     pdf_pages = str(d.get('pdf_pages') or '')
     # Pages only make several labels of an image label
     first_only = first_only or not _shows_image(d)
@@ -5071,6 +5074,7 @@ def webhook_print():
         color = _palette(label_size) == 'color'
         if color:
             image_mode, high_res = 'colored', False
+        high_res = high_res and prints_dense(label_size)
         # The message is returned without an exception, those may contain
         # details that should not reach the client
         problem = label_size_problem(label_size, model) or resolution_problem(model, high_res)

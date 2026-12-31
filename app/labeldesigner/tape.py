@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from PIL import Image, ImageColor
 
 from . import drivers, sheets
-from .drivers.labels import FormFactor
+from .drivers.labels import ENDLESS_FORMS, FormFactor
 from .label import DEFAULT_CODE_DOTS
 from .label_names import (LABELS, MARGIN_SIDES, PRINTED_COLORS, SIZES, configured_margins, label_dpi, label_name, label_printers,
                           label_size_problem)
@@ -16,7 +16,6 @@ from .label_names import (LABELS, MARGIN_SIDES, PRINTED_COLORS, SIZES, configure
 TAKEN_BY = {label.identifier: label_printers(label) for label in LABELS}
 # The models some label size names
 _LISTED = set().union(*TAKEN_BY.values())
-ENDLESS = (FormFactor.ENDLESS, FormFactor.PTOUCH_ENDLESS)
 
 
 @dataclass(frozen=True)
@@ -101,7 +100,7 @@ def _reported(state: dict) -> list[str]:
     red = _red(state)
     found = [s for s, label in SIZES.items()
              if _takes(s, state.get('model')) and label.tape_size[1] == length
-             and (not width or label.told_width == width) and red in (None, label.color == 1)]
+             and (not width or drivers.for_label(s).loads(label, state)) and red in (None, label.color == 1)]
     # Round and square labels of the same size, e.g. of a B1, by what the
     # printer tells
     round_ = 'round' in (state.get('media_type') or '').lower()
@@ -120,8 +119,13 @@ def detect(state: dict, manual: str, default_size: str) -> Tape:
     width, length = state.get('media_width'), state.get('media_length') or 0
     if width:
         red = _red(state)
+        reported = _reported(state)
+        # Tube set by hand of the width a printer tells without its kind, e.g. over IPP
+        if manual in SIZES and SIZES[manual].shrinks_to and drivers.for_model(model).tells_no_kind(state) \
+                and any(SIZES[s].told_width == SIZES[manual].told_width for s in reported):
+            return Tape(manual, assumed=False, manual=True, model=model)
         # Black where the printer does not tell whether its roll has red
-        found = next((s for s in _reported(state) if red or SIZES[s].color != 1), None)
+        found = next((s for s in reported if red or SIZES[s].color != 1), None)
         red_unknown = bool(found) and red is None
         if not found:
             unknown = f'{width} x {length} mm' if length else f'{width} mm'
@@ -183,7 +187,7 @@ def loaded(state: dict, model: str) -> list[str]:
 
 
 def _die_cut(size_id: str) -> bool:
-    return size_id in SIZES and SIZES[size_id].form_factor not in ENDLESS
+    return size_id in SIZES and SIZES[size_id].form_factor not in ENDLESS_FORMS
 
 
 def _long_along_tape(size_id: str) -> bool:

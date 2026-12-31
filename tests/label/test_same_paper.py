@@ -109,6 +109,21 @@ def test_what_a_label_gives_in_dots_is_drawn_as_large(client):
             assert tape.in_dots_of(small, onto) == (small, 1.0)
 
 
+@pytest.mark.parametrize('made_for, onto, model, dots', [('hs11.7', 'hs11.7-360', 'PT-P900W', 132), ('hs11.7-360', 'hs11.7', 'PT-P750W', 66)])
+def test_tube_of_the_other_print_head_is_drawn_as_large_at_normal_resolution(client, made, made_for, onto, model, dots):
+    use(client, model, onto, quality='high')
+    # On the tube drawn on, high resolution asked for or set for the printer
+    data = label(label_size=made_for, image_scaling_factor='50', print_type='image')
+    sizes = []
+    for high_res in ('0', '1'):
+        parts, image = preview(client, {**data, 'on_size': onto, 'high_res': high_res, 'image': file()})
+        sizes.append((image.size, width(parts['image'])))
+    assert sizes[0] == sizes[1] and dots in sizes[0][0]
+    # And as it prints
+    printed(client, **data, high_res='1', image=file())
+    assert widths(made) == [sizes[0][1]]
+
+
 @pytest.mark.parametrize('name', ['none', 'tight', 'normal', 'large'])
 def test_a_preset_of_the_margins_is_the_one_of_the_size_drawn(client, name):
     with client.application.app_context():
@@ -122,6 +137,8 @@ def test_one_paper_is_one_both_ways_and_only_between_resolutions():
     assert tape.one_paper('pt12', 'pt12-360') and tape.one_paper('pt12-360', 'pt12') and tape.one_paper('zpl102x51', '102x51')
     for made, onto in (('pt12', 'pt12'), ('62', '62red'), ('pt12', 'pt9-360'), ('12', 'pt12'), ('foo', 'pt12'), ('pt12', None), (None, 'pt12'), (['pt12'], 'pt12')):
         assert not tape.one_paper(made, onto)
+    # Heat-shrink tube is the one of its width and kind only, never tape
+    assert tape.one_paper('hs9', 'hs9-360') and not any(tape.one_paper('hs9', onto) for onto in ('hs8.8-360', 'pt9-360'))
     # A sheet and a roll of labels as large, but no page of two smaller ones
     assert tape.one_paper('sheet-5163', 'tspl102x51') and not tape.one_paper('td2-300-30x30', 'niimbot30x15-1x2')
     sizes = [size.identifier for size in LABELS]

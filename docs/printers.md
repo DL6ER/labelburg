@@ -5,7 +5,7 @@ Every printer Labelburg prints on, with its labels and how it connects. How to s
 | Vendor | Printers | Labels |
 |---|---|---|
 | Brother | PT-E550W\*, PT-P700, PT-P710BT (USB, Bluetooth), PT-P750W | TZe tapes 6 to 24 mm wide: laminated, non-laminated and fabric (iron-on) tapes, and heat-shrink tubes in compatible cassettes |
-| Brother | PT-P900, PT-P900W, PT-P910BT (USB, Bluetooth), PT-P950NW | TZe tapes 3.5 to 36 mm wide |
+| Brother | PT-P900, PT-P900W, PT-P910BT (USB, Bluetooth), PT-P950NW | TZe tapes 3.5 to 36 mm wide, and heat-shrink tubes in compatible cassettes, but not in the PT-P910BT |
 | Brother | PT-D410, PT-D460BT (USB, Bluetooth), PT-D610BT (USB, Bluetooth), PT-E310BT (USB, Bluetooth), PT-E560BT (USB, Bluetooth) | TZe tapes 6 to 18 mm wide, cut by hand, on the PT-D610BT and PT-E560BT up to 24 mm wide and cut after each label |
 | Brother | QL-500, QL-550, QL-560\*, QL-570, QL-580N, QL-600, QL-650TD, QL-700\*, QL-710W, QL-720NW | up to 62 mm wide |
 | Brother | QL-800, QL-810W\*, QL-820NWB | up to 62 mm wide, also black/red |
@@ -17,6 +17,7 @@ Every printer Labelburg prints on, with its labels and how it connects. How to s
 | DYMO | LabelWriter 450, 450 Turbo, 450 Twin Turbo, 450 Duo (label side), 4XL, SE450 (USB) | DYMO die-cut thermal labels, e.g. 28 x 89 mm address and 54 x 101 mm shipping labels, also 4 x 6 in on the 4XL, torn off |
 | DYMO | LabelWriter 550 (USB), 550 Turbo, 5XL (USB or network), Wireless (USB or Wi-Fi) | DYMO die-cut thermal labels as on the 450, also 4 x 6 in on the 5XL, torn off; the 550, 550 Turbo and 5XL print on genuine DYMO rolls only, which they know by their chip |
 | DYMO | LabelManager PnP, 280, 420P, PC II (USB) | D1 tapes 6 to 12 mm wide, on the 420P also 19 mm, on the PC II 9, 12 and 24 mm, cut by hand |
+| DYMO | LabelWriter 450 Duo (tape side, USB) | D1 tapes 6, 9, 12, 19 and 24 mm wide, cut by the printer |
 | Epson | ESC/POS receipt printers (USB, network or Bluetooth), e.g., the TM-T20II\* and TM-T20III\*, also the TM-P20, TM-P20II, TM-P60II, TM-P80, TM-P80II, TM-m10, TM-m30, TM-m30II, TM-m30III and TM-m50 on Bluetooth, and those of other makers that report ESC/POS, shown with the name they report, but not the dot-matrix TM-U models | 80 and 58 mm receipt paper, cut, or torn off on printers without a cutter such as the TM-P20, with as much blank paper before each receipt as the cutter is away from the head |
 | Nelko | P21\* (Bluetooth) | 14 x 40 mm die-cut thermal labels, the size read from the roll, torn off |
 | Niimbot | D110_M\*, D101, D11, D11-H, D11S, D110, H1S, N1 (Bluetooth), B18 (Bluetooth, newer ones only) | 12 to 15 mm wide die-cut labels, torn off, on the D110_M printed on 12 x 40 mm only |

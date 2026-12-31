@@ -64,7 +64,7 @@ class _Label:
     ('QL-500', '17x54', {}, [((165, 566), 'L', 12)], '71d7574fc32f0514'),
     ('PT-E550W', 'pt12', dict(rotate=0, compress=True, cut_every=2, half_cut=True, chain=True),
      [((70, 90), 'L', 13), ((70, 60), 'L', 14)], 'd00cef4ce43e7a09'),
-    ('PT-P900W', 'pt36', dict(rotate=0, compress=True, dither=True), [((454, 120), 'L', 15)], '04c446dd2f463b4d'),
+    ('PT-P900W', 'pt36', dict(rotate=0, compress=True, dither=True), [((454, 120), 'L', 15)], '1602677c235525e8'),
     # Black and red
     ('QL-800', '62red', dict(red=True), [((696, 150), 'RGB', 16), ((696, 90), 'L', 17)], '46b9527780daca3a'),
     ('QL-800', '62red', dict(red=True, dpi_600=True), [((1392, 200), 'RGB', 18)], '8a7de3ff3ab7e4f4'),

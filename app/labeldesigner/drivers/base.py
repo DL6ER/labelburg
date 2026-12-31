@@ -189,10 +189,10 @@ class Driver:
         longest print. None where labels are as long as their content."""
         return None
 
-    def length_problem(self, model: str, dots: int, high_res: bool, device: str = '') -> str:
+    def length_problem(self, model: str, dots: int, high_res: bool, device: str = '', label_size: str = '') -> str:
         """Why the model refuses a label of dots along the tape, made at 600
         dpi with high_res, as too long, or an empty string. device: the
-        printer, whose media may allow less."""
+        printer, whose media may allow less, as may the label_size."""
         return ''
 
     def shortest_cut(self, model: str, label_size: str, cutter: bool) -> float:
@@ -206,6 +206,16 @@ class Driver:
         the same paper of another model, else label_size."""
         return label_size
 
+    def loads(self, label, state: dict) -> bool:
+        """Whether the status of a printer that tells a width tells that of
+        the label size, of the length it tells."""
+        return label.told_width == state['media_width']
+
+    def tells_no_kind(self, state: dict) -> bool:
+        """Whether a status that tells the width of a tape does not tell
+        whether it is heat-shrink tube."""
+        return False
+
     def capabilities(self, model: str) -> dict:
         """What the label designer offers for the model: the qualities it
         shows (fast, quality, high for 600 dpi), whether the model prints at
@@ -216,7 +226,8 @@ class Driver:
         not leave labels uncut, if it does not, whether labels leave it top
         first, the label designer then shows the printer below them, the
         blank paper in mm before each label that is cut, which was between
-        printhead and cutter, the maker of the model, whether its print
+        printhead and cutter (lead_mm), and that fed after it before the cut
+        (trail_mm), the maker of the model, whether its print
         position is calibrated with a calibration label, whether it is
         told how it finds its labels, see diecut.SENSINGS, whether it
         has two rolls to print on, the one chosen in its settings (side),
@@ -226,7 +237,7 @@ class Driver:
         its cutter is an option, attached as its settings say (cutter)."""
         return {'qualities': ['fast', 'quality'], 'high_res': False, 'cutter': True, 'manual_cutter': False,
                 'cuts_each': False, 'half_cut': False, 'chain': False, 'feed_waste': False, 'colors': self.colors(model),
-                'never_cut': '', 'leaves_turned': False, 'lead_mm': 0, 'vendor': self.vendor, 'calibration': False,
+                'never_cut': '', 'leaves_turned': False, 'lead_mm': 0, 'trail_mm': 0, 'vendor': self.vendor, 'calibration': False,
                 'sensing': False, 'two_rolls': False, 'shown_as': self.shown_as.get(model, ''), 'cut_on_printer': False,
                 'sheets': False, 'cutter_option': False}
 
