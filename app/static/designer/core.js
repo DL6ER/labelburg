@@ -123,7 +123,7 @@ export function showPreview(img, url, size) {
     document.head.append(style);
 })();
 export const redTape = d => !!(SIZES[d.label_size] && SIZES[d.label_size].red);
-const ANY_PRINTER = { qualities: ['fast', 'quality', 'high'], high_res: true, cutter: true, half_cut: false, chain: false, feed_waste: false, colors: 'black', never_cut: '', leaves_turned: false, lead_mm: 0, vendor: '', manual_cutter: false, cuts_each: false, calibration: false, sensing: false, two_rolls: false, shown_as: '', cut_on_printer: false, sheets: false, cutter_option: false };
+const ANY_PRINTER = { qualities: ['fast', 'quality', 'high'], high_res: true, cutter: true, half_cut: false, chain: false, feed_waste: false, colors: 'black', never_cut: '', leaves_turned: false, lead_mm: 0, trail_mm: 0, vendor: '', manual_cutter: false, cuts_each: false, calibration: false, sensing: false, two_rolls: false, shown_as: '', cut_on_printer: false, sheets: false, cutter_option: false };
 export const capsOf = model => (C.models || {})[model] || ANY_PRINTER;
 // With what the printer told of itself, e.g. a receipt printer without a
 // cutter. A cutter that is an option is there as set, at once when it is set.

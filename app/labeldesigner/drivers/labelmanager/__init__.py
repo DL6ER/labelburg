@@ -200,9 +200,11 @@ class LabelManager(Driver):
 
     def capabilities(self, model):
         # Cut by hand but on the Duo, the top of a label leaves it first,
-        # after the tape left between head and cutter
+        # after the tape left between head and cutter, with as much fed
+        # after it, see FEED
         return dict(super().capabilities(model), qualities=['quality'], cutter=model in CUTS, manual_cutter=model not in CUTS,
-                    leaves_turned=True, lead_mm=HEAD_TO_CUTTER_MM[model], model_shown=MODEL_NAMES[model])
+                    leaves_turned=True, lead_mm=HEAD_TO_CUTTER_MM[model], trail_mm=HEAD_TO_CUTTER_MM[model],
+                    model_shown=MODEL_NAMES[model])
 
     def feed_kind(self, model, label_size):
         return 'cut_paper' if model in CUTS else ''
