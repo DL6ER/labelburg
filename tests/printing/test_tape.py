@@ -4,7 +4,8 @@ import pkgutil
 import pytest
 
 from app.labeldesigner import drivers
-from app.labeldesigner import tape
+from app.labeldesigner import printer_settings, tape
+from app.labeldesigner.label_names import label_size_problem
 from app.labeldesigner.tape import Tape
 
 
@@ -17,6 +18,103 @@ def test_dk_and_tze_tape_of_one_size_are_told_apart_by_the_model():
     assert tape.detect(reported('QL-800', 62, red_roll=False), '', '62') == Tape('62', assumed=False)
     # Without red_roll a QL-800 cannot tell whether its roll has red
     assert tape.detect(reported('QL-800', 62), '', '62').red_unknown
+
+
+@pytest.mark.parametrize('model', ['PT-P900', 'PT-P900W', 'PT-P950NW', 'PT-P910BT'])
+def test_every_tape_of_the_pt_p900_series_is_found_by_the_width_it_reports(model):
+    found = {width: tape.detect(reported(model, width), '', '62') for width in (4, 6, 9, 12, 18, 24, 36)}
+    # 3.5 mm tape is reported as 4
+    assert {width: t.id for width, t in found.items()} == {
+        4: 'pt3.5', 6: 'pt6-360', 9: 'pt9-360', 12: 'pt12-360', 18: '18', 24: 'pt24-360', 36: 'pt36'}
+    assert all(t.known for t in found.values())
+    # The PT-P750W is not offered 3.5 mm tape
+    assert tape.detect(reported('PT-P750W', 4), '', '62').unknown == '4 mm'
+    # Where it does not tell its tape, the default size being none it takes
+    assert tape.detect(reported(model, None), '', '62') == Tape('18', assumed=True)
+
+
+def test_tze_labels_go_on_the_tape_of_the_same_width_of_the_other_print_head():
+    assert [tape.same_paper(size, 'PT-P900W') for size in ('pt6', 'pt9', 'pt12', 'pt18', 'pt24', 'pt36', '18')] == \
+        ['pt6-360', 'pt9-360', 'pt12-360', '18', 'pt24-360', 'pt36', '18']
+    assert [tape.same_paper(size, 'PT-P750W') for size in ('pt6-360', '18', 'pt24-360', 'pt24')] == ['pt6', 'pt18', 'pt24', 'pt24']
+    # The PT-D460BT takes no tape wider than 18 mm
+    assert tape.same_paper('pt24-360', 'PT-D460BT') == 'pt24-360'
+    # A DK roll of the same width is another paper
+    assert tape.same_paper('12', 'PT-P900W') == '12'
+    t = tape.detect(reported('PT-P900W', 12), '', '62')
+    assert tape.on_tape({'label_size': 'pt12', 'orientation': 'rotated'}, t) == {'label_size': 'pt12', 'orientation': 'rotated', 'on_size': 'pt12-360'}
+    assert not tape.placed('pt12', t) and tape.placed('12', t)
+
+
+@pytest.mark.parametrize('model, suffix', [('PT-P750W', ''), ('PT-P900W', '-360')])
+def test_heat_shrink_tube_is_told_apart_from_tze_tape_of_its_width(model, suffix):
+    half, third = {'media_type': 'Heat-Shrink Tube (HS 2:1)'}, {'media_type': 'Heat-Shrink Tube (HS 3:1)'}
+    # Reported in whole mm as the reference of the PT-P900 series gives them (p. 26)
+    assert [tape.detect(reported(model, width, **half), '', '62').id for width in (6, 9, 12, 18, 24)] == \
+        [f'hs{width}{suffix}' for width in ('5.8', '8.8', '11.7', '17.7', '23.6')]
+    # None is given for the others, taken rounded up or down
+    assert [tape.detect(reported(model, width, **third), '', '62').id for width in (5, 6, 9, 11, 12, 21)] == \
+        [f'hs{width}{suffix}' for width in ('5.2', '5.2', '9', '11.2', '11.2', '21')]
+    assert tape.detect(reported(model, 9, media_type='Laminated tape'), '', '62').id == f'pt9{suffix}'
+    # A label for tape is placed on the tube, one for the tube of the other print head is on its own
+    t = tape.detect(reported(model, 9, **third), '', '62')
+    assert tape.placed(f'pt9{suffix}', t) and tape.on_tape({'label_size': 'pt9', 'orientation': 'rotated'}, t)['label_size'] == t.id
+    assert not tape.placed('hs9', t) and not tape.placed('hs9-360', t)
+    assert [tape.same_paper(size, model) for size in ('pt9', 'hs9', 'hs9-360')] == [f'pt9{suffix}', f'hs9{suffix}', f'hs9{suffix}']
+
+
+def test_only_the_wide_print_head_with_heat_shrink_tube_takes_31_mm():
+    status = {'media_type': 'Heat-Shrink Tube (HS 3:1)'}
+    assert tape.detect(reported('PT-P900', 31, **status), '', '62').id == 'hs31'
+    for model in ('PT-P750W', 'PT-P910BT'):
+        assert tape.detect(reported(model, 31, **status), '', '62').unknown == '31 mm'
+    # Reported by another width than assumed, tube counts as tape of it
+    for model, width, size in (('PT-P900W', 24, 'pt24-360'), ('PT-P900W', 36, 'pt36'), ('PT-P750W', 18, 'pt18')):
+        assert tape.detect(reported(model, width, **status), '', '62').id == size
+    # Told without its kind, e.g. over IPP, the tube set by hand counts
+    untold = reported('PT-P900W', 12, media_type='Continuous length tape')
+    assert tape.detect(untold, '', '62').id == 'pt12-360'
+    assert tape.detect(untold, 'hs11.7-360', '62') == Tape('hs11.7-360', assumed=False, manual=True)
+    assert tape.detect(untold, 'hs5.8-360', '62').id == 'pt12-360'
+    assert tape.detect(reported('PT-P900W', 12, media_type='Laminated tape'), 'hs11.7-360', '62').id == 'pt12-360'
+    # Models without sizes of tube print it as tape of its width, as before
+    for model, size in (('PT-E560BT', 'pt12'), ('PT-P910BT', 'pt12-360')):
+        assert tape.detect(reported(model, 12, media_type='Heat-Shrink Tube (HS 2:1)'), '', '62').id == size
+    assert not any(size.startswith('hs') for size in tape.takes('PT-P910BT') + tape.takes('PT-D460BT'))
+
+
+def test_labels_and_settings_with_18_keep_it_on_the_pt_p900_series():
+    assert tape.hand_set('18', 'PT-P900') == '18'
+    # One of the same tape set for the other print head counts as that of the printer
+    for size, model, taken in (('pt12', 'PT-P900W', 'pt12-360'), ('18', 'PT-P750W', 'pt18')):
+        assert printer_settings.checked({'label_size': size}, model) == {'label_size': size}
+        assert tape.hand_set(size, model) == taken
+    t = tape.detect(reported('PT-P900', 18), '', '62')
+    design = {'label_size': '18', 'orientation': 'standard'}
+    assert t.id == '18' and tape.on_tape(design, t) is design
+
+
+def test_a_label_the_printer_cannot_print_goes_on_its_tape_of_the_same_paper():
+    # Black and red prints in black where the printer has no red
+    t = tape.detect(reported('QL-1100', 62), '', '62')
+    assert (t.id, t.red_unknown) == ('62', True)
+    assert tape.on_tape({'label_size': '62red', 'orientation': 'standard'}, t) == {'label_size': '62', 'orientation': 'standard'}
+    # A QL-800 that cannot tell whether its roll has red keeps it
+    assert not tape.moves('62red', tape.detect(reported('QL-800', 62), '', '62'))
+    # "103" is a size of the QL-1100, not of the QL-1050
+    for model, moved in (('QL-1100', False), ('QL-1050', True)):
+        t = tape.detect(reported(model, 104), '', '62')
+        assert (t.id, t.red_unknown, tape.moves('103', t)) == ('104', True, moved)
+
+
+@pytest.mark.parametrize('model', drivers.MODELS)
+def test_a_label_left_on_a_tape_of_its_size_can_be_printed(model):
+    # Also where the printer cannot tell whether its roll has red
+    for size in tape.takes(model):
+        t = Tape(size, assumed=False, red_unknown=True, model=model)
+        for other in tape.SIZES:
+            if tape.fits(other, t) and not tape.moves(other, t):
+                assert label_size_problem(other, model) == '', (other, size)
 
 
 def test_tape_the_printer_reports_wins_over_one_set_by_hand():
@@ -115,9 +213,12 @@ def test_description_lists_what_fits_moves_and_where_it_goes():
 
 def test_label_of_the_same_size_only_takes_the_name_of_the_tape():
     t = tape.detect(reported('QL-1100', 102, 51, red_roll=False), '', '62')
-    design = {'label_size': 'zpl102x51', 'orientation': 'rotated', 'cable_flag': '1'}
+    design = {'label_size': 'zpl300-102x51', 'orientation': 'rotated', 'cable_flag': '1'}
     assert tape.on_tape(design, t) == {'label_size': '102x51', 'orientation': 'rotated', 'cable_flag': '1'}
-    assert tape.describe(t)['place']['zpl102x51|rotated'] == {'label_size': '102x51', 'orientation': 'rotated'}
+    assert tape.describe(t)['place']['zpl300-102x51|rotated'] == {'label_size': '102x51', 'orientation': 'rotated'}
+    # Made for 203 dpi, it stays so and is drawn on the tape
+    assert tape.on_tape(dict(design, label_size='zpl102x51'), t) == dict(design, label_size='zpl102x51', on_size='102x51')
+    assert tape.describe(t)['place']['zpl102x51|rotated'] == {'label_size': 'zpl102x51', 'orientation': 'rotated', 'on_size': '102x51'}
     assert not tape.placed('zpl102x51', t) and tape.placed('62', t)
 
 
@@ -203,10 +304,11 @@ def test_label_for_the_same_paper_of_the_other_model_is_on_the_printers_size(mod
     shown = tape.describe(t)
     for size, size_printed in zip(('escpos80', 'escpos58-180', '62'), printed):
         design = {'label_size': size, 'orientation': 'rotated'}
-        assert tape.on_tape(design, t) == {'label_size': size_printed, 'orientation': 'rotated'}
+        drawn = {**design, **({'on_size': size_printed} if size != size_printed else {})}
+        assert tape.on_tape(design, t) == drawn
         assert not tape.placed(size, t)
         assert (size in shown['moves']) == (size != size_printed)
-        assert shown['place'].get(f'{size}|rotated', design) == {'label_size': size_printed, 'orientation': 'rotated'}
+        assert shown['place'].get(f'{size}|rotated', design) == drawn
 
 
 def test_paper_set_by_hand_for_the_other_model_is_the_same_paper():
@@ -214,7 +316,7 @@ def test_paper_set_by_hand_for_the_other_model_is_the_same_paper():
     t = tape.in_printer({}, 'Epson/ESC-POS-180', 'escpos58', '62')
     assert (t.id, t.known, t.manual) == ('escpos58-180', True, True)
     design = {'label_size': 'escpos58', 'orientation': 'standard'}
-    assert tape.on_tape(design, t) == {'label_size': 'escpos58-180', 'orientation': 'standard'}
+    assert tape.on_tape(design, t) == {**design, 'on_size': 'escpos58-180'}
     assert not tape.placed('escpos58', t) and tape.placed('escpos80', t)
 
 

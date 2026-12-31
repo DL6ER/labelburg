@@ -4,6 +4,7 @@ data), on the network and through a pseudo terminal in place of usblp, and
 printing and status through the label designer."""
 import base64
 import collections
+import errno
 import io
 import json
 import os
@@ -22,13 +23,13 @@ from app import create_app
 from app.labeldesigner import drivers, print_store, printer
 from app.labeldesigner.label import LabelOrientation
 from app.labeldesigner.label_names import LABELS
-from app.labeldesigner.drivers import devices, progress
+from app.labeldesigner.drivers import devices, progress, usbip
 from app.labeldesigner.drivers.brother import network
 from app.labeldesigner.drivers.brother import usb
 from app.labeldesigner.drivers.vc500w import image as vc_image
 from app.labeldesigner.drivers.vc500w import protocol as vc500w
 from app.labeldesigner.drivers.vc500w import status as vc_status
-from tests.helpers import Answering, _on_paper, as_sent, make_client, near_sent, outcome, sent_colors, within
+from tests.helpers import Answering, _on_paper, as_sent, make_client, near_sent, outcome, sent_colors, stop_serving, within
 from tests.printing.usbip_host import VC500W_ID, FakeHost, SharedDevice
 
 CONFIG = b'''<?xml version="1.0" encoding="UTF-8"?>
@@ -132,6 +133,7 @@ class FakeVC500W:
         else:
             self.server = socket.create_server(('127.0.0.1', 0))
             self.target, self.port = '127.0.0.1', self.server.getsockname()[1]
+            self.connections = []
             threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self):
@@ -140,6 +142,7 @@ class FakeVC500W:
                 connection, _ = self.server.accept()
             except OSError:
                 return
+            self.connections.append(connection)
             threading.Thread(target=self._handle, args=(connection,), daemon=True).start()
 
     def _handle(self, connection):
@@ -235,7 +238,7 @@ class FakeVC500W:
                 pass
             self._thread.join(5)
         elif hasattr(self, 'server'):
-            self.server.close()
+            stop_serving(self.server, *self.connections)
         elif self._slave >= 0:
             # That hangs up the pty: its thread stops reading and closes the
             # other end itself, a later fake may get the descriptor only then
@@ -1397,6 +1400,38 @@ def test_a_printer_that_never_stops_sending_is_given_up():
         assert time.monotonic() - started < 3
     finally:
         host.close()
+
+
+def test_a_shared_printer_that_is_gone_while_it_is_opened_is_let_go():
+    device = SharedDevice(product=0x2112, device_id=VC500W_ID, interfaces=((7, 4), (7, 2)))
+    host = FakeHost(device)
+    try:
+        # Imported, but its first read fails
+        device.printer.close()
+        with pytest.raises(OSError):
+            vc500w.Connection(host.address())
+        assert usbip.key(host.address()) not in usbip._printers
+    finally:
+        host.close()
+
+
+def test_a_device_whose_first_read_fails_is_closed(monkeypatch):
+    # usblp opens a printer once only: left open, it would stay busy
+    master, slave = os.openpty()
+    closed = []
+    real = vc500w._Device.close
+
+    def failing(self, size):
+        raise OSError(errno.EIO, 'Input/output error')
+    monkeypatch.setattr(vc500w._Device, 'recv', failing)
+    monkeypatch.setattr(vc500w._Device, 'close', lambda self: closed.append(self) or real(self))
+    try:
+        with pytest.raises(OSError):
+            vc500w.Connection(os.ttyname(slave))
+        assert len(closed) == 1
+    finally:
+        os.close(master)
+        os.close(slave)
 
 
 def test_a_device_that_never_stops_sending_is_closed(monkeypatch):

@@ -8,7 +8,7 @@ from PIL import Image, ImageChops, ImageOps
 
 from ...label import LabelContent, LabelOrientation, LabelType
 from .. import devices
-from ..labels import FormFactor
+from ..labels import ENDLESS_FORMS, FormFactor
 from .commands import Raster, RasterError
 from .labels import BY_ID, PTOUCH_LABELS
 from .labels_td import CUTTER_SHORTEST
@@ -121,6 +121,7 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
     dots_printable = label.dots_printable
     right_margin = label.offset_r + raster.spec.additional_offset_r
     width = raster.pixel_width
+    tube = tube or label.shrinks_to is not None
     if red and not raster.spec.two_color:
         raise RasterError('Printing in red is not supported with the selected model.')
 
@@ -142,6 +143,7 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
         raster.add_switch_mode()
         raster.add_status_notification()
     for i, im in enumerate(images):
+        last_page = i == len(images) - 1
         if im.mode.endswith('A'):
             # In front of a white background
             background = Image.new('RGB', im.size, (255, 255, 255))
@@ -153,7 +155,7 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
             im = im.convert('RGB')
 
         dots_expected = [dots * 2 for dots in dots_printable] if dpi_600 else dots_printable
-        if label.form_factor in (FormFactor.ENDLESS, FormFactor.PTOUCH_ENDLESS):
+        if label.form_factor in ENDLESS_FORMS:
             if rotate not in ('auto', 0):
                 im = im.rotate(rotate, expand=True)
             if dpi_600:
@@ -207,7 +209,7 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
             else:
                 im = im.point(lambda x: 0 if x < THRESHOLD else 255, mode='1')
 
-        tape = label.tape_size
+        tape = (label.told_width, label.tape_size[1])
         if alone:
             # Neither cut nor chain printed, as ptouch-print prints by default
             raster.add_alone(im, tape[0], label.feed_margin)
@@ -219,17 +221,19 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
         else:
             raster.add_status_information()
         if label.form_factor in (FormFactor.DIE_CUT, FormFactor.ROUND_DIE_CUT):
-            raster.add_media_and_quality(im.size[1], 0x0B, tape[0], tape[1], hq)
+            raster.add_media_and_quality(im.size[1], 0x0B, tape[0], tape[1], hq, last_page)
         elif label.form_factor == FormFactor.ENDLESS:
-            raster.add_media_and_quality(im.size[1], 0x0A, tape[0], 0, hq)
+            raster.add_media_and_quality(im.size[1], 0x0A, tape[0], 0, hq, last_page)
         else:
             # A P-touch printer reads media type 0 as "no tape", a PT-E550W
             # half cut the tape and hung in the printing state. The PT-P900
             # series prints at high resolution on laminated tape, told as 09h.
-            raster.add_media_and_quality(im.size[1], 0x09 if dpi_600 else None, tape[0], 0, hq)
+            # The width of some tube is not known to be compared, see labels.loaded().
+            raster.add_media_and_quality(im.size[1], 0x09 if dpi_600 and not tube else None, tape[0], 0, hq, last_page,
+                                         check_width=label.shrinks_to != 3)
         if cut:
             # A printer without ESC i A cuts after each page told to cut
-            raster.add_autocut(autocut and (raster.spec.cut_every > 0 or (i + 1) % cut_every == 0 or i == len(images) - 1))
+            raster.add_autocut(autocut and (raster.spec.cut_every > 0 or (i + 1) % cut_every == 0 or last_page))
             if autocut:
                 raster.add_cut_every(cut_every)
         raster.add_expanded_mode(cut, dpi_600, red, half_cut, chain)
@@ -239,7 +243,7 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
             raster.add_raster_data(black_im, red_im)
         else:
             raster.add_raster_data(im)
-        raster.add_print(last_page=i == len(images) - 1)
+        raster.add_print(last_page)
     raster.add_default_mode()
 
 

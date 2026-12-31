@@ -20,7 +20,7 @@ from .drivers.base import SWITCH_OFF
 from .drivers.devices import device_id_fields, lock_key, usb_device_id
 from .drivers.diecut import SENSINGS
 from .label_names import check_cut, check_label_size
-from .tape import assumed_size, hand_set
+from .tape import assumed_size, hand_set, same_paper
 
 # In the folder of the labels, hidden: saved labels never start with a dot
 FILE = '.printers.json'
@@ -266,7 +266,7 @@ def checked(changes: dict, model: str, demo: bool = False, keeps_connection: boo
         if not value or name == DEMO_MODEL:
             continue
         if name == 'label_size':
-            check_label_size(value, model)
+            check_label_size(same_paper(value, model), model)
         elif name == 'cut':
             if value not in CUTS:
                 raise ValueError(SETTINGS_MESSAGE)

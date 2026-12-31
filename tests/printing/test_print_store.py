@@ -358,6 +358,32 @@ def test_waiting_jobs_print_after_a_restart_with_their_ids_in_their_order(server
     assert files(os.path.join(repo(server), print_store.QUEUE)) == []
 
 
+@pytest.mark.parametrize('kinds', [('PNG', 'PDF'), ('PDF', 'PNG')])
+@pytest.mark.parametrize('quality, page', [('quality', 80), ('high', 160)])
+def test_the_files_of_a_job_are_as_large_after_a_restart(server, tmp_path, monkeypatch, kinds, quality, page):
+    # Made for the print head at 180 dpi, printed at 360 dpi: a page of a PDF
+    # waits as a picture of the resolution it was drawn at, at 720 dpi with high quality
+    from app.labeldesigner import printer
+    server.post(f'{API}/settings', data={'printer': 'simulation', 'demo_model': 'PT-P900W', 'label_size': 'pt24-360', 'quality': quality})
+    images = []
+    for kind in kinds:
+        data = io.BytesIO()
+        Image.new('RGB', (40, 20), 'black').save(data, kind, resolution=180)
+        images.append((io.BytesIO(data.getvalue()), f'image.{kind.lower()}'))
+    print_queue.stop()
+    job = server.post(f'{API}/print', content_type='multipart/form-data', data=dict(
+        LABEL, label_size='pt24', orientation='rotated', print_type='image', image_mode='grayscale', image_fit='0', image=images)).get_json()['job']
+    labels, add = [], printer.PrinterQueue.add_label_to_queue
+    monkeypatch.setattr(printer.PrinterQueue, 'add_label_to_queue', lambda self, label, **kw: labels.append(label) or add(self, label, **kw))
+    restart(tmp_path)
+    assert ended(job).state == 'printed'
+    widths = []
+    for label in labels:
+        label.generate()
+        widths += [part['box'][2] - part['box'][0] for part in label.parts if part['part'] == 'image']
+    assert widths == [{'PNG': 80, 'PDF': page}[kind] for kind in kinds]
+
+
 def test_a_job_on_the_demo_printer_keeps_its_picture_after_a_restart(server, tmp_path):
     print_queue.stop()
     answer = server.post(f'{API}/print', data=dict(LABEL, title='Jar', picture='1')).get_json()

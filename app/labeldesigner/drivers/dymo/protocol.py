@@ -111,6 +111,8 @@ class Connection:
 
     # The bytes it took
     sent = 0
+    # The bytes of its last answer that did not come yet, see whole()
+    due = 0
     # An answer may come after the request it answers, see asked()
     late_answers = True
 
@@ -177,15 +179,59 @@ _printing: dict[str, Sent] = {}
 # By the same key: True for a printer that answered once, False for one that
 # was asked and never answered
 _answered: dict[str, bool] = {}
+# By the same key, the bytes a printer answers that answers fewer than expected, see whole()
+_short: dict[str, int] = {}
 
 
-def answer(c: Connection, deadline: float) -> bytes:
-    """What the printer answered by the deadline, empty if nothing."""
+def answer(c: Connection, deadline: float, size: int = 1, due: int = 0) -> bytes:
+    """What the printer answered by the deadline, empty if nothing. size: the
+    bytes it answers, each part after the first waited for ANSWER_WAIT s.
+    due: the bytes still to come before them, read with them."""
     # usblp also tells empty USB packets, read until an answer comes
+    reply = b''
     while (left := deadline - time.monotonic()) > 0:
-        if reply := c.read(left):
-            return reply
-    return b''
+        if part := c.read(left):
+            reply += part
+            if len(reply) >= due + size:
+                break
+            if len(reply) > due:
+                deadline = time.monotonic() + ANSWER_WAIT
+    return reply
+
+
+def whole(c: Connection, key: str, deadline: float, size: int) -> bytes:
+    """answer() of a printer that answers size bytes, from its first one on:
+    those of the answer before that did not come in time are counted as
+    c.due and left out. Empty where the bytes that came do not tell which
+    are which. One that answers as many bytes too few twice is taken as one
+    that answers so many, see _short, until it answers more."""
+    if size == 1:
+        return answer(c, deadline)
+    if key in _short:
+        reply = answer(c, deadline, _short[key])
+        if len(reply) > _short[key]:
+            del _short[key]
+        return reply
+    due = c.due
+    reply = answer(c, deadline, size, due)
+    c.due = max(due + size - len(reply), 0) if reply else due
+    if due and len(reply) == size - due:
+        _short[key] = len(reply)
+        c.due = 0
+        return reply
+    return reply[due:] if not due or len(reply) >= due + size else b''
+
+
+def _drop(c: Connection, key: str, size: int):
+    """Drops what came before a request, no longer due then. A printer that
+    left some answers more bytes than _short tells."""
+    def read():
+        came = c.read(0)
+        if came and size > 1:
+            c.due = max(c.due - len(came), 0)
+            _short.pop(key, None)
+        return came
+    backends.discard(read)
 
 
 def left_unanswered(key: str, sent: float):
@@ -238,7 +284,7 @@ def polled(key: str, ask):
 
 
 def asked(c: Connection, key: str, request: bytes, at: int, job: bool = False, fresh: bool = False,
-          wait: float | None = None, drop: bool = True, fine=None, pause=time.sleep) -> int:
+          wait: float | None = None, drop: bool = True, fine=None, pause=time.sleep, size: int = 1) -> int:
     """The status byte at that index of the printer's answer to the
     request, NoAnswer if it did not answer within wait s, ANSWER_WAIT if
     not given. key, the printer's lock key: while a request it left
@@ -246,32 +292,32 @@ def asked(c: Connection, key: str, request: bytes, at: int, job: bool = False, f
     waits for its answer, pauses until the job before is printed, see
     printing(), and asks afresh where only an answer from before that job
     came and fine(status). drop: whether what came before is dropped first,
-    once per job on each way."""
+    once per job on each way. size: the bytes of an answer, see whole()."""
     wait = ANSWER_WAIT if wait is None else wait
     if not fresh and outstanding(key):
         sent = _asked[key]
         # A read while the printer prints may stop its head, see labelmanager.protocol.printed()
         if job:
             _pause(key, pause)
-        late = answer(c, time.monotonic() + CAME_WAIT)
+        late = whole(c, key, time.monotonic() + CAME_WAIT, size)
         if not late and job and not never_answered(key):
-            late = answer(c, max(time.monotonic() + wait, printed_by(key)))
+            late = whole(c, key, max(time.monotonic() + wait, printed_by(key)), size)
         if not late:
             raise NoAnswer('no answer to ESC A')
-        _taken(c, key, late, sent, job)
+        _taken(c, key, late, sent, job, size)
         if not job or key not in _printing or not (fine and fine(late[at])):
             return late[at]
     if job:
         _pause(key, pause)
     if drop:
-        backends.discard(lambda: c.read(0))
+        _drop(c, key, size)
     sent = time.monotonic()
     c.write(request)
-    reply = answer(c, max(sent + wait, printed_by(key) if job else 0.0))
+    reply = whole(c, key, max(sent + wait, printed_by(key) if job else 0.0), size)
     if not reply:
         left_unanswered(key, sent)
         raise NoAnswer('no answer to ESC A')
-    return _taken(c, key, reply, sent, False)[at]
+    return _taken(c, key, reply, sent, False, size)[at]
 
 
 def _pause(key: str, pause):
@@ -290,7 +336,7 @@ def taken(key: str, printed: bool = False):
         _printing.pop(key, None)
 
 
-def _taken(c: Connection, key: str, reply: bytes, sent: float, drop: bool) -> bytes:
+def _taken(c: Connection, key: str, reply: bytes, sent: float, drop: bool, size: int = 1) -> bytes:
     """An answer of the printer to the request sent at sent, which it gives
     once it printed what came before. drop: whether what came after it is
     dropped."""
@@ -298,7 +344,7 @@ def _taken(c: Connection, key: str, reply: bytes, sent: float, drop: bool) -> by
     if key in _printing and sent >= _printing[key].at:
         del _printing[key]
     if drop:
-        backends.discard(lambda: c.read(0))
+        _drop(c, key, size)
     return reply
 
 

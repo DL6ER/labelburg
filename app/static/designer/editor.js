@@ -5,7 +5,7 @@
 import {
     $, $$, esc, icon, clone, debounce, latest, toast, hideToast, own, load, storeQuiet, forget, S, C, SIZES, L, freshLine, familyOf, faceOf, familyNamed, isBold, baseDesign, isEmptyDesign, withImage, withCode, labelFiles, codeWithText, textFit, setTextFit, wrapWhy, verticalAlign, inPicture,
     hasRoom, NO_ROOM, sizeName, isColorTape, isEndless, setImageColors, showPreview, redTape, isDieCut, runsAlong, setRunsAlong, flagOn, hasLength, hasFixedLength,
-    placeEdit, madeDesign, flagLost, placed, tapeKnown, asksLength, thePrinter, isDemo, onTape, preview, dpiOf, dotsToMm, mmToDots, blanksOf, defaults,
+    placeEdit, madeDesign, flagLost, placed, tapeKnown, asksLength, thePrinter, isDemo, drawnSize, drawnOn, preview, dpiOf, dotsDpi, dotsToMm, mmToDots, blanksOf, defaults,
     fieldType, blankChoices, startOf,
     valuesNow, choicesMissing, printJob, entryName, printedActions, savedOf, openLayer, closeLayer, cutOf, printerCut, sizeCaps, noCutter, noCutterWhy, neverWhy,
     cutShort, cutStrip, CUTS, halfOf, chainOf, imageKey, printerCaps, saveLabel, savedAs, leavesFirst, printerState, printerLabel, printerName, designSig,
@@ -315,6 +315,7 @@ export function renderEditor() {
                     <div class="labelbox" id="labelbox">
                         <span class="printer vslot" id="vslot" aria-hidden="true"><span class="led"></span><span class="model"></span><span class="mouth"></span></span>
                         <div class="lead" id="lead" hidden></div>
+                        <div class="trail" id="trail" hidden></div>
                         <div class="paper" id="paper"><img id="labelImg" alt="Label preview"><svg class="pagecuts" id="pagecuts" aria-hidden="true"></svg><div class="picks" id="picks"></div></div>
                         <span class="cutmark" id="cutmark" aria-hidden="true" hidden>${icon('scissors')}</span>
                         <span class="dim" id="dimW" title="Width of the tape"><b></b><i></i></span>
@@ -782,7 +783,7 @@ function toggleLarge() {
 // comes out: labels across the tape leave it top or bottom first, those
 // along the tape sideways (side), the printer on their left, on their right
 // (back) where the other end leaves first. Some printers feed blank paper
-// before each label (lead).
+// before each label (lead), some also after it before the cut (trail).
 function stageOf(v) {
     const known = SIZES[v.labelSize] || { tape: [62, 0], dots: [696, 0], form: 'endless' };
     // Of a sheet of labels one is shown, with its size as it is turned
@@ -793,12 +794,12 @@ function stageOf(v) {
     const spans = n => Math.abs(n - span) <= 4 * scale;
     const side = spans(v.h) && (!spans(v.w) || v.along);
     const caps = sizeCaps(v.labelSize), top = leavesFirst(caps) === 'top';
-    const lead = isEndless(size) ? caps.lead_mm || 0 : 0;
+    const [lead, trail] = isEndless(size) ? [caps.lead_mm || 0, caps.trail_mm || 0] : [0, 0];
     const along = Math.round((side ? v.w : v.h) / dpi * 25.4);
     const d = S.edit.design;
     // An endless label of a given length is as long as that when cut
-    const length = !isEndless(size) ? size.tape[1] : hasLength(d) && +d.label_length > 0 ? +d.label_length : along + lead;
-    return { size, dpi, side, top, back: side && top !== !!caps.leaves_turned, lead, leadDots: lead / 25.4 * dpi, length, caps, endless: isEndless(size) };
+    const length = !isEndless(size) ? size.tape[1] : hasLength(d) && +d.label_length > 0 ? +d.label_length : Math.round((along + lead + trail) * 10) / 10;
+    return { size, dpi, side, top, back: side && top !== !!caps.leaves_turned, lead, trail, leadDots: lead / 25.4 * dpi, trailDots: trail / 25.4 * dpi, length, caps, endless: isEndless(size) };
 }
 
 export function fitLabel() {
@@ -806,13 +807,13 @@ export function fitLabel() {
     if (!v || !img) return;
     laidOut(false);
     const center = $('#center'), g = stageOf(v);
-    const wide = v.w + (g.side ? g.leadDots : 0), tall = v.h + (g.side ? 0 : g.leadDots);
+    const blank = g.leadDots + g.trailDots, wide = v.w + (g.side ? blank : 0), tall = v.h + (g.side ? 0 : blank);
     // Room on both sides for the printer, the dimensions and the scissors
     const maxW = Math.max(160, Math.min(640, center.clientWidth - 190)), maxH = Math.max(90, Math.min(380, innerHeight * .38));
     let k = Math.min(.85 / (v.highRes ? 2 : 1), maxW / wide, maxH / tall);
     const large = largePreview();
     if (large) k = Math.max(k, Math.min(LARGE_PX_PER_MM * 25.4 / g.dpi, (center.clientWidth - 160) / wide, (innerHeight - 340) / tall));
-    const w = Math.round(v.w * k), h = Math.round(v.h * k), leadPx = Math.round(g.leadDots * k);
+    const w = Math.round(v.w * k), h = Math.round(v.h * k);
     img.style.width = `${w}px`;
     img.style.height = `${h}px`;
     // A label of a sheet with its round corners
@@ -824,11 +825,13 @@ export function fitLabel() {
     center.classList.toggle('back', g.back);
     center.classList.toggle('from-top', !g.side && !g.top);
     center.classList.toggle('large', large);
-    const lead = $('#lead');
-    lead.hidden = !leadPx;
-    lead.style.width = g.side ? `${leadPx}px` : `${w}px`;
-    lead.style.height = g.side ? `${h}px` : `${leadPx}px`;
-    lead.title = `Blank paper, ${g.lead} mm`;
+    for (const [end, dots, mm] of [[$('#lead'), g.leadDots, g.lead], [$('#trail'), g.trailDots, g.trail]]) {
+        const px = Math.round(dots * k);
+        end.hidden = !px;
+        end.style.width = g.side ? `${px}px` : `${w}px`;
+        end.style.height = g.side ? `${h}px` : `${px}px`;
+        end.title = `Blank paper, ${mm} mm`;
+    }
     const cut = cutOf(S.edit.design), cutEnd = noCutter(g.caps) ? 'none' : chainOf(cut, g.caps) ? 'chain' : cut.cut === 'none' ? 'none' : 'full';
     $('#cutmark').hidden = !g.endless || cutEnd !== 'full';
     $('#slot').style.width = `${w + 72}px`;
@@ -852,7 +855,7 @@ addEventListener('resize', () => fitLabel());
 // clear of the printer's slot (on the left where the printer is on the
 // right), off the cut line.
 function drawDims(g) {
-    const lb = $('#labelbox'), strip = [$('#paper'), $('#lead')].filter(e => !e.hidden);
+    const lb = $('#labelbox'), strip = [$('#paper'), $('#lead'), $('#trail')].filter(e => !e.hidden);
     const left = Math.min(...strip.map(e => e.offsetLeft)), top = Math.min(...strip.map(e => e.offsetTop));
     const right = Math.max(...strip.map(e => e.offsetLeft + e.offsetWidth)), bottom = Math.max(...strip.map(e => e.offsetTop + e.offsetHeight));
     // The cut at the end that leaves first, reaching out on the side of the
@@ -995,7 +998,7 @@ function layoutProblem(d) {
 function fitsNote(warning, error, ofList = false) {
     const el = $('#fits'), d = S.edit.design;
     if (warning === null) { el.className = 'fits'; el.innerHTML = ''; return; }
-    if (!warning && !error) warning = layoutProblem(onTape(d));
+    if (!warning && !error) warning = layoutProblem(drawnOn(d));
     const missing = choicesMissing(editItem(S.edit));
     if (missing.length && !error) warning = `Give [${missing[0]}] its choices: click it in the text.`;
     if (error) {
@@ -1112,7 +1115,7 @@ export function renderToolbar() {
         <button type="button" class="tb${l.underline ? ' on' : ''}" data-underline aria-pressed="${!!l.underline}" title="Underline" aria-label="Underline">${icon('underline')}</button>
         <span class="sep"></span>
         <button type="button" class="tb" data-align title="Alignment: ${esc(al[1])}" aria-label="Alignment: ${esc(al[1])}">${icon(al[0])}</button>
-        ${swatchHTML('data-lcolor', l.color, onTape(d), 'the line')}
+        ${swatchHTML('data-lcolor', l.color, drawnOn(d), 'the line')}
         <span class="sep"></span>
         <button type="button" class="tb${l.inverted || l.checkbox || l.caps || l.rule || l.box || (inPicture(d) && (l.outline || l.glow)) || letterSpacing(l) || +l.line_spacing !== 100 ? ' dot' : ''}" data-more aria-expanded="false" title="More for this line" aria-label="More for this line">${icon('more')}</button>`;
     $('[data-font]', bar).onclick = () => openFontMenu({
@@ -1146,7 +1149,7 @@ export function renderToolbar() {
     $('[data-underline]', bar).onclick = () => apply(x => { const m = x.text[i]; if (m.underline) delete m.underline; else m.underline = true; });
     $('[data-align]', bar).onclick = () => apply(x => { const m = x.text[i]; m.align = { left: 'center', center: 'right', right: 'left' }[m.align] || 'left'; });
     const sw = $('[data-lcolor]', bar);
-    if (sw) sw.onclick = () => openColors(sw, { color: l.color, d: onTape(d), what: 'the line', pick: c => apply(x => { x.text[i].color = c; }) });
+    if (sw) sw.onclick = () => openColors(sw, { color: l.color, d: drawnOn(d), what: 'the line', pick: c => apply(x => { x.text[i].color = c; }) });
     $('[data-more]', bar).onclick = e => lineMenu(e.currentTarget, i);
     positionToolbar();
     refreshFontMenu();
@@ -1282,10 +1285,10 @@ export function renderAdvanced() {
     // Lines that cannot wrap here keep the wish, it holds again e.g. on another tape
     const longLines = d.text_wrap === '1' && !why ? 'wrap' : fit === 'none' ? 'keep' : 'shrink';
     const frame = frameOf(d), frameMore = frame !== 'none' && (ui.customFrame || frameCustom(d));
-    const room = hasRoom(d), preset = marginPreset(d), dpi = dpiOf(d.label_size);
+    const room = hasRoom(d), preset = marginPreset(d), dpi = dotsDpi(d);
     const endless = SIZES[d.label_size] && isEndless(SIZES[d.label_size]);
-    const s = SIZES[d.label_size];
-    const caps = sizeCaps(d.label_size), pc = printerCut(), own = !!d.cut;
+    const s = SIZES[drawnSize(d)];
+    const caps = sizeCaps(drawnSize(d)), pc = printerCut(), own = !!d.cut;
     const custom = ui.customMargins || preset === 'custom';
     box.innerHTML = `<div class="adv-h"><h4>Advanced</h4><button type="button" class="iconbtn" data-close-adv aria-label="Close">${icon('x', '')}</button></div>
         <div class="ft">
@@ -1297,7 +1300,7 @@ export function renderAdvanced() {
             <span class="k${room ? '' : ' off'}">Position</span>${seg('valign', [['top', icon('vtop'), 'Top', !room], ['center', icon('vpos'), 'Middle', !room], ['bottom', icon('vbottom'), 'Bottom', !room]], verticalAlign(d), room ? '' : ` title="${esc(NO_ROOM)}"`)}
             <span class="k">Long lines</span>${seg('long', [['shrink', 'Shrink', 'Smaller where they do not fit'], ['wrap', 'Wrap', why || 'Wrapped into several lines', !!why], ['keep', 'Keep size', 'The lines keep their size, also where they do not fit']], longLines)}
             <span class="k">Table</span><span class="row"><button type="button" class="auto${d.table === '1' ? ' on' : ''}" data-table aria-pressed="${d.table === '1'}">${d.table === '1' ? 'On' : 'Off'}</button><small>lines with | between cells</small></span>
-            <span class="k">Frame</span><span class="row wrap">${seg('frame', [['none', 'None'], ['square', 'Square'], ['rounded', 'Rounded']], frame)}${frame !== 'none' ? swatchHTML('data-fcolor', d.border_color, onTape(d), 'the frame') : ''}<button type="button" class="custom${frameMore ? ' on' : ''}" data-fcustom aria-expanded="${!!frameMore}">Custom</button></span>
+            <span class="k">Frame</span><span class="row wrap">${seg('frame', [['none', 'None'], ['square', 'Square'], ['rounded', 'Rounded']], frame)}${frame !== 'none' ? swatchHTML('data-fcolor', d.border_color, drawnOn(d), 'the frame') : ''}<button type="button" class="custom${frameMore ? ' on' : ''}" data-fcustom aria-expanded="${!!frameMore}">Custom</button></span>
             ${frameMore ? `<span class="k"></span><span class="mm4 frame4">${FRAME_KEYS.map(([k, n]) => `<label${k === 'border_roundness' && frame !== 'rounded' ? ' class="off" title="Only for rounded frames"' : ''}><small>${esc(n)}</small><input class="in num" type="number" min="${k === 'border_thickness' ? '0.1' : '0'}" max="${k === 'border_thickness' ? '5' : '20'}" step="${k === 'border_thickness' ? '0.1' : '0.5'}" data-fk="${esc(k)}" value="${esc(dotsToMm(d[k], dpi))}"${k === 'border_roundness' && frame !== 'rounded' ? ' disabled' : ''} aria-label="${esc(n)} of the frame in mm"></label>`).join('')}<small class="unit">mm</small></span>
             <span class="k"></span><small class="muted fnote">Sides, top and bottom: the distance from the edge of the label. The margins grow so that the text stays inside.</small>` : ''}
             <span class="k">Margins</span><span class="row wrap">${seg('margins', [['none', 'None'], ['tight', 'Tight'], ['normal', 'Normal'], ['large', 'Large']], custom ? '' : preset)}<button type="button" class="custom${custom ? ' on' : ''}" data-custom>Custom</button></span>
@@ -1352,10 +1355,10 @@ export function renderAdvanced() {
     $$('[data-fk]', box).forEach(inp => inp.addEventListener('change', () => {
         const mm = parseFloat(inp.value);
         if (!(mm >= 0)) return;
-        apply(x => { x[inp.dataset.fk] = String(Math.max(inp.dataset.fk === 'border_thickness' ? 1 : 0, mmToDots(mm, dpiOf(x.label_size)))); fitMarginsToFrame(x); });
+        apply(x => { x[inp.dataset.fk] = String(Math.max(inp.dataset.fk === 'border_thickness' ? 1 : 0, mmToDots(mm, dotsDpi(x)))); fitMarginsToFrame(x); });
     }));
     const fcolor = $('[data-fcolor]', box);
-    if (fcolor) fcolor.onclick = () => openColors(fcolor, { color: d.border_color, d: onTape(d), what: 'the frame', pick: c => apply(x => { x.border_color = c; }), box });
+    if (fcolor) fcolor.onclick = () => openColors(fcolor, { color: d.border_color, d: drawnOn(d), what: 'the frame', pick: c => apply(x => { x.border_color = c; }), box });
     $$('[data-margins]', box).forEach(b => b.onclick = () => {
         ui.customMargins = false;
         apply(x => setMargins(x, b.dataset.margins));
@@ -1364,7 +1367,7 @@ export function renderAdvanced() {
     $$('[data-margin]', box).forEach(inp => inp.addEventListener('input', () => {
         const mm = parseFloat(inp.value);
         if (!(mm >= 0)) return;
-        S.edit.design['margin_' + inp.dataset.margin] = String(mmToDots(mm, dpiOf(S.edit.design.label_size)));
+        S.edit.design['margin_' + inp.dataset.margin] = String(mmToDots(mm, dotsDpi(S.edit.design)));
         changed(false);
     }));
     $$('[data-len]', box).forEach(b => b.onclick = () => {
@@ -1399,7 +1402,7 @@ export function renderAdvanced() {
 // --- Printing and saving ----------------------------------------------------------------------
 
 export function copies() {
-    return Math.min(maxCopies(onTape(S.edit.design).label_size), Math.max(1, parseInt($('#copies').value, 10) || 1));
+    return Math.min(maxCopies(drawnSize(S.edit.design)), Math.max(1, parseInt($('#copies').value, 10) || 1));
 }
 
 export async function printNow() {
@@ -1492,7 +1495,7 @@ function askReplace(title, replace, asNew) {
 export function printerChanged() {
     if (!S.edit || !$('#stage')) return;
     placeEdit(S.edit);
-    if (S.edit.filledFrom !== undefined && !isSheet(onTape(S.edit.design).label_size) && !isPaper(onTape(S.edit.design).label_size)) {
+    if (S.edit.filledFrom !== undefined && !isSheet(drawnSize(S.edit.design)) && !isPaper(drawnSize(S.edit.design))) {
         S.edit.copies = S.edit.filledFrom;
         $('#copies').value = S.edit.copies;
         delete S.edit.filledFrom;

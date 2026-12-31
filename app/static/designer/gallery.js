@@ -7,7 +7,7 @@ import {
     $, $$, esc, icon, clone, debounce, toast, storeQuiet, S, C, L, sizeName, placed, fitsTape, toldSizes, lineOf, allTags, hasTag, tagsOf,
     savedItem, demoItem, itemDesign, thumbUrl, drawThumb, preview, defaults, blanksOf, fieldType, blankChoices, valuesNow,
     printJob, entryName, saveLabel, loadSaved, postJSON, post, openLayer, closeLayer, templateOf, dateFormat, baseDesign, setWide, originOf, savedNow,
-    sheetNote, untold, loadPrinted, keptSub, printKeptAgain, announceKept, keptLabel, IMAGE_GONE, blankRequest, isPaper, takesSheets, maxCopies, onTape,
+    sheetNote, untold, loadPrinted, keptSub, printKeptAgain, announceKept, keptLabel, IMAGE_GONE, blankRequest, isPaper, takesSheets, maxCopies, drawnSize,
     previewImg, showPreview, savedOf, BASE
 } from './core.js';
 import { perCopyOf } from './media.js';
@@ -314,7 +314,7 @@ async function showDetail(item, values = null, hand = {}) {
         </div>
         <div id="tplMore"></div>`;
     $('[data-unsel]', box).onclick = hideDetail;
-    const copiesNow = () => copiesOf(onTape(work.design).label_size);
+    const copiesNow = () => copiesOf(drawnSize(work.design));
     let lastSheet = null;
     // Only the answer to the last preview asked is shown, earlier ones may come later
     let asked = 0;
@@ -399,7 +399,7 @@ async function showDetail(item, values = null, hand = {}) {
         else $$('#tplFields [data-blank]').forEach(inp => { const v = work.values[inp.dataset.blank] ?? ''; if (inp.value !== v) inp.value = v; });
         later();
     };
-    $$('[data-cp]', box).forEach(b => b.onclick = () => { $('#tplCopies').value = copiesOf(onTape(work.design).label_size, +b.dataset.cp); later(); });
+    $$('[data-cp]', box).forEach(b => b.onclick = () => { $('#tplCopies').value = copiesOf(drawnSize(work.design), +b.dataset.cp); later(); });
     $('#tplCopies').addEventListener('input', later);
     const fillTo = n => { $('#tplCopies').value = n; shot(); };
     $('#tplSheet').onclick = e => {

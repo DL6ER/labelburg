@@ -266,6 +266,10 @@ def test_label_sizes_without_the_prefix_of_their_driver(monkeypatch):
     ('Epson/ESC-POS', '80', 'escpos80'),
     ('Epson/ESC-POS-180', '80', 'escpos80-180'),
     ('Epson/ESC-POS-180', '58 mm', 'escpos58-180'),
+    ('PT-P900W', '3.5 mm', 'pt3.5'),
+    ('PT-P900W', '12 mm', 'pt12-360'),
+    ('PT-P900W', '18 mm', '18'),
+    ('PT-P750W', '18 mm', 'pt18'),
 ])
 def test_label_sizes_without_the_prefix_on_each_resolution(model, label_size, size):
     assert mcp_tools.label_size_for(model, label_size) == size

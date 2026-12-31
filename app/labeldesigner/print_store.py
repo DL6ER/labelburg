@@ -19,6 +19,8 @@ import threading
 import time
 import uuid
 
+from PIL.PngImagePlugin import PngInfo
+
 from .drivers.devices import flock_within
 
 try:
@@ -195,15 +197,22 @@ def _write(path: str, content: bytes):
         raise
 
 
+# The text in the PNG of a page of a PDF that tells the resolution it was drawn
+# at, nothing else: its size in the file follows from it
+PAGE_DPI = 'labelburg-dpi'
+
+
 def png(image) -> bytes:
     """image as PNG, quickly made: it is written while the request waits."""
-    out = io.BytesIO()
+    out, text = io.BytesIO(), PngInfo()
+    if dpi := image.info.get(PAGE_DPI):
+        text.add_text(PAGE_DPI, str(dpi))
     try:
-        image.save(out, 'PNG', compress_level=1)
+        image.save(out, 'PNG', compress_level=1, pnginfo=text)
     except OSError:
         # E.g. CMYK, which PNG has not
         out = io.BytesIO()
-        image.convert('RGBA' if 'A' in image.getbands() else 'RGB').save(out, 'PNG', compress_level=1)
+        image.convert('RGBA' if 'A' in image.getbands() else 'RGB').save(out, 'PNG', compress_level=1, pnginfo=text)
     return out.getvalue()
 
 

@@ -1,5 +1,6 @@
 """Label sizes, as each driver describes those of its printers."""
 
+import math
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -15,6 +16,13 @@ class FormFactor(IntEnum):
     ROUND_DIE_CUT = 3
     # Endless P-touch tape
     PTOUCH_ENDLESS = 4
+    # Heat-shrink tube for P-touch printers
+    PTOUCH_TUBE = 5
+
+
+PTOUCH_FORMS = (FormFactor.PTOUCH_ENDLESS, FormFactor.PTOUCH_TUBE)
+# As long as their print
+ENDLESS_FORMS = (FormFactor.ENDLESS, *PTOUCH_FORMS)
 
 
 class Color(IntEnum):
@@ -51,9 +59,10 @@ class Label:
     pieces follow from it: how many across (lanes), how many along (rows),
     and the gap between lanes in mm; given without a grid, they make one
     without margins. gap is the paper in mm between die-cut labels on
-    their roll."""
+    their roll. shrinks_to: of heat-shrink tube, the part of its width it
+    shrinks to, 2 a half and 3 a third, None of anything else."""
     identifier: str
-    tape_size: tuple[int, int]
+    tape_size: tuple[float, float]
     form_factor: FormFactor
     dots_total: tuple[int, int]
     dots_printable: tuple[int, int]
@@ -64,6 +73,7 @@ class Label:
     pieces: tuple[int, int, float] | None = None
     gap: float = 0
     grid: Grid | None = None
+    shrinks_to: int | None = None
 
     def __post_init__(self):
         grid, pieces = self.grid, self.pieces
@@ -75,6 +85,12 @@ class Label:
         if grid is not None:
             pieces = (grid.columns, grid.rows, whole(round(grid.step[0] - grid.size[0], 3)) if grid.columns > 1 else 0)
         object.__setattr__(self, 'pieces', pieces if grid is not None else (1, 1, 0))
+
+    @property
+    def told_width(self) -> int | float:
+        """The width in mm a printer tells the label by and is told: of TZe
+        tape and tube in whole mm, 3.5 mm as 4."""
+        return math.ceil(self.tape_size[0]) if self.form_factor in PTOUCH_FORMS else self.tape_size[0]
 
     @property
     def name(self) -> str:

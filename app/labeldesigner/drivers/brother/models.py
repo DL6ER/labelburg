@@ -21,7 +21,10 @@ class Model:
     quality_flag: whether it takes the flag of print quality in its print
     information. default_mode: whether it is switched back to its default
     mode after a job (ESC i a FFh). optional_cutter: whether its cutter is an
-    optional unit."""
+    optional unit. tells_last_page: whether ESC i z tells the last page of
+    a job, a single one too, as 2, only in the reference of the PT-P900
+    series (n9, p. 34); the PT-D460BT family is always told so, see
+    Raster.add_alone()."""
     identifier: str
     speed: float = 0
     max_length_dots: int = 11811
@@ -45,6 +48,7 @@ class Model:
     quality_flag: bool = True
     default_mode: bool = False
     optional_cutter: bool = False
+    tells_last_page: bool = False
 
 
 # TD models by series and dpi: model code, series 35h (TD2000 p. 22, TD2300
@@ -146,16 +150,19 @@ MODELS = {model.identifier: model for model in (
     Model('PT-P710BT', speed=20, max_length_dots=7086, dpi=180, number_bytes_per_row=16, cut_every=0,
           status_notification=True, num_invalidate_bytes=100, series_code=0x30, bluetooth=True, usb_product=0x20AF),
     # "q" (71h) on USB as 2083h in the reference of the PT-P900 series (pp. 24, 49)
-    Model('PT-P900', speed=60, max_length_dots=14173, dpi=360, number_bytes_per_row=70, series_code=0x30, model_code=0x71),
+    Model('PT-P900', speed=60, max_length_dots=14173, dpi=360, number_bytes_per_row=70, tells_last_page=True,
+          series_code=0x30, model_code=0x71),
     # "o" is 6Fh, not the 69h of the PT-P900 reference; Brother's index links it as 6F30
     # https://support.brother.com/g/s/es/dev/en/command/reference/index.html
-    Model('PT-P900W', speed=60, max_length_dots=14173, dpi=360, number_bytes_per_row=70, series_code=0x30, model_code=0x6F),
-    Model('PT-P950NW', speed=60, max_length_dots=14173, dpi=360, number_bytes_per_row=70, series_code=0x30, model_code=0x70),
+    Model('PT-P900W', speed=60, max_length_dots=14173, dpi=360, number_bytes_per_row=70, tells_last_page=True,
+          series_code=0x30, model_code=0x6F),
+    Model('PT-P950NW', speed=60, max_length_dots=14173, dpi=360, number_bytes_per_row=70, tells_last_page=True,
+          series_code=0x30, model_code=0x70),
     # After Brother's raster command reference of the PT-P900 series: model
     # code 78h, it sends its status while printing only when told so
     # https://download.brother.com/welcome/docp100407/cv_ptp900_eng_raster_102.pdf
     Model('PT-P910BT', speed=20, max_length_dots=14173, dpi=360, number_bytes_per_row=70, status_notification=True,
-          series_code=0x30, model_code=0x78, bluetooth=True),
+          tells_last_page=True, series_code=0x30, model_code=0x78, bluetooth=True),
     # The PT-D460BT family after ptouch-print's libptouch.c, Brother names no model codes;
     # speeds and longest labels after Brother's User's Guides
     Model('PT-D410', speed=20, max_length_dots=2126, dpi=180, number_bytes_per_row=16, cutting=False, expanded_mode=False,

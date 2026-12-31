@@ -106,8 +106,8 @@ MEDIA_TYPES = {
     0xFF: ('Incompatible tape', 'Incompatible'),
 }
 
-# Heat-shrink tube, HS 2:1 and 3:1
-TUBES = {MEDIA_TYPES[0x11][0], MEDIA_TYPES[0x17][0]}
+# Heat-shrink tube, HS 2:1 and 3:1: it shrinks to a half and to a third
+TUBES = {MEDIA_TYPES[0x11][0]: 2, MEDIA_TYPES[0x17][0]: 3}
 
 TAPE_COLORS = {
     0x01: 'White', 0x02: 'Other', 0x03: 'Clear', 0x04: 'Red', 0x05: 'Blue', 0x06: 'Yellow', 0x07: 'Green',

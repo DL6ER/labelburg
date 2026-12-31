@@ -210,21 +210,29 @@ class Connection:
         self._buffer = b''
         if is_device(self._target):
             self._socket = (usbip.Socket if usbip.is_address(self._target) else _Device)(self._target, self._timeout)
-            # An answer someone before did not read would be taken for ours
-            self._socket.settimeout(0.1)
-            drained, until = 0, time.monotonic() + DRAIN_TIME
             try:
-                while data := self._socket.recv(65536):
-                    drained += len(data)
-                    if drained > DRAIN_BYTES or time.monotonic() > until:
-                        self._socket.close()
-                        self._socket = None
-                        raise VC500WError('The printer does not stop sending')
-            except TimeoutError:
-                pass
+                self._drain()
+            except BaseException:
+                # Opened by __init__(), no __exit__() closes it
+                self._socket.close()
+                self._socket = None
+                raise
             self._socket.settimeout(self._timeout)
         else:
             self._socket = reach.create_connection((self._target, self._port), timeout=self._timeout)
+
+    def _drain(self):
+        """Drop an answer someone before did not read, it would be taken for
+        ours."""
+        self._socket.settimeout(0.1)
+        drained, until = 0, time.monotonic() + DRAIN_TIME
+        try:
+            while data := self._socket.recv(65536):
+                drained += len(data)
+                if drained > DRAIN_BYTES or time.monotonic() > until:
+                    raise VC500WError('The printer does not stop sending')
+        except TimeoutError:
+            pass
 
     def __enter__(self):
         return self
