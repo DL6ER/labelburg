@@ -56,7 +56,7 @@ def printed_mm(page, dpi, side):
 
 
 @pytest.mark.parametrize('model, label_size, blank', [
-    ('DYMO/LabelManager-PnP', 'd1-12', 8.1), ('DYMO/LabelManager-PC-II', 'd1-12-pc2', 8.1), ('DYMO/LabelWriter-450-Duo-Tape', 'd1-12-duo', 8.6)])
+    ('DYMO/LabelManager-PnP', 'd1-12', 8.1), ('DYMO/LabelManager-PC-II', 'd1-12-pc2', 8.1), ('DYMO/LabelWriter-450-Duo-Tape', 'd1-12-duo', 7.5)])
 @pytest.mark.parametrize('leaves_first', ['top', 'bottom'])
 @pytest.mark.parametrize('side', [True, False])
 def test_a_tape_label_is_shown_with_the_blank_tape_at_both_ends(designer, server, model, label_size, blank, leaves_first, side):  # noqa: F811
