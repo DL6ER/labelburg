@@ -208,7 +208,7 @@ def test_each_tape_is_printed_on_its_pins(printer, model, label_size, across, do
     assert dot_tab + len(row) <= labelmanager.HEAD_DOTS[model] // 8
 
 
-def test_a_duo_cuts_its_labels_as_the_sources_send_it(printer):
+def test_a_duo_cuts_its_labels_after_feeding_twice_the_tape_to_the_cutter(printer):
     assert _send(DUO, 'd1-12-duo', [_black(64, 2)]) == ''
     assert b''.join(printer.written) == (
         SYNC + ASK + SYNC + b'\x1bC\x00' + b'\x1bB\x04' + b'\x1bD\x08' + (b'\x16' + b'\xff' * 8) * 2
