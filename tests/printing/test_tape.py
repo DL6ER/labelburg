@@ -46,6 +46,43 @@ def test_tze_labels_go_on_the_tape_of_the_same_width_of_the_other_print_head():
     assert not tape.placed('pt12', t) and tape.placed('12', t)
 
 
+@pytest.mark.parametrize('model, suffix', [('PT-P750W', ''), ('PT-P900W', '-360')])
+def test_heat_shrink_tube_is_told_apart_from_tze_tape_of_its_width(model, suffix):
+    half, third = {'media_type': 'Heat-Shrink Tube (HS 2:1)'}, {'media_type': 'Heat-Shrink Tube (HS 3:1)'}
+    # Reported in whole mm as the reference of the PT-P900 series gives them (p. 26)
+    assert [tape.detect(reported(model, width, **half), '', '62').id for width in (6, 9, 12, 18, 24)] == \
+        [f'hs{width}{suffix}' for width in ('5.8', '8.8', '11.7', '17.7', '23.6')]
+    # None is given for the others, taken rounded up or down
+    assert [tape.detect(reported(model, width, **third), '', '62').id for width in (5, 6, 9, 11, 12, 21)] == \
+        [f'hs{width}{suffix}' for width in ('5.2', '5.2', '9', '11.2', '11.2', '21')]
+    assert tape.detect(reported(model, 9, media_type='Laminated tape'), '', '62').id == f'pt9{suffix}'
+    # A label for tape is placed on the tube, one for the tube of the other print head is on its own
+    t = tape.detect(reported(model, 9, **third), '', '62')
+    assert tape.placed(f'pt9{suffix}', t) and tape.on_tape({'label_size': 'pt9', 'orientation': 'rotated'}, t)['label_size'] == t.id
+    assert not tape.placed('hs9', t) and not tape.placed('hs9-360', t)
+    assert [tape.same_paper(size, model) for size in ('pt9', 'hs9', 'hs9-360')] == [f'pt9{suffix}', f'hs9{suffix}', f'hs9{suffix}']
+
+
+def test_only_the_wide_print_head_with_heat_shrink_tube_takes_31_mm():
+    status = {'media_type': 'Heat-Shrink Tube (HS 3:1)'}
+    assert tape.detect(reported('PT-P900', 31, **status), '', '62').id == 'hs31'
+    for model in ('PT-P750W', 'PT-P910BT'):
+        assert tape.detect(reported(model, 31, **status), '', '62').unknown == '31 mm'
+    # Reported by another width than assumed, tube counts as tape of it
+    for model, width, size in (('PT-P900W', 24, 'pt24-360'), ('PT-P900W', 36, 'pt36'), ('PT-P750W', 18, 'pt18')):
+        assert tape.detect(reported(model, width, **status), '', '62').id == size
+    # Told without its kind, e.g. over IPP, the tube set by hand counts
+    untold = reported('PT-P900W', 12, media_type='Continuous length tape')
+    assert tape.detect(untold, '', '62').id == 'pt12-360'
+    assert tape.detect(untold, 'hs11.7-360', '62') == Tape('hs11.7-360', assumed=False, manual=True)
+    assert tape.detect(untold, 'hs5.8-360', '62').id == 'pt12-360'
+    assert tape.detect(reported('PT-P900W', 12, media_type='Laminated tape'), 'hs11.7-360', '62').id == 'pt12-360'
+    # Models without sizes of tube print it as tape of its width, as before
+    for model, size in (('PT-E560BT', 'pt12'), ('PT-P910BT', 'pt12-360')):
+        assert tape.detect(reported(model, 12, media_type='Heat-Shrink Tube (HS 2:1)'), '', '62').id == size
+    assert not any(size.startswith('hs') for size in tape.takes('PT-P910BT') + tape.takes('PT-D460BT'))
+
+
 def test_labels_and_settings_with_18_keep_it_on_the_pt_p900_series():
     assert tape.hand_set('18', 'PT-P900') == '18'
     # One of the same tape set for the other print head counts as that of the printer

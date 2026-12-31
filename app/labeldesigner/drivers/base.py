@@ -189,10 +189,10 @@ class Driver:
         longest print. None where labels are as long as their content."""
         return None
 
-    def length_problem(self, model: str, dots: int, high_res: bool, device: str = '') -> str:
+    def length_problem(self, model: str, dots: int, high_res: bool, device: str = '', label_size: str = '') -> str:
         """Why the model refuses a label of dots along the tape, made at 600
         dpi with high_res, as too long, or an empty string. device: the
-        printer, whose media may allow less."""
+        printer, whose media may allow less, as may the label_size."""
         return ''
 
     def shortest_cut(self, model: str, label_size: str, cutter: bool) -> float:
@@ -205,6 +205,16 @@ class Driver:
         """The label size the model prints a label made for label_size on:
         the same paper of another model, else label_size."""
         return label_size
+
+    def loads(self, label, state: dict) -> bool:
+        """Whether the status of a printer that tells a width tells that of
+        the label size, of the length it tells."""
+        return label.told_width == state['media_width']
+
+    def tells_no_kind(self, state: dict) -> bool:
+        """Whether a status that tells the width of a tape does not tell
+        whether it is heat-shrink tube."""
+        return False
 
     def capabilities(self, model: str) -> dict:
         """What the label designer offers for the model: the qualities it

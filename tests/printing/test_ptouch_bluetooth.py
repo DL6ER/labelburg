@@ -176,7 +176,8 @@ def test_what_the_label_designer_offers(model, half_cut):
 
 def test_tapes_of_each_print_head():
     assert [label.identifier for label in drivers.BROTHER.labels if drivers.BROTHER.fits(label, 'PT-P710BT')] == \
-        ['pt6', 'pt9', 'pt12', 'pt18', 'pt24']
+        ['pt6', 'pt9', 'pt12', 'pt18', 'pt24', 'hs5.8', 'hs8.8', 'hs11.7', 'hs17.7', 'hs23.6', 'hs5.2', 'hs9', 'hs11.2', 'hs21']
+    # Of heat-shrink tube the PT-P910BT takes none (p. 26)
     assert [label.identifier for label in drivers.BROTHER.labels if drivers.BROTHER.fits(label, 'PT-P910BT')] == \
         ['18', 'pt3.5', 'pt6-360', 'pt9-360', 'pt12-360', 'pt24-360', 'pt36']
 
@@ -342,7 +343,7 @@ def test_labels_too_long_for_heat_shrink_tube_are_refused(tmp_path, brother_on_b
     client = make_client(tmp_path, model='PT-P710BT', printer=DEVICE)
     assert client.get(STATUS).get_json()['printers'][0]['media_type'].startswith('Heat-Shrink Tube')
     response = client.post(PRINT, data=dict(EXAMPLE_FORMDATA, label_size='pt12', label_length='600'))
-    assert (response.status_code, response.get_json()['message']) == (400, 'Labels on heat-shrink tube can be at most 500 mm long')
+    assert (response.status_code, response.get_json()['message']) == (400, 'label_length must not be longer than 500 mm on this tape')
     response = client.post(PRINT, data=dict(EXAMPLE_FORMDATA, label_size='pt12', label_length='400'))
     assert outcome(client, response) == ('printed', '') and len(fake.jobs) == 1
 

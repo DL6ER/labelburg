@@ -299,6 +299,8 @@ def test_status_tells_the_label_sizes_each_printer_takes(client, monkeypatch):
     # the PT-P900 series that the other P-touch printers take too
     later = ('d1-12-280', 'd1-12-420p', 'd1-12-pc2', 'd1-6-280', 'd1-6-420p', 'd1-9-280', 'd1-9-420p', 'd1-9-pc2',
              'd1-12-duo', 'd1-6-duo', 'd1-9-duo', 'd1-19-duo', 'd1-24-duo')
+    # Nor the tubes of the wider print head
+    later += tuple(s for s in tape.SIZES if s.startswith('hs') and s.endswith('-360'))
     every = [s for s in tape.SIZES if tape.TAKEN_BY[s] and not s.startswith(('zpl300-', 'tspl300-', 'dymo203-', 'ipp', 'sheet-'))
              and not s.endswith('-180') and s not in later and s not in ('phomemo-m02pro', '18', 'pt6-360', 'pt9-360', 'pt12-360', 'pt24-360')]
     alike = (('niimbot',), ('td2-', 'td23-', 'td4-'), ('supvan',))

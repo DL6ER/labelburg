@@ -103,7 +103,7 @@ export function fmtTime(ts) {
 
 // --- Tapes and printers ------------------------------------------------------
 
-export const isEndless = s => s.form === 'endless' || s.form === 'ptouch_endless';
+export const isEndless = s => s.form === 'endless' || s.form === 'ptouch_endless' || s.form === 'ptouch_tube';
 export const isPtouch = id => !!SIZES[id] && SIZES[id].models.length > 0 && SIZES[id].models.every(m => m.startsWith('PT-'));
 export const isColorTape = id => !!SIZES[id] && SIZES[id].palette === 'color';
 // Every label preview is the label as made, marked with its label size: one
@@ -177,6 +177,7 @@ export function sizeShort(id) {
     if (!s) return id;
     if (isPaper(id)) return s.sheet.chip;
     if (isColorTape(id)) return `${s.tape[0]} mm color`;
+    if (s.form === 'ptouch_tube') return `${s.tape[0]} mm tube`;
     if (isEndless(s) || isPtouch(id)) return `${s.tape[0]} mm${s.red ? ' red' : ''}`;
     if (s.form === 'round_die_cut') return `${s.tape[0]} mm round`;
     return `${s.tape[0]} x ${s.tape[1]} mm`;
@@ -554,8 +555,9 @@ function b64ToBlob(b64, mime) {
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     return new Blob([bytes], { type: mime });
 }
-export const highRes = (p = S.printer) => kept(p).quality === 'high' && (!p || printerCaps(p).high_res);
-export const dpiOf = (labelSize, high = highRes()) => SIZES[labelSize] ? SIZES[labelSize].dpi[high ? 1 : 0] : 300 * (high ? 2 : 1);
+// Not of a label on heat-shrink tube, as prints_dense() on the server
+export const highRes = (labelSize, p = S.printer) => kept(p).quality === 'high' && (!p || printerCaps(p).high_res) && (SIZES[labelSize] || {}).form !== 'ptouch_tube';
+export const dpiOf = (labelSize, high = highRes(labelSize)) => SIZES[labelSize] ? SIZES[labelSize].dpi[high ? 1 : 0] : 300 * (high ? 2 : 1);
 export const dotsToMm = (dots, dpi) => Math.round((+dots || 0) / dpi * 25.4 * 10) / 10;
 export const mmToDots = (mm, dpi) => Math.round(mm * dpi / 25.4);
 
@@ -589,7 +591,7 @@ export function formFor(design, copies = 1, forPrint = false, values = null, mar
         if (marks) fd.append('mark_blanks', '1');
     }
     fd.append('print_count', String(copies));
-    fd.set('high_res', highRes(printer) ? '1' : '0');
+    fd.set('high_res', highRes(design.label_size, printer) ? '1' : '0');
     if (forPrint) {
         fd.set('fast_printing', kept(printer).quality === 'fast' ? '1' : '0');
         const c = cutOf(design, printer);
@@ -694,7 +696,7 @@ async function nextValues(saved) {
 }
 // printed: the numbers of continuing counters a label printed before showed
 export async function preview(design, values, copies = 1, perCopy = 0, total = 0, onTapeColors = false, list = '', saved = '', printed = null) {
-    const asked = Object.assign({}, onTape(design), { high_res: highRes() ? '1' : '0' });
+    const onIt = onTape(design), asked = Object.assign({}, onIt, { high_res: highRes(onIt.label_size) ? '1' : '0' });
     // A label the cutter cuts may come out longer, as the server makes it
     const cut = cutOf(asked, S.printer).cut;
     // On a roll with several labels to a page the server tells how the copies fill the last one,

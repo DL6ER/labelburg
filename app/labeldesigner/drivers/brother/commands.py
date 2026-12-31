@@ -73,16 +73,16 @@ class Raster:
             self.data += b'\x1b\x69\x61\xff'
 
     def add_media_and_quality(self, lines: int, media_type: int | None, width: int, length: int, quality: bool,
-                              last_page: bool):
+                              last_page: bool, check_width: bool = True):
         """Print information (ESC i z). Without a media type, the printer
-        checks the width of its media only. A TD printer is given the length
-        of die-cut labels only, as in the example of a continuous roll
-        (TD2000 2.1), and the quality where it takes it. The page is told as
-        the first (0), another (1) or, where the model tells it apart, the
-        last one or the only one of the job (2)."""
+        checks the width of its media only, with check_width off not even
+        that. A TD printer is given the length of die-cut labels only, as in
+        the example of a continuous roll (TD2000 2.1), and the quality where
+        it takes it. The page is told as the first (0), another (1) or, where
+        the model tells it apart, the last one or the only one of the job (2)."""
         given_length = not self.td or length > 0
         quality = quality and self.spec.quality_flag
-        flags = 0x80 | (media_type is not None) << 1 | 1 << 2 | given_length << 3 | quality << 6
+        flags = 0x80 | (media_type is not None) << 1 | check_width << 2 | given_length << 3 | quality << 6
         self.data += b'\x1b\x69\x7a' + bytes([flags, media_type or 0, width & 0xFF, length & 0xFF])
         page = 2 if last_page and self.spec.tells_last_page else min(self.page_number, 1)
         self.data += struct.pack('<L', lines) + bytes([page, 0])
