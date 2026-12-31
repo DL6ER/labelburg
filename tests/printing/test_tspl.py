@@ -2,6 +2,7 @@
 programming manual (version 3.0) gives its commands, the status byte of
 <ESC>!?, detection by device ID, and printers behind a device file, PyUSB
 and the network."""
+import contextlib
 import json
 import os
 import select
@@ -18,7 +19,7 @@ from app.labeldesigner import adding, snmp
 from app.labeldesigner.drivers import backends, devices, diecut, progress, reach, tspl, zpl
 from app.labeldesigner.drivers.brother import network as brother_network
 from app.labeldesigner.drivers.tspl import protocol
-from tests.helpers import make_client, outcome, without_status
+from tests.helpers import make_client, outcome, stop_serving, without_status
 from tests.printing.test_adding import connections, identity, print_port  # noqa: F401
 from tests.printing.test_ipp import fake_printer, response  # noqa: F401
 from tests.printing.test_snmp import agent  # noqa: F401
@@ -124,7 +125,7 @@ class FakeNetworkTspl(FakeTspl):
         super().__init__(*args, **kwargs)
         self.server = socket.create_server(('127.0.0.1', 0))
         self.port = self.server.getsockname()[1]
-        self.connections = 0
+        self.connections, self.taken = 0, []
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self):
@@ -134,13 +135,14 @@ class FakeNetworkTspl(FakeTspl):
             except OSError:
                 return
             self.connections += 1
-            with conn:
+            self.taken.append(conn)
+            with conn, contextlib.suppress(OSError):
                 while data := conn.recv(65536):
                     if answer := self.heard(data):
                         conn.sendall(answer)
 
     def close(self):
-        self.server.close()
+        stop_serving(self.server, *self.taken)
 
 
 @pytest.fixture

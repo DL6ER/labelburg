@@ -16,7 +16,7 @@ from app.labeldesigner.drivers.brother import usb
 from app.labeldesigner.drivers.escpos import protocol as escpos
 from app.labeldesigner.drivers.vc500w import DRIVER as VC500W
 from app.labeldesigner.drivers.vc500w import protocol as vc500w
-from tests.helpers import make_client, outcome, within
+from tests.helpers import close_shared, make_client, outcome, within
 from tests.printing.test_vc500w import FakeVC500W
 from tests.printing.test_usb_jobs import COMPLETED, PHASE_CHANGE, PRINTING, REPLY, WAITING, status
 from tests.printing.usbip_host import QL1100_ID, VC500W_ID, FakeHost, SharedDevice, TricklingHost, config_descriptor
@@ -931,12 +931,46 @@ def test_status_request_sent_anew_late_still_goes_out(host, monkeypatch):
     assert ql.received == b'\x1biS'
 
 
+def test_printers_are_closed_while_a_query_is_collected(host, monkeypatch):
+    # Python collects a query in a reference cycle at any time, also right after its printer was closed
+    query, close = backends.open_printer(host.address()), usbip.SharedPrinter.close
+
+    def closed(printer_):
+        close(printer_)
+        query.dispose()
+    monkeypatch.setattr(usbip.SharedPrinter, 'close', closed)
+    close_shared(usbip._printers)
+    assert usbip._printers == {} and query.dev.broken
+
+
+def test_printers_are_closed_while_another_thread_lets_the_last_one_go():
+    class Emptied(dict):
+        def __len__(self):
+            # As it was before the other thread took it out
+            return 1
+    close_shared(Emptied())
+
+
 def test_connection_that_failed_is_let_go_once_released(host):
     FakeQL(host.devices[0])
     printer_ = usbip.connect(host.address())
     printer_._fail(OSError(errno.EIO, 'Writing to the printer failed (-71)'))
     usbip.release(printer_)
     assert usbip.key(host.address()) not in usbip._printers
+
+
+def test_printer_taken_out_while_it_is_let_go(host, monkeypatch):
+    # Python may collect a query of the printer in between, which lets it go too
+    class Collecting(dict):
+        def get(self, name, default=None):
+            found = super().get(name, default)
+            self.clear()
+            return found
+    printer_ = usbip.connect(host.address())
+    name = usbip.key(host.address())
+    monkeypatch.setattr(usbip, '_printers', Collecting({name: printer_}))
+    usbip._let_go(name, printer_)
+    assert name in usbip._released and printer_.broken
 
 
 def test_answer_between_queries_is_kept(host):

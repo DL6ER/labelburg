@@ -143,6 +143,7 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
         raster.add_switch_mode()
         raster.add_status_notification()
     for i, im in enumerate(images):
+        last_page = i == len(images) - 1
         if im.mode.endswith('A'):
             # In front of a white background
             background = Image.new('RGB', im.size, (255, 255, 255))
@@ -220,19 +221,19 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
         else:
             raster.add_status_information()
         if label.form_factor in (FormFactor.DIE_CUT, FormFactor.ROUND_DIE_CUT):
-            raster.add_media_and_quality(im.size[1], 0x0B, tape[0], tape[1], hq)
+            raster.add_media_and_quality(im.size[1], 0x0B, tape[0], tape[1], hq, last_page)
         elif label.form_factor == FormFactor.ENDLESS:
-            raster.add_media_and_quality(im.size[1], 0x0A, tape[0], 0, hq)
+            raster.add_media_and_quality(im.size[1], 0x0A, tape[0], 0, hq, last_page)
         else:
             # A P-touch printer reads media type 0 as "no tape", a PT-E550W
             # half cut the tape and hung in the printing state. The PT-P900
             # series prints at high resolution on laminated tape, told as 09h.
             # The width of some tube is not known to be compared, see labels.loaded().
-            raster.add_media_and_quality(im.size[1], 0x09 if dpi_600 and not tube else None, tape[0], 0, hq,
+            raster.add_media_and_quality(im.size[1], 0x09 if dpi_600 and not tube else None, tape[0], 0, hq, last_page,
                                          check_width=label.shrinks_to != 3)
         if cut:
             # A printer without ESC i A cuts after each page told to cut
-            raster.add_autocut(autocut and (raster.spec.cut_every > 0 or (i + 1) % cut_every == 0 or i == len(images) - 1))
+            raster.add_autocut(autocut and (raster.spec.cut_every > 0 or (i + 1) % cut_every == 0 or last_page))
             if autocut:
                 raster.add_cut_every(cut_every)
         raster.add_expanded_mode(cut, dpi_600, red, half_cut, chain)
@@ -242,7 +243,7 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
             raster.add_raster_data(black_im, red_im)
         else:
             raster.add_raster_data(im)
-        raster.add_print(last_page=i == len(images) - 1)
+        raster.add_print(last_page)
     raster.add_default_mode()
 
 

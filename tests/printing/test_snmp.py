@@ -9,7 +9,7 @@ import pytest
 from app import create_app
 from app.labeldesigner import snmp
 from app.labeldesigner.drivers.brother import network
-from tests.helpers import outcome
+from tests.helpers import outcome, stop_serving
 from tests.printing.test_ipp import fake_printer, fixture as ipp_fixture, network_job  # noqa: F401
 from tests.printing.test_tape_colors import colors, ptouch_status
 
@@ -62,6 +62,9 @@ def agent(fake_printer, monkeypatch):
                 data, address = sock.recvfrom(65535)
             except OSError:
                 return
+            if not data:
+                # Woken by stop_serving()
+                return
             state['requests'] += 1
             if state['ignore']:
                 state['ignore'] -= 1
@@ -76,7 +79,7 @@ def agent(fake_printer, monkeypatch):
     monkeypatch.setattr(network, '_snmp_unavailable', {})
     state['port'] = sock.getsockname()[1]
     yield state
-    sock.close()
+    stop_serving(sock)
 
 
 def printer_state(block: bytes, printer_status: int = IDLE) -> dict:
