@@ -6002,7 +6002,7 @@
           "switch_off": {
             "type": "string",
             "enum": ["never", "10", "20", "30", "40", "50", "60"],
-            "description": "When a Brother QL-700, QL-800, QL-810W or QL-820NWB on USB, also shared over USB/IP, switches itself off unused, in minutes or `never`, which a QL-810W and QL-820NWB refuse; a QL-810W on Wi-Fi and a QL-820NWB on a network or Bluetooth stay on all the same. A change is sent to the printer at once, which keeps it, and asked back, then kept here; where the printer is not told, e.g., it cannot be reached or still prints, or answers that it holds another, the change is refused, other settings of the same request are kept all the same. Where the printer took it but the settings could not be written, the answer is 500 and says so. Not set, the printer keeps what it has. Printers on the network or Bluetooth and other printers refuse it."
+            "description": "When a Brother QL-700, QL-800, QL-810W or QL-820NWB on USB, also shared over USB/IP, switches itself off unused, in minutes or `never`, which a QL-810W may not take; a QL-810W on Wi-Fi and a QL-820NWB on a network or Bluetooth stay on all the same. A change is sent to the printer at once, which keeps it, and asked back, then kept here; where the printer is not told, e.g., it cannot be reached or still prints, or answers that it holds another, the change is refused, other settings of the same request are kept all the same. Where the printer took it but the settings could not be written, the answer is 500 and says so. Not set, the printer keeps what it has. Printers on the network or Bluetooth and other printers refuse it."
           },
           "cutter": {
             "type": "string",

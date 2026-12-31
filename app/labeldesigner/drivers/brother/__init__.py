@@ -13,7 +13,7 @@ from ..labels import ENDLESS_FORMS, Color, FormFactor
 from . import labels as tables, labels_td, names, network, raster, usb
 from .commands import switch_off_commands
 from .models import (AUTO_CUTTERS, HALF_CUTTERS, MIN_PRINT_LENGTH, MIN_PTOUCH_PRINT_LENGTH, MODELS, PTOUCH_BESIDES, QL_BESIDES,
-                     QUALITY_SLOWER, RED_SPEED, SHOWN_AS, SWITCH_OFF_MODELS, TD_PRINTERS, TUBE_LENGTH, TUBE_TOO_LONG, TWO_TIMERS, UNNAMED_ON_BLUETOOTH,
+                     QUALITY_SLOWER, RED_SPEED, SHOWN_AS, SWITCH_OFF_MODELS, TD_PRINTERS, TUBE_LENGTH, TUBE_TOO_LONG, UNNAMED_ON_BLUETOOTH,
                      length_problem, longest_label, named, resolution_problem, tube_lines)
 from .status import TUBES, reported_texts
 
@@ -41,10 +41,8 @@ def _told_switch_off(device: str, model: str) -> bool:
 
 def _switch_off(model: str) -> list[str]:
     """How long a printer of the model is told to stay on unused, of
-    SWITCH_OFF: not never where it has two timers, see TWO_TIMERS."""
-    if model not in SWITCH_OFF_MODELS:
-        return []
-    return [choice for choice in SWITCH_OFF if choice != 'never' or model not in TWO_TIMERS]
+    SWITCH_OFF."""
+    return list(SWITCH_OFF) if model in SWITCH_OFF_MODELS else []
 
 
 def _named(state: dict, model: str) -> dict:

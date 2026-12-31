@@ -58,8 +58,6 @@ NO_SIDES = 'This printer has one roll'
 NO_CUTTER_OPTION = 'This printer has no cutter to attach'
 # Of a printer that is not told when to switch off, see Driver.switch_off()
 NO_SWITCH_OFF = 'This printer is not told when to switch itself off'
-# Of one that switches itself off after 60 minutes at most
-NO_NEVER = 'This printer cannot be told to stay on'
 # Of an office printer, which prints a sheet as it lies
 NO_ENDS = 'An office printer prints each sheet as it lies'
 TOO_MANY_PRINTERS = f'Settings are kept for at most {MAX_PRINTERS} printers'
@@ -304,7 +302,7 @@ def checked(changes: dict, model: str, demo: bool = False, keeps_connection: boo
             if not offered:
                 raise ValueError(NO_SWITCH_OFF)
             if value not in offered:
-                raise ValueError(NO_NEVER if value == 'never' else SETTINGS_MESSAGE)
+                raise ValueError(SETTINGS_MESSAGE)
         elif value not in QUALITIES:
             raise ValueError(SETTINGS_MESSAGE)
     return changes
