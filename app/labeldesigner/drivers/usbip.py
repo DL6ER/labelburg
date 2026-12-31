@@ -533,7 +533,8 @@ def _let_go(name: str, printer: SharedPrinter):
     """Close the printer and take it out of _printers, kept in _released."""
     printer.close()
     if _printers.get(name) is printer:
-        del _printers[name]
+        # Python may let it go in between too, collecting a query of it
+        _printers.pop(name, None)
     now = time.monotonic()
     for other, (given_up, _, _) in list(_released.items()):
         if given_up + RELEASE_WAIT < now:

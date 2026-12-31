@@ -7,8 +7,8 @@ LPrint (lprint-dymo.c of commit 54f1c462, Apache-2.0) and thermal-label's
 d1-core (https://github.com/thermal-label/d1-core, src/protocol.ts and
 src/status.ts of commit 16126795, MIT) send them to a LabelManager: the tape
 type, the pins skipped and the bytes of each row, each row after SYN, blank
-rows that feed the print past the cutter, and ESC A for the status byte,
-which also paces a job."""
+rows that feed the print past the cutter, ESC E, which cuts on the Duo, and
+ESC A for the status byte, which also paces a job."""
 
 from .. import backends
 from ..dymo import protocol as dymo_protocol
@@ -28,6 +28,8 @@ DOT_TAB = ESC + b'B'
 BYTES_PER_LINE = ESC + b'D'
 # A row of dots follows (p. 24)
 SYN = b'\x16'
+# Cut the tape with the automatic cutter (p. 25)
+CUT = ESC + b'E'
 # Get the status byte (p. 25)
 STATUS = ESC + b'A'
 
@@ -49,7 +51,9 @@ CUTTER_TEXT = 'The cutter is jammed, mind its blade as you free it'
 ERROR_TEXT = 'The tape is stuck, open the printer and check the cassette'
 # A printer that shows only the USB drive it is set up from, see connect()
 USB_DRIVE_TEXT = 'The printer shows up as a USB drive only, switch it to printing first'
-TEXTS = (NO_TAPE_TEXT, CUTTER_TEXT, ERROR_TEXT, USB_DRIVE_TEXT)
+# The tape side of a Duo on usb://, which opens its label side
+LABEL_SIDE_TEXT = "Add the Duo's tape side by its /dev/usb/lp address"
+TEXTS = (NO_TAPE_TEXT, CUTTER_TEXT, ERROR_TEXT, USB_DRIVE_TEXT, LABEL_SIDE_TEXT)
 
 
 class UsbDrive(OSError):
@@ -59,14 +63,14 @@ class UsbDrive(OSError):
         super().__init__(USB_DRIVE_TEXT)
 
 
-def label(rows: list[bytes], dot_tab: int, feed: int) -> list[bytes]:
+def label(rows: list[bytes], dot_tab: int, feed: int, cut: bool = False) -> list[bytes]:
     """One label as its parts: the tape type, the dot tab and the bytes of
     its rows, each row after SYN, then feed blank rows (labelle,
     _raw_print_label() and _skip_lines(); thermal-label,
-    buildPrinterStream())."""
+    buildPrinterStream()), then the cut."""
     width = len(rows[0]) if rows else 0
     return ([TAPE_TYPE + DOT_TAB + bytes([dot_tab]) + BYTES_PER_LINE + bytes([width])] + [SYN + row for row in rows]
-            + [BYTES_PER_LINE + bytes([0])] + [SYN] * feed)
+            + [BYTES_PER_LINE + bytes([0])] + [SYN] * feed + [CUT] * cut)
 
 
 def pieces(labels: list[list[bytes]]) -> list[bytes]:
@@ -110,7 +114,9 @@ def status(c: Connection, key: str, job: bool = False, **then) -> int:
     return asked(c, key, SYNC + STATUS, 0, job, wait=PRINT_WAIT if job else None, **then)
 
 
-def printed(c: Connection, key: str) -> int:
+def printed(c: Connection, key: str, size: int = 1) -> int:
     """The status byte once the printer printed what came before, see
-    status(). Nothing dropped first: an empty read on PyUSB stops the head."""
-    return asked(c, key, STATUS, 0, fresh=True, wait=PRINT_WAIT, drop=False)
+    status(). Nothing dropped first: an empty read on PyUSB stops the head.
+    But where an answer has more bytes, on usblp only, what came late of the
+    one before, see dymo.protocol.whole()."""
+    return asked(c, key, STATUS, 0, fresh=True, wait=PRINT_WAIT, drop=size > 1, size=size)

@@ -13,7 +13,7 @@ from app.labeldesigner.drivers.escpos import protocol as escpos
 from app.labeldesigner.drivers.tspl import protocol as tspl
 from app.labeldesigner.drivers.vc500w import protocol as vc500w
 from app.labeldesigner.drivers.zpl import protocol as zpl
-from tests.helpers import within
+from tests.helpers import stop_serving, within
 
 
 class Names(dict):
@@ -135,7 +135,7 @@ class Listener:
                 return
 
     def close(self):
-        self.server.close()
+        stop_serving(self.server)
         for connection in self.accepted:
             connection.close()
 

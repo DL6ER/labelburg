@@ -144,8 +144,8 @@ def test_pt_p910bt_job_follows_the_reference():
             # Its status while printing only when told so (pp. 5, 33, 41)
             + b'\x1b\x69\x21\x00'
             + b'\x1b\x69\x53'
-            # Print information: width 36 mm, 2 lines (p. 33)
-            + b'\x1b\x69\x7a\xcc\x00\x24\x00\x02\x00\x00\x00\x00\x00'
+            # Print information: width 36 mm, 2 lines, a single page (pp. 33, 34)
+            + b'\x1b\x69\x7a\xcc\x00\x24\x00\x02\x00\x00\x00\x02\x00'
             # Auto cut, each label, half cut and no chain printing, 1 mm
             # margins at 360 dpi and TIFF compression as in the table (p. 5)
             + b'\x1b\x69\x4d\x40' + b'\x1b\x69\x41\x01' + b'\x1b\x69\x4b\x0c' + b'\x1b\x69\x64\x0e\x00' + b'\x4d\x02'

@@ -252,6 +252,7 @@ class Answering:
         self.send, self.closed = send, threading.Event()
         self.server = socket.create_server(('127.0.0.1', 0))
         self.port = self.server.getsockname()[1]
+        self.connections = []
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self):
@@ -260,6 +261,7 @@ class Answering:
                 connection, _ = self.server.accept()
             except OSError:
                 return
+            self.connections.append(connection)
             threading.Thread(target=self._answer, args=(connection,), daemon=True).start()
 
     def _answer(self, connection):
@@ -273,7 +275,7 @@ class Answering:
 
     def close(self):
         self.closed.set()
-        self.server.close()
+        stop_serving(self.server, *self.connections)
 
 
 def printed_days_ago(job_id: str, days: float):
@@ -324,6 +326,50 @@ class Arriving:
 
     def __exit__(self, *exc):
         return self.lock.__exit__(*exc)
+
+
+def close_shared(printers: dict):
+    """Close the printers shared over USB/IP. A job or query collected
+    meanwhile takes its broken printer out of printers, see usbip.release(),
+    as does another thread, also the last one."""
+    while True:
+        try:
+            _, shared = printers.popitem()
+        except KeyError:
+            return
+        shared.close()
+
+
+def stop_serving(server: socket.socket, *others: socket.socket):
+    """Close a server, waking the thread in its accept() or recvfrom(), which
+    closing alone does not. The other sockets are shut down only, the
+    threads that read them close them."""
+    for each in (server, *others):
+        try:
+            each.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            # Closed or shut down before, or UDP, which is woken all the same
+            pass
+    server.close()
+
+
+def threads_of_tests(before: set) -> list:
+    """The threads started since before that run code of the tests or an HTTP
+    server of theirs, not one answering a request nor those of the label
+    designer, e.g. its pools."""
+    def of_tests(target) -> bool:
+        return ((getattr(target, '__module__', None) or '').startswith('tests.')
+                or getattr(target, '__name__', '') == 'serve_forever')
+    return [thread for thread in threading.enumerate()
+            if thread not in before and of_tests(getattr(thread, '_target', None))]
+
+
+def threads_left(before: set, timeout: float = 5) -> list:
+    """Those of threads_of_tests() that do not end within timeout seconds."""
+    deadline = time.monotonic() + timeout
+    while (left := threads_of_tests(before)) and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return left
 
 
 def search_ended(timeout: float = 5, started: bool = False):

@@ -427,6 +427,7 @@ def fake_printer(monkeypatch):
     monkeypatch.setattr(network, '_snmp_unavailable', {})
     yield answer
     server.shutdown()
+    server.server_close()
 
 
 def test_a_document_of_a_file_is_read_in_large_blocks(fake_printer):

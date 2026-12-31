@@ -3,6 +3,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 
 import pytest
 from PIL import Image
@@ -50,6 +51,17 @@ def test_jobs_print_in_the_order_they_came():
         assert job.done.wait(WAIT)
     assert order == [1, 2, 3]
     assert [job.state for job in jobs] == ['printed'] * 3
+
+
+def test_queue_is_emptied_before_the_threads_of_a_test_are_looked_for():
+    # A fake printer may serve a job until it ends: this thread ends with the
+    # queue, no_thread_left fails the test where that comes later
+    assert add(USB, recorder([], 1)).done.wait(WAIT)
+
+    def until_emptied():
+        while print_queue._jobs:
+            time.sleep(0.005)
+    threading.Thread(target=until_emptied, daemon=True).start()
 
 
 def test_lines_of_two_printers_do_not_wait_for_each_other():

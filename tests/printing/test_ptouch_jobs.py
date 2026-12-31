@@ -8,6 +8,7 @@ from PIL import Image
 
 from app.labeldesigner import refusals
 from app.labeldesigner.drivers.brother.commands import Raster
+from app.labeldesigner.drivers.brother.labels import BY_ID
 from app.labeldesigner.drivers.brother.raster import _add_job, convert
 from app.labeldesigner.printer import PrinterQueue
 
@@ -19,6 +20,11 @@ def expanded_modes(data: bytes) -> list[int]:
     return [data[at + 3] for at in range(len(data)) if data.startswith(b'\x1b\x69\x4b', at)]
 
 
+def told_pages(data: bytes) -> list[int]:
+    """The page each ESC i z of a job tells (n9)."""
+    return [data[at + 11] for at in range(len(data)) if data.startswith(b'\x1b\x69\x7a', at)]
+
+
 @pytest.mark.parametrize('half_cut, flags', [(False, 0x48), (True, 0x4c)])
 def test_pt_p900w_prints_at_high_resolution_in_bit_6(half_cut, flags):
     # High-resolution printing is bit 6 of ESC i K (p. 36), no chain printing
@@ -26,8 +32,8 @@ def test_pt_p900w_prints_at_high_resolution_in_bit_6(half_cut, flags):
     raster = Raster('PT-P900W')
     convert(raster, [Image.new('1', (2 * 454, 4), 1)], 'pt36', rotate=0, dpi_600=True, half_cut=half_cut, compress=True)
     assert expanded_modes(raster.data) == [flags]
-    # Media type 09h, laminated tape, and its flag (p. 33): 4 lines, the first page
-    assert b'\x1b\x69\x7a\xce\x09\x24\x00\x04\x00\x00\x00\x00\x00' in raster.data
+    # Media type 09h, laminated tape, and its flag (p. 33): 4 lines, a single page
+    assert b'\x1b\x69\x7a\xce\x09\x24\x00\x04\x00\x00\x00\x02\x00' in raster.data
 
 
 @pytest.mark.parametrize('model', ['PT-P900W', 'PT-P950NW'])
@@ -35,7 +41,29 @@ def test_pt_p900_series_prints_normally_without_bit_6_nor_media_type(model):
     raster = Raster(model)
     convert(raster, [Image.new('1', (454, 4), 1)], 'pt36', rotate=0, half_cut=False)
     assert expanded_modes(raster.data) == [0x08]
-    assert b'\x1b\x69\x7a\xcc\x00\x24\x00\x04\x00\x00\x00\x00\x00' in raster.data
+    assert b'\x1b\x69\x7a\xcc\x00\x24\x00\x04\x00\x00\x00\x02\x00' in raster.data
+
+
+@pytest.mark.parametrize('model, label_size, labels, pages', [
+    # 0 for the first page, 1 for others, 2 for the last and for a single one (p. 34)
+    *((model, 'pt36', labels, pages) for model in ('PT-P900', 'PT-P900W', 'PT-P950NW', 'PT-P910BT')
+      for labels, pages in ((1, [2]), (2, [0, 2]), (3, [0, 1, 2]))),
+    # The other references name no last page
+    ('PT-E550W', 'pt12', 1, [0]), ('PT-P710BT', 'pt12', 3, [0, 1, 1]), ('QL-800', '62', 1, [0]), ('QL-1100', '62', 3, [0, 1, 1]),
+    ('TD-4520DN', 'td4-300-58', 2, [0, 1])])
+def test_print_information_tells_the_page(model, label_size, labels, pages):
+    raster = Raster(model)
+    width, length = BY_ID[label_size].dots_printable
+    convert(raster, [Image.new('1', (width, length or 200), 1)] * labels, label_size, rotate=0)
+    assert told_pages(raster.data) == pages
+
+
+@pytest.mark.parametrize('labels, pages', [(1, [2]), (2, [0, 2])])
+def test_chain_printing_tells_the_last_page_too(labels, pages):
+    # Chain printing is told in ESC i K alone, the reference makes no exception for it (p. 34)
+    raster = Raster('PT-P900W')
+    convert(raster, [Image.new('1', (454, 200), 1)] * labels, 'pt36', rotate=0, half_cut=False, chain=True)
+    assert (told_pages(raster.data), expanded_modes(raster.data)) == (pages, [0x00] * labels)
 
 
 @pytest.mark.parametrize('model', ['PT-P900', 'PT-P900W', 'PT-P950NW', 'PT-P910BT'])
