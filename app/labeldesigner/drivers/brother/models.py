@@ -206,7 +206,7 @@ HALF_CUTTERS = ('PT-E550W', 'PT-P750W', 'PT-P900', 'PT-P900W', 'PT-P950NW', 'PT-
 AUTO_CUTTERS = ('PT-D610BT', 'PT-E560BT')
 # Told how long they stay on unused, with what keeps each on all the same: on
 # Wi-Fi, a network or Bluetooth "Auto Power Off is disabled" (User's Guide of
-# the QL-810W and QL-820NWB)
+# the QL-810W and QL-820NWB), a QL-810W sometimes also stays on when on USB
 SWITCH_OFF_MODELS = {'QL-700': '', 'QL-800': '', 'QL-810W': 'wifi', 'QL-820NWB': 'network'}
 # Of a timer each for the AC adapter and the battery, that of the AC adapter
 # told; they take 10 to 60 minutes, a QL-810W ignores never

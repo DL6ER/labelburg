@@ -191,7 +191,10 @@ function sideHTML(p) {
 }
 
 // What keeps a printer on all the same, as the server tells it
-const STAYS_ON = { wifi: 'Not while it is on Wi-Fi.', network: 'Not while it is on a network or Bluetooth.' };
+const STAYS_ON = {
+    wifi: 'Not while on Wi-Fi, sometimes not on USB either.',
+    network: 'Not while on Wi-Fi, a network cable or Bluetooth, sometimes not on USB either.',
+};
 
 // How long a printer stays on unused, set in the printer as it is chosen
 function switchOffHTML(p) {
