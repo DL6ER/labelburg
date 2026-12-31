@@ -581,8 +581,12 @@ def test_a_label_opened_for_the_same_tape_of_another_resolution_is_no_label_for_
         return [core.fitsTape('pt12'), core.placed('pt12'), core.toldSizes([{ title: 'a', size: 'pt12' }])({ title: 'a', size: 'pt12' })]; }"""
     assert designer.evaluate(told) == [True, False, '']
     designer.keyboard.press('Control+k')
+    designer.wait_for_selector('.palette #palQ:focus')
     designer.keyboard.type('Tea shelf')
+    # Opened once loaded, as another label with its own steps
+    before = designer.evaluate('() => labelEditor.S.edit.histId')
     designer.click('#palRes .res:has-text("Tea shelf")')
+    designer.wait_for_function('h => labelEditor.S.edit.histId !== h', arg=before)
     wait_for_preview(designer)
     assert designer.locator('#made').is_hidden() and 'made for' not in designer.inner_text('body').lower()
     # Edited there, it is saved for the tape it was made for, with nothing converted
