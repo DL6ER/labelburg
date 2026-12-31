@@ -217,10 +217,12 @@ def barcode_class(barcode_type: str):
     return _OWN_CLASSES.get(barcode_type.lower()) or barcode.get_barcode_class(barcode_type)
 
 
-def barcode_image(kind, value: str, color: tuple = (0, 0, 0)) -> Image.Image:
+def barcode_image(kind, value: str, color: tuple = (0, 0, 0), dots: float = 1.0) -> Image.Image:
     """The image of a barcode of the python-barcode class kind, in color on
-    white."""
-    return kind(value, writer=ImageWriter()).render(writer_options={'foreground': '#%02x%02x%02x' % color})
+    white, dots times as large."""
+    writer = ImageWriter()
+    writer.dpi = max(1, round(writer.dpi * dots))
+    return kind(value, writer=writer).render(writer_options={'foreground': '#%02x%02x%02x' % color})
 
 
 class _Measuring(ImageWriter):

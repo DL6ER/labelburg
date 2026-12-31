@@ -42,7 +42,7 @@ def test_tze_labels_go_on_the_tape_of_the_same_width_of_the_other_print_head():
     # A DK roll of the same width is another paper
     assert tape.same_paper('12', 'PT-P900W') == '12'
     t = tape.detect(reported('PT-P900W', 12), '', '62')
-    assert tape.on_tape({'label_size': 'pt12', 'orientation': 'rotated'}, t) == {'label_size': 'pt12-360', 'orientation': 'rotated'}
+    assert tape.on_tape({'label_size': 'pt12', 'orientation': 'rotated'}, t) == {'label_size': 'pt12', 'orientation': 'rotated', 'on_size': 'pt12-360'}
     assert not tape.placed('pt12', t) and tape.placed('12', t)
 
 
@@ -213,9 +213,12 @@ def test_description_lists_what_fits_moves_and_where_it_goes():
 
 def test_label_of_the_same_size_only_takes_the_name_of_the_tape():
     t = tape.detect(reported('QL-1100', 102, 51, red_roll=False), '', '62')
-    design = {'label_size': 'zpl102x51', 'orientation': 'rotated', 'cable_flag': '1'}
+    design = {'label_size': 'zpl300-102x51', 'orientation': 'rotated', 'cable_flag': '1'}
     assert tape.on_tape(design, t) == {'label_size': '102x51', 'orientation': 'rotated', 'cable_flag': '1'}
-    assert tape.describe(t)['place']['zpl102x51|rotated'] == {'label_size': '102x51', 'orientation': 'rotated'}
+    assert tape.describe(t)['place']['zpl300-102x51|rotated'] == {'label_size': '102x51', 'orientation': 'rotated'}
+    # Made for 203 dpi, it stays so and is drawn on the tape
+    assert tape.on_tape(dict(design, label_size='zpl102x51'), t) == dict(design, label_size='zpl102x51', on_size='102x51')
+    assert tape.describe(t)['place']['zpl102x51|rotated'] == {'label_size': 'zpl102x51', 'orientation': 'rotated', 'on_size': '102x51'}
     assert not tape.placed('zpl102x51', t) and tape.placed('62', t)
 
 
@@ -301,10 +304,11 @@ def test_label_for_the_same_paper_of_the_other_model_is_on_the_printers_size(mod
     shown = tape.describe(t)
     for size, size_printed in zip(('escpos80', 'escpos58-180', '62'), printed):
         design = {'label_size': size, 'orientation': 'rotated'}
-        assert tape.on_tape(design, t) == {'label_size': size_printed, 'orientation': 'rotated'}
+        drawn = {**design, **({'on_size': size_printed} if size != size_printed else {})}
+        assert tape.on_tape(design, t) == drawn
         assert not tape.placed(size, t)
         assert (size in shown['moves']) == (size != size_printed)
-        assert shown['place'].get(f'{size}|rotated', design) == {'label_size': size_printed, 'orientation': 'rotated'}
+        assert shown['place'].get(f'{size}|rotated', design) == drawn
 
 
 def test_paper_set_by_hand_for_the_other_model_is_the_same_paper():
@@ -312,7 +316,7 @@ def test_paper_set_by_hand_for_the_other_model_is_the_same_paper():
     t = tape.in_printer({}, 'Epson/ESC-POS-180', 'escpos58', '62')
     assert (t.id, t.known, t.manual) == ('escpos58-180', True, True)
     design = {'label_size': 'escpos58', 'orientation': 'standard'}
-    assert tape.on_tape(design, t) == {'label_size': 'escpos58-180', 'orientation': 'standard'}
+    assert tape.on_tape(design, t) == {**design, 'on_size': 'escpos58-180'}
     assert not tape.placed('escpos58', t) and tape.placed('escpos80', t)
 
 

@@ -34,7 +34,7 @@ from .printer import (BRIEFLY_BUSY, BUSY, DEMO_NAME, NO_FEED, PICTURE_GONE, PICT
 from .drivers.labels import ENDLESS_FORMS, FormFactor
 from .cable_flag import CABLE_FLAG_REFUSED, cable_diameter, wrap_dots
 from .dates import LANGUAGES as DATE_LANGUAGES
-from .label import BLANK_TEMPLATE, CODE_PRINT_TYPES, IMAGE_CONTENTS, MAX_TEXT_LENGTH, SimpleLabel, LabelContent, LabelOrientation, LabelType, TextTooLong, check_blank_choice, check_blank_choices, check_image_position, check_image_size, check_letter_spacing, check_parts_direction, check_parts_order, check_vertical_align, datetime_codes, parse_color, shift_date, DATE_OFFSET, iso_date
+from .label import BLANK_TEMPLATE, CODE_PRINT_TYPES, DEFAULT_CODE_DOTS, IMAGE_CONTENTS, MAX_TEXT_LENGTH, SimpleLabel, LabelContent, LabelOrientation, LabelType, TextTooLong, check_blank_choice, check_blank_choices, check_image_position, check_image_size, check_letter_spacing, check_parts_direction, check_parts_order, check_vertical_align, datetime_codes, parse_color, shift_date, DATE_OFFSET, iso_date
 from .label_names import (LABELS, MODELS, PRINTED_COLORS, check_cut, label_dpi, label_length_problem, label_name, label_of, label_palette, prints_dense,
                           label_saturation, label_size_problem, length_limits, saturates,
                           MARGIN_SIDES, configured_margins)
@@ -800,6 +800,8 @@ def repo_save():
         check_image_mode(data.get('image_mode'))
         if 'image_colors' in data:
             data['image_colors'] = check_image_colors(data['image_colors'])
+        # Kept as it was made, whatever tape it is drawn on
+        data.pop('on_size', None)
         if 'label_size' in data:
             data['label_size'] = stored_label_size(data['label_size'])
             if label_of(data['label_size']) is None:
@@ -1736,7 +1738,7 @@ def _preview_label(data: dict, image_dir: str, image_bytes: bytes | None, mark_b
     total = _count(_option('print_count', data, 1)) * _labels_per_copy(data, page_count)
     label = create_label_from_request(data, {}, image=images[0], mark_blanks=mark_blanks, asn=_next_asn(data), total=total,
                                       counter_starts=_counter_starts(None, data, stored=data),
-                                      colors=_resolved_colors(colors, data.get('label_size', DEFAULT_LABEL_SIZE),
+                                      colors=_resolved_colors(colors, _drawn_size(data),
                                                               images[0] if _shows_image(data) else None))
     # Cut as printing the stored label cuts it
     _cut_as_printed(label, _requested('printer'), _requested('model'), data, total, lambda settings, model: _cutting(_requested, data)[0])
@@ -1902,11 +1904,11 @@ def _print_stored_label(data: dict, image_dir: str, image_bytes: bytes | None = 
         data['blanks'] = _with_blanks(data, blanks)
         printer, data, high_res, fast = _stored_job(data)
         count = _whole(_option('print_count', data, 1)) if copies is None else copies
-        print_count = _check_print_count(count, data['label_size'], too_many)
+        print_count = _check_print_count(count, _drawn_size(data), too_many)
         # Saved with the label, the request overrides it, else as set for labels
         collate = _requested('collate')
         collate = _whole_or(collate if collate is not None else data.get('collate'), _label_settings()['collate'] or 1) != 0
-        listed = print_list.parse(_requested_list(), _max_count(data['label_size'])) if with_list else None
+        listed = print_list.parse(_requested_list(), _max_count(_drawn_size(data))) if with_list else None
     except Exception as e:
         return _refused('Print job', e, refusals.PRINT_FAILED)
     return _print_job(printer, data, {}, print_count, collate, high_res, fast, return_format or _requested('return_format'),
@@ -1927,11 +1929,11 @@ def _stored_job(data: dict) -> tuple[PrinterQueue, dict, bool, bool]:
     at 600 dpi and fast."""
     device, model = _resolved_printer(_requested('printer'), _requested('model'))
     data, kept = _stored_as_printed(data, device, model)
-    printer = _queue(model, device, data['label_size'])
+    printer = _queue(model, device, _drawn_size(data))
     _on_sheet(printer, lambda key: _given(_requested(key), kept.get(key)), _settings_of(device))
     printer.cut, printer.half_cut, printer.chain = _cutting(_requested, data)
     check_cut(printer.cut, printer.model)
-    high_res = _whole(_option('high_res', data, 0)) != 0 and prints_dense(data['label_size'])
+    high_res = _whole(_option('high_res', data, 0)) != 0 and prints_dense(_drawn_size(data))
     fast = _whole(_option('fast_printing', data, 0)) != 0
     # Of the request, else as set for the printer, never of the label
     printer.leaves_first = _leaves_first(kept.get('leaves_first'))
@@ -2028,7 +2030,7 @@ def _kept_copy(image: Image.Image, data: dict) -> tuple[Image.Image, list | None
     hand its pixels set its size: kept as it is."""
     # Loaded here, the request draws it while it is written
     image.load()
-    label_size = data.get('label_size', DEFAULT_LABEL_SIZE)
+    label_size = _drawn_size(data)
     size = label_of(label_size)
     if (size is None or _whole_or(data.get('image_fit'), 1) <= 0 or _whole_or(data.get('image_crop'), 0) > 0
             or float(data.get('image_rotation') or 0) % 360):
@@ -2520,15 +2522,15 @@ def preview_from_image():
             values = printer_settings.for_printing(settings, model, values)
         files = request.files.to_dict(flat=True)
         # A label for each line of a list, see print_list
-        listed = print_list.parse(values.pop('list', ''), _max_count(values.get('label_size')))
+        listed = print_list.parse(values.pop('list', ''), _max_count(_drawn_size(values)))
         # Of a PDF the first selected page
         contrast, image_colors = _image_look(values)
         images, page_count = load_label_images(values, files, first_only=True, contrast=contrast)
         # Its image looked at once where its colors may be chosen or
         # stronger contrast suggested, see below
         look = (Look(images[0]) if images[0] is not None and _shows_image(values) and not contrast and image_colors != 'natural'
-                and saturates(values.get('label_size', DEFAULT_LABEL_SIZE)) else None)
-        image_colors = _resolved_colors(image_colors, values.get('label_size', DEFAULT_LABEL_SIZE), look)
+                and saturates(_drawn_size(values)) else None)
+        image_colors = _resolved_colors(image_colors, _drawn_size(values), look)
         # Only its previews show the blanks still to fill in, never a label
         # printed or saved
         marks, asn = _whole_or(values.get('mark_blanks'), 0) != 0, _next_asn(values)
@@ -2540,7 +2542,7 @@ def preview_from_image():
         if listed:
             # Each copy prints every line of a list its count times, as printed
             files_per_copy, per_copy = per_copy, per_copy * sum(count for _, count in listed)
-            if copies * per_copy > (most := _max_count(values.get('label_size'))):
+            if copies * per_copy > (most := _max_count(_drawn_size(values))):
                 raise print_list.Refused(print_list.too_many(most))
             collate = _whole_or(values.get('collate'), _label_settings()['collate'] or 1) != 0
             _, rows = _list_labels(listed, copies, [None] * files_per_copy, collate)
@@ -2558,7 +2560,7 @@ def preview_from_image():
         _cut_as_printed(label, values.get('printer'), values.get('model'), values, copies * per_copy,
                         lambda settings, model: _cutting(printer_settings.for_printing(settings, model, values).get if settings else values.get)[0])
         im = label.generate()
-        size, state = label_of(values.get('label_size', DEFAULT_LABEL_SIZE)), None
+        size, state = label_of(_drawn_size(values)), None
         paper = sheets.is_paper(size)
         # The printer would refuse it, the label designer says so before; the
         # labels of a sheet lie on its page
@@ -2628,7 +2630,7 @@ def _tape_colors(values: dict) -> tuple[str, str] | None:
         return None
     model = drivers.canonical(values['model']) if values.get('model') else _known_model(device, printers, configured, configured_model)
     loaded = tape.in_printer(state, model, '', current_app.config['LABEL_DEFAULT_SIZE'])
-    return shown if loaded.known and tape.fits(values.get('label_size', DEFAULT_LABEL_SIZE), loaded) else None
+    return shown if loaded.known and tape.fits(_drawn_size(values), loaded) else None
 
 
 def _labels_per_copy(d: dict, page_count: int | None, uploads: list = ()) -> int:
@@ -2661,7 +2663,7 @@ def _length_problem(values: dict, im, model: str | None = None, device: str | No
             device, model = _printer(values.get('printer') or '', values.get('model'), quiet=True)
         except ValueError:
             return ''
-    label_size = values.get('label_size', DEFAULT_LABEL_SIZE)
+    label_size = _drawn_size(values)
     high_res = _high_res(values)
     across = _get_label_dimensions(label_size, high_res)[0]
     along = im.height if im.width == across else im.width
@@ -3728,7 +3730,7 @@ def history_label(job_id):
         return refused
     if entry.get('kind') != 'request':
         return _fail(print_store.NOT_MADE_HERE, 409)
-    data = {key: value for key, value in (entry.get('data') or {}).items() if key not in PRINT_PARAMETERS + ('image',)}
+    data = {key: value for key, value in (entry.get('data') or {}).items() if key not in PRINT_PARAMETERS + ('image', 'on_size')}
     try:
         text = json.loads(data['text']) if isinstance(data.get('text'), str) else data.get('text')
     except ValueError:
@@ -3866,7 +3868,8 @@ def _image_job_again(entry: dict, images: list, copies: int) -> tuple[PrinterQue
     of the request, on the label size they were made for, printed and cut as
     set for that printer. With their recipe and images."""
     device, model = _resolved_printer(_requested('printer'), _requested('model'))
-    label_size = entry['printer']['label_size']
+    # Also on the same paper of another model, the images are scaled to the label
+    label_size = tape.same_paper(entry['printer']['label_size'], model)
     if label_size_problem(label_size, model):
         raise ValueError(refusals.OTHER_LABEL)
     settings = _settings_of(device)
@@ -3934,17 +3937,17 @@ def print_label():
         loaded = _loaded_tape(device, model, settings)
         values = printer_settings.for_printing(settings, model, _sized(request.values.to_dict(flat=True), loaded))
         values = tape.on_tape(values, loaded)
-        printer = _queue(model, device, values['label_size'])
+        printer = _queue(model, device, _drawn_size(values))
         _on_sheet(printer, values.get, settings)
-        print_count = _check_print_count(_whole_or(values.get('print_count'), 1), values['label_size'])
+        print_count = _check_print_count(_whole_or(values.get('print_count'), 1), _drawn_size(values))
         printer.cut, printer.half_cut, printer.chain = _cutting(values.get)
         check_cut(printer.cut, printer.model)
-        high_res = _whole_or(values.get('high_res'), 0) != 0 and prints_dense(values['label_size'])
+        high_res = _whole_or(values.get('high_res'), 0) != 0 and prints_dense(_drawn_size(values))
         fast = _whole_or(values.get('fast_printing'), 0) != 0
         collate = _whole_or(values.get('collate'), _label_settings()['collate'] or 1) != 0
         printer.leaves_first = _leaves_first(values.get('leaves_first'))
         # A label for each line of a list, else today's print
-        listed = print_list.parse(values.pop('list', ''), _max_count(values['label_size']))
+        listed = print_list.parse(values.pop('list', ''), _max_count(_drawn_size(values)))
         # Not kept with the label printed
         picture = _asked_picture()
         values.pop('picture', None)
@@ -4183,13 +4186,13 @@ def _printable_color(value: str, palette: str) -> str:
 def _image_mode(d: dict) -> str:
     """Images stay in color on the tapes of the VC-500W."""
     mode = check_image_mode(d.get('image_mode'))
-    return 'colored' if _palette(d.get('label_size', DEFAULT_LABEL_SIZE)) == 'color' else mode
+    return 'colored' if _palette(_drawn_size(d)) == 'color' else mode
 
 
 def _image_contrast(d: dict) -> bool:
     """Whether the image gets stronger contrast, only on the tapes of the
     VC-500W, where light drawings print faint."""
-    return _palette(d.get('label_size', DEFAULT_LABEL_SIZE)) == 'color' and _whole_or(d.get('image_contrast'), 0) != 0
+    return _palette(_drawn_size(d)) == 'color' and _whole_or(d.get('image_contrast'), 0) != 0
 
 
 def _image_colors(d: dict, contrast: bool) -> str:
@@ -4238,7 +4241,7 @@ def _label_colors(d: dict, image) -> str:
     dates."""
     if image is None or not _shows_image(d):
         return 'vivid'
-    return _resolved_colors(_image_look(d)[1], d.get('label_size', DEFAULT_LABEL_SIZE), image)
+    return _resolved_colors(_image_look(d)[1], _drawn_size(d), image)
 
 
 def _kept_colors(recipe: dict, images: list, label_size) -> list[str]:
@@ -4258,10 +4261,12 @@ def create_label_from_request(d: dict = {}, files: dict = {}, counter: int = 0, 
                               asn: int | None = None, total: int = 1, dates: dict | None = None, image_size: tuple | None = None,
                               counter_starts: dict | None = None,
                               colors: str | None = None):
-    label_size = d.get('label_size', DEFAULT_LABEL_SIZE)
+    label_size = _drawn_size(d)
     size = label_of(label_size)
     if size is None:
         raise LookupError("Unknown label_size")
+    # From here on in the dots of the label drawn
+    d, ratio = tape.in_dots_of({'label_size': DEFAULT_LABEL_SIZE, **d}, label_size)
     kind = size.form_factor
     diameter = _cable_flag(d, kind)
     barcode_type = check_code_type(d.get('barcode_type'))
@@ -4279,7 +4284,7 @@ def create_label_from_request(d: dict = {}, files: dict = {}, counter: int = 0, 
         'border_color': d.get('border_color', 'black'),
         'text': json.loads(d.get('text', '[]')),
         'barcode_type': barcode_type,
-        'qrcode_size': int(d.get('qrcode_size', 10)),
+        'qrcode_size': int(d.get('qrcode_size', DEFAULT_CODE_DOTS)),
         'qrcode_correction': check_code_correction(barcode_type, d.get('qrcode_correction')),
         'image_mode': _image_mode(d),
         'image_bw_threshold': int(d.get('image_bw_threshold', 70)),
@@ -4430,6 +4435,8 @@ def create_label_from_request(d: dict = {}, files: dict = {}, counter: int = 0, 
         **_flag_wrap(label_size, diameter, context['high_res']),
         mirror=context['mirror'],
         image_size=image_size,
+        image_dots=_page_dots(image, label_size, context['high_res']) or ratio,
+        barcode_dots=ratio,
         date_format=settings['date_format'] or '%Y-%m-%d',
         fallback_fonts=fonts.fallbacks(),
         date_language=settings['date_language'],
@@ -4499,7 +4506,7 @@ def _printed_length(length: float | None, label, diameter: float | None, high_re
 def _cut_as_printed(label: SimpleLabel, requested_device, requested_model, values: dict, labels: int, cutting):
     """Lengthens a preview's label cut off alone as its printer's cutter cuts it, see printer.cut_shortest(),
     the printer known without asking it; cutting(settings, model) is the job's cut."""
-    label_size = str(values.get('label_size', DEFAULT_LABEL_SIZE))
+    label_size = str(_drawn_size(values))
     size = label_of(label_size)
     endless = size is not None and size.form_factor == FormFactor.ENDLESS
     if not endless or requested_model and not printer_settings.cutter_option(drivers.canonical(requested_model)):
@@ -4542,7 +4549,7 @@ def _kept_of(device: str) -> dict:
 def _high_res(d: dict) -> bool:
     """Whether a label is made at 600 dpi: high_res 1, not on color tape nor
     on heat-shrink tube."""
-    size = d.get('label_size', DEFAULT_LABEL_SIZE)
+    size = _drawn_size(d)
     return _whole_or(d.get('high_res'), 0) != 0 and _palette(size) != 'color' and prints_dense(size)
 
 
@@ -4705,6 +4712,36 @@ def _font_name(font: str) -> str:
     return f'{family} ({style})'
 
 
+def _drawn_size(d: dict) -> str:
+    """The label size a label is drawn on: on_size, where it is the same
+    paper as the one it was made for, see tape.on_tape(), else label_size."""
+    made, onto = d.get('label_size', DEFAULT_LABEL_SIZE), d.get('on_size')
+    return onto if tape.one_paper(made, onto) else made
+
+
+# The resolutions the labels are made with, those of a page of a PDF
+_RESOLUTIONS = frozenset(label_dpi(label.identifier, high_res) for label in LABELS for high_res in (False, True))
+
+
+def _noted(image: Image.Image, opened: Image.Image, dpi: int | None) -> Image.Image:
+    """image, made of the one opened, with the resolution it was drawn at as a
+    page of a PDF: dpi, else the one its file tells where the page was kept
+    as a picture, see print_store.png()."""
+    told = dpi or opened.info.get(print_store.PAGE_DPI)
+    image.info.pop(print_store.PAGE_DPI, None)
+    if told:
+        image.info[print_store.PAGE_DPI] = str(told)
+    return image
+
+
+def _page_dots(image: Image.Image | None, label_size: str, high_res: bool) -> float | None:
+    """How many dots of the label a dot of a page of a PDF is, as large as in
+    its file, None for a picture. Only a resolution of a label counts."""
+    told = str(image.info.get(print_store.PAGE_DPI, '')) if image is not None else ''
+    drawn = next((dpi for dpi in _RESOLUTIONS if str(dpi) == told), None)
+    return label_dpi(label_size, high_res) / drawn if drawn else None
+
+
 def load_label_image(d: dict, files: dict) -> Image.Image | None:
     """Return the uploaded image, or the image stored with a repository label,
     converted to the image mode of the request. Of a PDF the first selected
@@ -4725,7 +4762,7 @@ def load_label_images(d: dict, files: dict, first_only: bool = False, copies: in
     bw_threshold = int(d.get('image_bw_threshold', 70))
     contrast = _image_contrast(d) if contrast is None else contrast
     # PDFs are rendered at the resolution the label is printed with
-    size = d.get('label_size', DEFAULT_LABEL_SIZE)
+    size = _drawn_size(d)
     dpi = label_dpi(size, _whole_or(d.get('high_res'), 0) != 0 and prints_dense(size))
     pdf_pages = str(d.get('pdf_pages') or '')
     # Pages only make several labels of an image label
@@ -4743,14 +4780,14 @@ def load_label_images(d: dict, files: dict, first_only: bool = False, copies: in
             # Checked before any file is rendered
             counts = _page_counts(uploads)
             labels = sum(_file_labels(pdf_pages, count) for count in counts)
-            max_count = _max_count(d.get('label_size'))
+            max_count = _max_count(_drawn_size(d))
             if labels * copies > max_count:
                 raise PageSelectionError(f"A print job must not have more than {max_count} labels, {len(uploads)} files "
                                          f"with {labels} labels and {copies} copies would be {labels * copies}")
         images, page_count = [], None
         for i, (upload, count) in enumerate(zip(uploads, counts)):
-            opened, count = open_images(upload, upload.filename, dpi, pdf_pages, first_only, copies, count, _max_count(d.get('label_size')))
-            images += [_convert_image(image, image_mode, bw_threshold, contrast) for image in opened]
+            opened, count = open_images(upload, upload.filename, dpi, pdf_pages, first_only, copies, count, _max_count(_drawn_size(d)))
+            images += [_noted(_convert_image(image, image_mode, bw_threshold, contrast), image, dpi if count is not None else None) for image in opened]
             if i == 0:
                 page_count = count
         return images, page_count
@@ -4765,8 +4802,9 @@ def load_label_images(d: dict, files: dict, first_only: bool = False, copies: in
             if image_bytes is not None or os.path.exists(image_path):
                 with (io.BytesIO(image_bytes) if image_bytes is not None else open(image_path, 'rb')) as fh:
                     images, page_count = open_images(fh, image_path, dpi, pdf_pages, first_only, copies,
-                                                     max_count=_max_count(d.get('label_size')))
-                    return [_convert_image(image, image_mode, bw_threshold, contrast) for image in images], page_count
+                                                     max_count=_max_count(_drawn_size(d)))
+                    return [_noted(_convert_image(image, image_mode, bw_threshold, contrast), image, dpi if page_count is not None else None)
+                            for image in images], page_count
         except PageSelectionError:
             raise
         except Exception:
@@ -5019,7 +5057,7 @@ def webhook_print():
         fast = _whole_or(given['fast_printing'], 0) != 0
 
         placed = tape.on_tape({'label_size': given['label_size'], 'orientation': orientation}, loaded)
-        label_size, orientation = placed['label_size'], placed['orientation']
+        label_size, orientation = _drawn_size(placed), placed['orientation']
         contrast = _image_contrast({'label_size': label_size, 'image_contrast': _requested('image_contrast')})
         # Left out vivid: a picture sent may be a preview, in the colors chosen already
         asked = _requested('image_colors')
@@ -5176,7 +5214,7 @@ def homebox(name: str | None = None):
     if request.method == 'GET':
         return _preview_response(data, image_dir, image_bytes)
 
-    label_size = data.get('label_size', DEFAULT_LABEL_SIZE)
+    label_size = _drawn_size(data)
     high_res = _high_res(data)
     try:
         img = open_image(BytesIO(request.get_data()), '', label_dpi(label_size, high_res))
@@ -5229,7 +5267,7 @@ def _image_job(img: Image.Image, device: str, model: str, settings: dict, data: 
     leaving first and fast as requested(key) tells, else data: printed as it
     is shown, dithered like the labels made here. With the label, whether it
     prints fast and its first label as drawn."""
-    label_size = data.get('label_size', DEFAULT_LABEL_SIZE)
+    label_size = _drawn_size(data)
     high_res = _high_res(data)
     device, model = _printer(device, model, shown=True)
     printer = _queue(model, device, label_size)
@@ -5316,7 +5354,7 @@ def _fridge_assistant_printer(name: str, state: dict) -> _FridgePrinter:
     endless tape as long as its own label is in proportion."""
     device, model, settings, loaded = _printer_of(state)
     data = _as_set_for_printer(_sized({}, loaded), settings, model)
-    label_size, high_res = data['label_size'], _high_res(data)
+    label_size, high_res = _drawn_size(data), _high_res(data)
     across, along = _get_label_dimensions(label_size, high_res)
     if _label_type(label_of(label_size).form_factor) == LabelType.ENDLESS_LABEL:
         along = round(across * FRIDGE_ASSISTANT_ASPECT)
@@ -5356,7 +5394,7 @@ def fridge_assistant_printers():
             # Told connected: Fridge Assistant prints only on one that is,
             # and the queue of the printer holds the label until it prints
             told.append({'name': printer.name, 'default': not told, 'connected': True, 'native_px': list(printer.native_px),
-                         'dpi': printer.dpi, 'label': printer.data['label_size']})
+                         'dpi': printer.dpi, 'label': _drawn_size(printer.data)})
     except LabelsBusy:
         return _busy()
     except FridgeAssistantSearching:
@@ -5397,7 +5435,7 @@ def fridge_assistant_print():
     except Exception as e:
         current_app.logger.exception(e)
         return _fail(FRIDGE_ASSISTANT_FAILED, 500)
-    label_size, high_res = chosen.data['label_size'], _high_res(chosen.data)
+    label_size, high_res = _drawn_size(chosen.data), _high_res(chosen.data)
     try:
         copies = _check_print_count(_whole_or(request.form.get('copies'), 1), label_size)
     except ValueError as e:

@@ -6,7 +6,7 @@ import {
     $, $$, esc, icon, S, C, API, toast, own, load, storeQuiet, refreshPrinters, tapeState, printerState, printerLabel, printerName, isDemo, sizeShort,
     sizeName, rollOf, asksLength, unsizedRoll, ASK_LENGTH, tapeKnown, tapeLeft, loadDemos, loadSaved, demoItem, savedItem, itemDesign, thumbUrl, drawThumb, detectTape, fitsTape, placed, toldSizes,
     allTags, tagsOf, hasTag, openLayer, closeLayer, layerOpen, editorShown, formField, entryName, savedAs, thePrinter, L, isEmptyDesign, originOf, carryOverLabelSettings,
-    loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending, maxCopies, onTape, tapeColors, withColors, STATUS_WAITS,
+    loadLabelSettings, savedNow, forgetGoneKeys, printAgain, printedSub, followPrinter, resolvePending, maxCopies, drawnSize, tapeColors, withColors, STATUS_WAITS,
     previewImg
 } from './core.js';
 import { calibrationHTML, bindCalibration } from './calibration.js';
@@ -452,7 +452,7 @@ function bindTop() {
     hooks.save = then => saveNow(saveDialog, then);
     $$('.printbtn [data-step]').forEach(b => b.onclick = () => {
         const inp = $('#copies');
-        inp.value = Math.min(S.edit ? maxCopies(onTape(S.edit.design).label_size) : 100, Math.max(1, (parseInt(inp.value, 10) || 1) + +b.dataset.step));
+        inp.value = Math.min(S.edit ? maxCopies(drawnSize(S.edit.design)) : 100, Math.max(1, (parseInt(inp.value, 10) || 1) + +b.dataset.step));
         if (S.edit) { S.edit.copies = +inp.value; delete S.edit.filledFrom; }
         copiesChanged();
     });

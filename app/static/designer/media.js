@@ -3,8 +3,8 @@
 // files or PDF pages.
 
 import {
-    $, $$, esc, icon, latest, toast, S, C, isColorTape, redTape, withImage, withCode, labelFiles, setWide, dpiOf, dotsToMm, mmToDots,
-    preview, imageKey, templateOf, collated, listJoin, onTape, imageColors, setImageColors, COUNTER_BODY, canBeInPicture, inPicture, standsOut, setStandOut, verticalAlign, editorShown
+    $, $$, esc, icon, latest, toast, S, C, isColorTape, redTape, withImage, withCode, labelFiles, setWide, dpiOf, dotsDpi, dotsToMm, mmToDots,
+    preview, imageKey, templateOf, collated, listJoin, drawnSize, drawnOn, imageColors, setImageColors, COUNTER_BODY, canBeInPicture, inPicture, standsOut, setStandOut, verticalAlign, editorShown
 } from './core.js';
 import { swatchHTML, openColors } from './colors.js';
 
@@ -12,7 +12,7 @@ import { swatchHTML, openColors } from './colors.js';
 let ed = null;
 // The file or PDF page shown (unit), the units of the label, and what the
 // last preview told: the order of the parts, the distance to the text
-const M = { edit: null, unit: 0, units: [], unitsFor: [], sig: '', order: '', direction: '', toldFor: null, gap: 0, highRes: false, counts: new Map(), failed: new Set() };
+const M = { edit: null, unit: 0, units: [], unitsFor: [], sig: '', order: '', direction: '', toldFor: null, gap: 0, highRes: false, labelSize: '', counts: new Map(), failed: new Set() };
 
 // --- Kinds of code ----------------------------------------------------------------
 
@@ -527,16 +527,16 @@ function dragChip(e, chip, box) {
 function gapRow(d) {
     // In the picture the text keeps its own distance from the edges
     const within = inPicture(d), on = paired(d) && !within;
-    const auto = M.gap ? `Automatic, ${dotsToMm(M.gap, dpiOf(d.label_size, M.highRes))}` : 'Automatic';
+    const auto = M.gap ? `Automatic, ${dotsToMm(M.gap, dpiOf(M.labelSize, M.highRes))}` : 'Automatic';
     return `<label class="mi${on ? '' : ' off'}" title="${on ? 'Leave it empty for a distance that suits the size of the text' : within ? 'Only with the text beside the picture' : 'Only with text on the label'}">${icon('gap')}<span>Distance to the text</span>
-        <input class="in num" type="number" min="0" max="50" step="0.5" data-gap value="${d.image_text_gap === '' ? '' : esc(dotsToMm(d.image_text_gap, dpiOf(d.label_size)))}" placeholder="${on ? esc(auto) : ''}"${on ? '' : ' disabled'} aria-label="Distance to the text in mm"><small>mm</small></label>`;
+        <input class="in num" type="number" min="0" max="50" step="0.5" data-gap value="${d.image_text_gap === '' ? '' : esc(dotsToMm(d.image_text_gap, dotsDpi(d)))}" placeholder="${on ? esc(auto) : ''}"${on ? '' : ' disabled'} aria-label="Distance to the text in mm"><small>mm</small></label>`;
 }
 function bindGap(el) {
     const gap = $('[data-gap]', el);
     if (gap) gap.addEventListener('input', () => {
         const v = gap.value.trim();
         if (v !== '' && !(+v >= 0)) return;
-        S.edit.design.image_text_gap = v === '' ? '' : String(mmToDots(+v, dpiOf(S.edit.design.label_size)));
+        S.edit.design.image_text_gap = v === '' ? '' : String(mmToDots(+v, dotsDpi(S.edit.design)));
         ed.changed(false);
     });
 }
@@ -599,7 +599,7 @@ function codeBar(bar) {
             <input class="anum num" data-csizein value="${fit ? '' : esc(value)}" placeholder="Fit" inputmode="numeric" aria-label="${esc(sizeTitle)}"${withImg && fit ? ' disabled' : ''}>
             <button type="button" class="azb" data-csize="1" aria-label="Larger"${withImg && fit ? ' disabled' : ''}>${icon('plus', '')}</button></span>` : ''}
         ${orderHTML()}
-        ${swatchHTML('data-ccolor', d.print_color, onTape(d), 'the code')}
+        ${swatchHTML('data-ccolor', d.print_color, drawnOn(d), 'the code')}
         <span class="sep"></span>
         <button type="button" class="tb${d.qrcode_correction !== 'M' && kind.corrections.length || d.image_text_gap !== '' ? ' dot' : ''}" data-more aria-expanded="${!!menu}" title="More for the code" aria-label="More for the code">${icon('more')}</button>`;
     $('[data-kind]', bar).onchange = e => ed.apply(x => {
@@ -635,7 +635,7 @@ function codeBar(bar) {
     }
     drawOrder();
     const sw = $('[data-ccolor]', bar);
-    if (sw) sw.onclick = () => openColors(sw, { color: d.print_color, d: onTape(d), what: 'the code', pick: c => ed.apply(x => { x.print_color = c; }) });
+    if (sw) sw.onclick = () => openColors(sw, { color: d.print_color, d: drawnOn(d), what: 'the code', pick: c => ed.apply(x => { x.print_color = c; }) });
     $('[data-more]', bar).onclick = e => openMenu(e.currentTarget, codeMenu);
 }
 
@@ -682,7 +682,7 @@ function imageBar(bar) {
         $('[data-iremove]', bar).onclick = removeImage;
         return;
     }
-    const red = redTape(d), color = isColorTape(d.label_size), fit = fitted(d), rot = +d.image_rotation || 0;
+    const red = redTape(drawnOn(d)), color = isColorTape(drawnSize(d)), fit = fitted(d), rot = +d.image_rotation || 0;
     // As the server told them of the image shown, none until it answers
     const looked = shown(d).image, last = ed.ui.last;
     const shownColors = imageColors(d, last && looked && last.image === imageKey(looked) ? last.imageColors : '');
@@ -739,7 +739,7 @@ function imageBar(bar) {
 function imageMenu(el) {
     const d = S.edit.design;
     if (!withImage(d) || !d.image) { closeMenu(); return; }
-    const color = isColorTape(d.label_size), bw = d.image_mode === 'black_and_white', crop = d.image_crop === '1';
+    const color = isColorTape(drawnSize(d)), bw = d.image_mode === 'black_and_white', crop = d.image_crop === '1';
     const files = labelFiles(d), pdfs = files.filter(isPdf);
     const count = pdfs.length === 1 ? M.counts.get(imageKey(pdfs[0])) : 0;
     const pageCount = typeof count === 'number' ? count : 0;
@@ -785,13 +785,14 @@ function previewed(p, design) {
     M.toldFor = S.edit;
     M.gap = p.gap || 0;
     M.highRes = !!p.highRes;
+    M.labelSize = p.labelSize;
     if (design && design.image && isPdf(design.image) && p.pageCount) M.counts.set(imageKey(design.image), p.pageCount);
     const d = S.edit.design;
     // How the server laid the parts out, e.g. at image_position, the order shows that
     drawOrder();
     if (menu) {
         const gap = $('[data-gap]', menu.el);
-        if (gap && paired(d)) gap.placeholder = M.gap ? `Automatic, ${dotsToMm(M.gap, dpiOf(d.label_size, M.highRes))}` : 'Automatic';
+        if (gap && paired(d)) gap.placeholder = M.gap ? `Automatic, ${dotsToMm(M.gap, dpiOf(M.labelSize, M.highRes))}` : 'Automatic';
         if (!menu.el.contains(document.activeElement)) drawMenu();
     }
     if (withImage(d) && d.image) countUnits();

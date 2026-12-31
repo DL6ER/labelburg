@@ -510,7 +510,7 @@ export const halfOf = (c, k) => k.half_cut && c.half_cut === '1';
 // Whether the cutter of the printer cuts the labels of a job as one strip after
 // the last: a label alone is lengthened as the cutter needs, so the copies count
 export const cutsOneStrip = (d, p = S.printer) => cutOf(d, p).cut === 'last' && kept(p).cutter === '1';
-export const cutOf = (d, p = S.printer) => d && d.cut ? usableCut({ cut: d.cut, half_cut: d.half_cut || '1', chain: d.chain || '0' }, sizeCaps(d.label_size, p)) : printerCut(p);
+export const cutOf = (d, p = S.printer) => d && d.cut ? usableCut({ cut: d.cut, half_cut: d.half_cut || '1', chain: d.chain || '0' }, sizeCaps(p === S.printer ? drawnSize(d) : sizeOf(d), p)) : printerCut(p);
 export function cutShort(c, k) {
     if (noCutter(k)) return k.cut_on_printer ? 'As set on the printer' : k.manual_cutter ? 'Cut by hand' : 'Torn off';
     const half = halfOf(c, k) && c.cut !== 'each';
@@ -558,6 +558,9 @@ function b64ToBlob(b64, mime) {
 // Not of a label on heat-shrink tube, as prints_dense() on the server
 export const highRes = (labelSize, p = S.printer) => kept(p).quality === 'high' && (!p || printerCaps(p).high_res) && (SIZES[labelSize] || {}).form !== 'ptouch_tube';
 export const dpiOf = (labelSize, high = highRes(labelSize)) => SIZES[labelSize] ? SIZES[labelSize].dpi[high ? 1 : 0] : 300 * (high ? 2 : 1);
+// Of what a label gives in dots: those of the size it is made for, as they
+// come out where it is drawn
+export const dotsDpi = d => { const size = drawnSize(d); return dpiOf(size) * dpiOf(d.label_size, false) / dpiOf(size, false); };
 export const dotsToMm = (dots, dpi) => Math.round((+dots || 0) / dpi * 25.4 * 10) / 10;
 export const mmToDots = (mm, dpi) => Math.round(mm * dpi / 25.4);
 
@@ -571,7 +574,7 @@ export function formFor(design, copies = 1, forPrint = false, values = null, mar
     }
     // Colors go as they are set, the server prints them as the tape can and
     // tells which it prints otherwise
-    const red = redTape(design) || isColorTape(design.label_size);
+    const drawn = { label_size: sizeOf(design) }, red = redTape(drawn) || isColorTape(drawn.label_size);
     if (!red && ['red_and_black', 'colored'].includes(design.image_mode)) fd.set('image_mode', 'black_and_white');
     fd.append('text', JSON.stringify(design.text.map(l => ({
         text: l.text, size: String(l.size), font: l.font, align: l.align, inverted: !!l.inverted,
@@ -591,7 +594,7 @@ export function formFor(design, copies = 1, forPrint = false, values = null, mar
         if (marks) fd.append('mark_blanks', '1');
     }
     fd.append('print_count', String(copies));
-    fd.set('high_res', highRes(design.label_size, printer) ? '1' : '0');
+    fd.set('high_res', highRes(sizeOf(design), printer) ? '1' : '0');
     if (forPrint) {
         fd.set('fast_printing', kept(printer).quality === 'fast' ? '1' : '0');
         const c = cutOf(design, printer);
@@ -696,13 +699,13 @@ async function nextValues(saved) {
 }
 // printed: the numbers of continuing counters a label printed before showed
 export async function preview(design, values, copies = 1, perCopy = 0, total = 0, onTapeColors = false, list = '', saved = '', printed = null) {
-    const onIt = onTape(design), asked = Object.assign({}, onIt, { high_res: highRes(onIt.label_size) ? '1' : '0' });
+    const onIt = onTape(design), size = sizeOf(onIt), asked = Object.assign({}, onIt, { high_res: highRes(size) ? '1' : '0' });
     // A label the cutter cuts may come out longer, as the server makes it
     const cut = cutOf(asked, S.printer).cut;
     // On a roll with several labels to a page the server tells how the copies fill the last one,
     // on a sheet of labels also from which label on
-    const sheet = isSheet(asked.label_size) || isPaper(asked.label_size), counted = sheet || withTotal(asked) || !!list || cutsOneStrip(asked);
-    if (isPaper(asked.label_size) && takesSheets()) asked.sheet_start = String(sheetStartOf(S.printer, asked.label_size));
+    const sheet = isSheet(size) || isPaper(size), counted = sheet || withTotal(asked) || !!list || cutsOneStrip(asked);
+    if (isPaper(size) && takesSheets()) asked.sheet_start = String(sheetStartOf(S.printer, size));
     const blanks = blankRequest(asked, values || {});
     for (const [name, f] of Object.entries(blanks.fields)) {
         if (f.type === 'choice' && !(f.choices || []).length) { blanks.fields[name] = { type: 'text' }; delete blanks.blanks[name]; }
@@ -749,7 +752,7 @@ export async function preview(design, values, copies = 1, perCopy = 0, total = 0
             auto: r.headers.get('X-Label-Orientation') === 'auto', gap: +(r.headers.get('X-Label-Image-Text-Gap') || 0),
             order: r.headers.get('X-Label-Parts-Order') || '', direction: r.headers.get('X-Label-Parts-Direction') || '', faint: r.headers.get('X-Image-Faint') === '1',
             pages: +(r.headers.get('X-PDF-Selected-Pages') || 1), pageCount: +(r.headers.get('X-PDF-Pages') || 0), parts: partsOf(r.headers.get('X-Label-Parts')),
-            printedAs: colorsOf(r.headers.get('X-Label-Colors')), labelSize: r.headers.get('X-Label-Size') || asked.label_size, sheet: sheetOf(r.headers.get('X-Label-Sheet')),
+            printedAs: colorsOf(r.headers.get('X-Label-Colors')), labelSize: r.headers.get('X-Label-Size') || size, sheet: sheetOf(r.headers.get('X-Label-Sheet')),
             imageColors: r.headers.get('X-Image-Colors') || '',
             tapeColors: (r.headers.get('X-Label-Tape-Colors') || '').split(',').filter(Boolean), listFilled: namesOf(r.headers.get('X-List-Filled')),
             rows: (r.headers.get('X-Label-Table-Rows') || '').split(',').filter(Boolean).map(Number),
@@ -900,7 +903,7 @@ export function flagOn(d) {
     const v = String(d.cable_flag).trim().toLowerCase();
     return v === 'true' || (/^[+-]?\d+$/.test(v) && parseInt(v, 10) > 0);
 }
-export const hasLength = d => !!SIZES[d.label_size] && !!SIZES[d.label_size].length && !flagOn(d);
+export const hasLength = d => !!(SIZES[drawnSize(d)] || {}).length && !flagOn(d);
 export const hasFixedLength = d => hasLength(d) && +d.label_length > 0;
 
 export const tapeKnown = () => S.tapeKnown;
@@ -927,13 +930,24 @@ function placeAs(d, place) {
     return preset === 'custom' ? d : setMargins(d, preset);
 }
 const putOnTape = d => placeAs(d, S.tapePlace[`${d.label_size}|${d.orientation === 'rotated' ? 'rotated' : 'standard'}`]);
+// As it prints on the tape in the printer. On the same paper of a printer of
+// another resolution it stays as made, on_size tells the server what to draw it on.
 export const onTape = d => movesTo(d.label_size) ? putOnTape(Object.assign({}, d)) : d;
+// The label size a label is drawn on
+const sizeOf = onIt => onIt.on_size || onIt.label_size;
+export const drawnSize = d => sizeOf(onTape(d));
+// The label as its colors are chosen, by the size it is drawn on
+export const drawnOn = d => { const o = onTape(d); return Object.assign({}, o, { label_size: sizeOf(o) }); };
+// A label that takes another label size, not one that is only drawn on it
+const changesSize = d => movesTo(d.label_size) && !onTape(d).on_size;
 // Placed on the tape of a printer other than the one chosen
 function onTapeOf(d, p) {
     const t = (p && p.tape) || {};
     return (t.moves || []).includes(d.label_size) ? placeAs(Object.assign({}, d), (t.place || {})[`${d.label_size}|${d.orientation === 'rotated' ? 'rotated' : 'standard'}`]) : d;
 }
 
+// A new label nothing was set on yet
+const untouched = d => { const n = baseDesign(d.label_size); return isEmptyDesign(d) && Object.keys(n).every(k => k === 'text' || k === 'orientation' || String(d[k]) === String(n[k])) && d.text.every(l => +l.size === +C.defaults.font_size); };
 // The label in the editor is placed on the tape in the printer. E.made keeps
 // what placing it changed: unchanged since, it is saved for the tape it was
 // made for. A new label, neither saved nor a template, has no tape of its
@@ -951,13 +965,17 @@ export function placeEdit(E) {
     if (!unchangedSincePlaced(E)) E.made = null;
     if (isEmptyDesign(d) || !E.origin) {
         E.made = null;
-        if (movesTo(d.label_size)) putOnTape(d);
+        // An empty one starts anew for the tape, with the sizes of new labels
+        if (changesSize(d)) putOnTape(d);
+        else if (!E.origin && untouched(d)) setMargins(Object.assign(d, { label_size: drawnSize(d) }), 'normal');
         return;
     }
-    if (tapeKnown() ? !movesTo(d.label_size) : !E.made) return;
+    // One placed on other paper goes back to how it was made first, also where
+    // the tape now takes it as it was placed
+    if (tapeKnown() ? !movesTo(d.label_size) || (!E.made && !changesSize(d)) : !E.made) return;
     if (unchangedSincePlaced(E)) Object.assign(d, E.made.as);
     E.made = null;
-    if (!movesTo(d.label_size)) return;
+    if (!changesSize(d)) return;
     E.made = { as: Object.fromEntries(PLACED_KEYS.map(k => [k, d[k]])) };
     putOnTape(d);
     E.made.sig = designSig(d);
@@ -1344,7 +1362,7 @@ export async function printJob(job, onDone, printer = S.printer, onAccepted = nu
     // Ended also where it fails before it is sent, else the next print waits for it
     try {
         if (job.sheetStart) turn.take();
-        let start = job.sheetStart || startOn(printer, (printer === S.printer ? onTape(job.design) : onTapeOf(job.design, printer)).label_size, turn);
+        let start = job.sheetStart || startOn(printer, sizeOf(printer === S.printer ? onTape(job.design) : onTapeOf(job.design, printer)), turn);
         if (start instanceof Promise) start = await start;
         if (start === null) return null;
         // On a sheet of labels (sheet), which a print tried again goes on on
