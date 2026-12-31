@@ -49,12 +49,18 @@ LABEL_NAMES = {
     'd24': '24 mm round (DK-11218 / DK-1218)',
     'd58': '58 mm round (DK-11207 / DK-1207)',
     # P-touch TZe tapes, the codes depend on the color (e.g. TZe-231 is
-    # black on white 12 mm). "18" is the 18 mm tape of the PT-P950NW.
-    '18': '18 mm (TZe tape, PT-P900 series)',
+    # black on white 12 mm). "18", pt3.5, pt36 and those named -360 are the
+    # tapes of the PT-P900 series.
+    '18': '18 mm (TZe tape)',
     'pt6': '6 mm (TZe tape)',
     'pt9': '9 mm (TZe tape)',
     'pt12': '12 mm (TZe tape)',
     'pt18': '18 mm (TZe tape)',
     'pt24': '24 mm (TZe tape)',
+    'pt3.5': '3.5 mm (TZe tape)',
+    'pt6-360': '6 mm (TZe tape)',
+    'pt9-360': '9 mm (TZe tape)',
+    'pt12-360': '12 mm (TZe tape)',
+    'pt24-360': '24 mm (TZe tape)',
     'pt36': '36 mm (TZe tape)',
 }

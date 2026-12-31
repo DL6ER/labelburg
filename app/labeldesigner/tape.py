@@ -96,7 +96,7 @@ def _reported(state: dict) -> list[str]:
     red = _red(state)
     found = [s for s, label in SIZES.items()
              if _takes(s, state.get('model')) and label.tape_size[1] == length
-             and (not width or label.tape_size[0] == width) and red in (None, label.color == 1)]
+             and (not width or label.told_width == width) and red in (None, label.color == 1)]
     # Round and square labels of the same size, e.g. of a B1, by what the
     # printer tells
     round_ = 'round' in (state.get('media_type') or '').lower()

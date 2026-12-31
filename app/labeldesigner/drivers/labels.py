@@ -1,5 +1,6 @@
 """Label sizes, as each driver describes those of its printers."""
 
+import math
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -53,7 +54,7 @@ class Label:
     without margins. gap is the paper in mm between die-cut labels on
     their roll."""
     identifier: str
-    tape_size: tuple[int, int]
+    tape_size: tuple[float, float]
     form_factor: FormFactor
     dots_total: tuple[int, int]
     dots_printable: tuple[int, int]
@@ -75,6 +76,12 @@ class Label:
         if grid is not None:
             pieces = (grid.columns, grid.rows, whole(round(grid.step[0] - grid.size[0], 3)) if grid.columns > 1 else 0)
         object.__setattr__(self, 'pieces', pieces if grid is not None else (1, 1, 0))
+
+    @property
+    def told_width(self) -> int | float:
+        """The width in mm a printer tells the label by and is told: of TZe
+        tape in whole mm, 3.5 mm as 4."""
+        return math.ceil(self.tape_size[0]) if self.form_factor == FormFactor.PTOUCH_ENDLESS else self.tape_size[0]
 
     @property
     def name(self) -> str:

@@ -9,10 +9,14 @@ from .models import MODELS
 WIDE = ('QL-1050', 'QL-1060N', 'QL-1100', 'QL-1110NWB', 'QL-1115NWB')
 # TZe tapes of 6 to 24 mm on the 128 pins of the print head at 180 dpi, placed
 # as in Brother's raster command reference of the PT-E550W, PT-P750W and
-# PT-P710BT (6 mm: 48 + 32 + 48 pins, 9 mm: 39 + 50 + 39). The PT-P900 series
-# has a print head of its own, its tapes are "18" and pt36.
+# PT-P710BT (6 mm: 48 + 32 + 48 pins, 9 mm: 39 + 50 + 39).
 # https://download.brother.com/welcome/docp100064/cv_pte550wp750wp710bt_eng_raster_102.pdf
 SMALL_HEAD = ('PT-E550W', 'PT-P700', 'PT-P750W', 'PT-P710BT')
+# TZe tapes on the 560 pins of the print head at 360 dpi, placed as in Brother's
+# reference of the PT-P900 series (p. 20): "18", pt3.5, pt36 and those named
+# -360, which the other print heads take too
+# https://download.brother.com/welcome/docp100407/cv_ptp900_eng_raster_102.pdf
+WIDE_HEAD = ('PT-P900', 'PT-P900W', 'PT-P950NW', 'PT-P910BT')
 # The PT-D460BT family takes 128 pixels a line too, tapes up to 18 or 24 mm
 UP_TO_18 = ('PT-D410', 'PT-D460BT', 'PT-E310BT')
 UP_TO_24 = ('PT-D610BT', 'PT-E560BT')
@@ -20,7 +24,6 @@ UP_TO_24 = ('PT-D610BT', 'PT-E560BT')
 LABELS = (
     Label('12', (12, 0), FormFactor.ENDLESS, (142, 0), (106, 0), 29, feed_margin=35),
     Label('12+17', (12, 0), FormFactor.ENDLESS, (342, 0), (306, 0), 29, feed_margin=35),
-    Label('18', (18, 0), FormFactor.ENDLESS, (256, 0), (234, 0), 171, feed_margin=14),
     Label('29', (29, 0), FormFactor.ENDLESS, (342, 0), (306, 0), 6, feed_margin=35),
     Label('38', (38, 0), FormFactor.ENDLESS, (449, 0), (413, 0), 12, feed_margin=35),
     Label('50', (50, 0), FormFactor.ENDLESS, (590, 0), (554, 0), 12, feed_margin=35),
@@ -55,19 +58,34 @@ LABELS = (
     Label('pt12', (12, 0), FormFactor.PTOUCH_ENDLESS, (128, 0), (70, 0), 29, feed_margin=14, models=SMALL_HEAD + UP_TO_18 + UP_TO_24),
     Label('pt18', (18, 0), FormFactor.PTOUCH_ENDLESS, (128, 0), (112, 0), 8, feed_margin=14, models=SMALL_HEAD + UP_TO_18 + UP_TO_24),
     Label('pt24', (24, 0), FormFactor.PTOUCH_ENDLESS, (128, 0), (128, 0), 0, feed_margin=14, models=SMALL_HEAD + UP_TO_24),
-    Label('pt36', (36, 0), FormFactor.PTOUCH_ENDLESS, (512, 0), (454, 0), 61, feed_margin=14),
+    # First of its print head: assumed where the tape is not known
+    Label('18', (18, 0), FormFactor.PTOUCH_ENDLESS, (256, 0), (234, 0), 171, feed_margin=14, models=WIDE_HEAD),
+    Label('pt3.5', (3.5, 0), FormFactor.PTOUCH_ENDLESS, (48, 0), (48, 0), 264, feed_margin=14, models=WIDE_HEAD),
+    Label('pt6-360', (6, 0), FormFactor.PTOUCH_ENDLESS, (84, 0), (64, 0), 256, feed_margin=14, models=WIDE_HEAD),
+    Label('pt9-360', (9, 0), FormFactor.PTOUCH_ENDLESS, (128, 0), (106, 0), 235, feed_margin=14, models=WIDE_HEAD),
+    Label('pt12-360', (12, 0), FormFactor.PTOUCH_ENDLESS, (170, 0), (150, 0), 213, feed_margin=14, models=WIDE_HEAD),
+    Label('pt24-360', (24, 0), FormFactor.PTOUCH_ENDLESS, (340, 0), (320, 0), 128, feed_margin=14, models=WIDE_HEAD),
+    Label('pt36', (36, 0), FormFactor.PTOUCH_ENDLESS, (512, 0), (454, 0), 61, feed_margin=14, models=WIDE_HEAD),
 ) + labels_td.LABELS
 BY_ID = {label.identifier: label for label in LABELS}
 
 # The tapes of the P-touch printers, which QL printers cannot use (nor the
 # P-touch printers DK rolls)
-PTOUCH_LABELS = {'18', 'pt6', 'pt9', 'pt12', 'pt18', 'pt24', 'pt36'}
+PTOUCH_LABELS = {label.identifier for label in LABELS if label.form_factor == FormFactor.PTOUCH_ENDLESS}
 
 # Label sizes only shown while selected, e.g. in saved settings. "103" is the
 # same roll as "104", but placed 18 dots (1.5 mm) further from the center of
 # the QL-1100 print head. "104" is 2 dots from the position measured for the
 # 103 x 164 mm die-cut label.
 HIDDEN_LABELS = frozenset({'103'})
+
+
+def tze_tape(label_size: str, model: str) -> str:
+    """The label size of the TZe tape of label_size on the print head of the
+    model, e.g. pt12-360 for pt12 on a PT-P900, else label_size."""
+    width = BY_ID[label_size].tape_size
+    return next((label.identifier for label in LABELS
+                 if label.tape_size == width and model in label.models), label_size)
 
 
 def label_fits(label: Label, model: str) -> bool:
@@ -79,6 +97,5 @@ def label_fits(label: Label, model: str) -> bool:
         # The RD rolls of the TD printers, which take no DK rolls
         and (label.identifier in labels_td.BY_ID) == (model in labels_td.MODELS)
         and (label.color != Color.BLACK_RED_WHITE or printer_model.two_color)
-        # 36 mm tape needs the wide print head of the PT-P900 series
         and label.dots_printable[0] <= printer_model.number_bytes_per_row * 8
     )
