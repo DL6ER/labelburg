@@ -500,14 +500,14 @@ def test_a_ql_800_is_told_when_to_switch_off_in_its_settings(designer):
     with designer.expect_response('**/api/settings'):
         designer.select_option(switch_off, 'never')
     designer.wait_for_selector('[data-card="0"] :text("It stays on until switched off.")')
-    # A QL-810W on Wi-Fi stays on all the same; it is told 10 to 60 minutes only
+    # A QL-810W has the same choices, but may ignore never
     with designer.expect_response('**/api/settings'):
         designer.select_option(MODEL, 'QL-810W')
-    designer.wait_for_selector('[data-card="0"] :text("Not while on Wi-Fi, sometimes not on USB either.")')
+    designer.wait_for_selector('[data-card="0"] :text("It may ignore Never")')
     assert 'It stays on until switched off.' not in designer.inner_text('[data-card="0"]')
     assert designer.eval_on_selector_all(f'{switch_off} option', 'os => os.map(o => o.textContent)') == [
-        'As set on the printer', 'After 10 min', 'After 20 min', 'After 30 min', 'After 40 min', 'After 50 min', 'After 60 min']
-    assert designer.input_value(switch_off) == ''
+        'As set on the printer', 'Never', 'After 10 min', 'After 20 min', 'After 30 min', 'After 40 min', 'After 50 min', 'After 60 min']
+    assert designer.input_value(switch_off) == 'never'
     # Not on a model that is not told it
     with designer.expect_response('**/api/settings'):
         designer.select_option(MODEL, 'QL-1100')
@@ -515,11 +515,12 @@ def test_a_ql_800_is_told_when_to_switch_off_in_its_settings(designer):
     assert designer.locator(switch_off).count() == 0 and 'Switch off' not in designer.inner_text('[data-card="0"]')
 
 
-@pytest.mark.parametrize('model, hint', [
-    ('QL-810W', 'Not while on Wi-Fi, sometimes not on USB either.'),
-    ('QL-820NWB', 'Not while on Wi-Fi, a network cable or Bluetooth, sometimes not on USB either.'),
-    ('QL-800', None), ('QL-700', None)])
-def test_a_printer_that_may_stay_on_says_so_below_switch_off(designer, model, hint):
+@pytest.mark.parametrize('model, hint, never', [
+    ('QL-810W', "Not while on Wi-Fi, sometimes not on USB either. It may ignore Never, even from Brother's software.",
+     "It may ignore Never, even from Brother's software."),
+    ('QL-820NWB', 'Not while on Wi-Fi, a network cable or Bluetooth, sometimes not on USB either.', 'It stays on until switched off.'),
+    ('QL-800', None, 'It stays on until switched off.'), ('QL-700', None, 'It stays on until switched off.')])
+def test_a_printer_that_may_stay_on_says_so_below_switch_off(designer, model, hint, never):
     open_settings(designer)
     if model != designer.input_value(MODEL):
         with designer.expect_response('**/api/settings'):
@@ -533,3 +534,8 @@ def test_a_printer_that_may_stay_on_says_so_below_switch_off(designer, model, hi
         designer.select_option(switch_off, '10')
     designer.wait_for_function("() => labelEditor.S.printers[0].settings.switch_off === '10'")
     assert designer.inner_text(shown) == (hint or 'Then only its button turns it on again.')
+    # Also with never
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(switch_off, 'never')
+    designer.wait_for_function("() => labelEditor.S.printers[0].settings.switch_off === 'never'")
+    assert designer.inner_text(shown) == never

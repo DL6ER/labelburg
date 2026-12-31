@@ -190,9 +190,10 @@ function sideHTML(p) {
     return `<div class="set-stack">${seg('side', [['left', 'Left roll'], ['right', 'Right roll']], kept(p).side || 'left', 'Roll')}</div>`;
 }
 
-// What keeps a printer on all the same, as the server tells it
+const MAY_IGNORE_NEVER = "It may ignore Never, even from Brother's software.";
+// What keeps a printer on all the same, as the server tells it: wifi for a QL-810W
 const STAYS_ON = {
-    wifi: 'Not while on Wi-Fi, sometimes not on USB either.',
+    wifi: `Not while on Wi-Fi, sometimes not on USB either. ${MAY_IGNORE_NEVER}`,
     network: 'Not while on Wi-Fi, a network cable or Bluetooth, sometimes not on USB either.',
 };
 
@@ -202,7 +203,9 @@ function switchOffHTML(p) {
     // As the server offers them for the model on its connection
     const caps = printerCaps(p);
     const choices = [['', 'As set on the printer'], ...caps.switch_off.map(m => [m, m === 'never' ? 'Never' : `After ${m} min`])];
-    const hint = STAYS_ON[caps.stays_on_while] || (!on ? 'How long it stays on when not in use.' : on === 'never' ? 'It stays on until switched off.' : 'Then only its button turns it on again.');
+    const never = caps.stays_on_while === 'wifi' ? MAY_IGNORE_NEVER : 'It stays on until switched off.';
+    const hint = on === 'never' ? never
+        : STAYS_ON[caps.stays_on_while] || (on ? 'Then only its button turns it on again.' : 'How long it stays on when not in use.');
     return `<div class="set-stack"><select class="in set-sel" data-k="switch_off" aria-label="Switch off ${esc(printerLabel(p))}">
         ${choices.map(([v, t]) => `<option value="${v}"${v === on ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
         <small class="muted">${esc(hint)}</small></div>`;

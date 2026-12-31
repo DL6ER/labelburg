@@ -125,7 +125,6 @@ def test_switch_off_is_a_setting_of_the_ql_700_and_the_ql_800_family():
         # Not on a connection it is not told on, see test_switch_off_goes_to_no_printer_on_a_network_or_bluetooth
         with pytest.raises(ValueError, match=printer_settings.NO_SWITCH_OFF):
             printer_settings.checked({'switch_off': '10'}, model, own_caps={'switch_off': []})
-    for model in ('QL-700', 'QL-800'):
         assert printer_settings.checked({'switch_off': 'never'}, model) == {'switch_off': 'never'}
     for model in ('QL-570', 'QL-1100', 'PT-P750W', 'TD-4420DN', 'Zebra/ZPL', 'Niimbot/B1'):
         with pytest.raises(ValueError, match=printer_settings.NO_SWITCH_OFF):
@@ -281,22 +280,25 @@ def test_a_ql_700_may_hold_a_setting_whose_write_failed(written):
 
 
 @pytest.mark.parametrize('model', TWO_TIMERS)
-def test_a_printer_of_two_timers_is_not_told_never(tmp_path, written, model):
-    # A QL-810W ignores it, 10 to 60 minutes only
-    assert DRIVER.capabilities(model)['switch_off'] == ['10', '20', '30', '40', '50', '60']
+def test_a_printer_of_two_timers_is_told_never_as_brothers_tool_does(tmp_path, written, model):
+    # Auto Power Off (AC/DC) None of the Printer Setting Tool: the value 0 in the form of the minutes
+    assert DRIVER.capabilities(model)['switch_off'] == ['never', '10', '20', '30', '40', '50', '60']
     written.codes = (MODELS[model].series_code, MODELS[model].model_code)
     client = make_client(tmp_path, empty_repo=True, model=model, printer=USB)
     r = settings(client, USB, model, switch_off='never')
-    assert (r.status_code, r.get_json()['message'], written) == (400, printer_settings.NO_NEVER, [])
-    for minutes in (None, 0):
-        with pytest.raises(ValueError, match='never'):
-            DRIVER.switch_off(USB, model, minutes)
-    assert written == [] and printer_settings.NO_NEVER in refusals.MESSAGES
-    # Kept from another model, e.g. of the demo printer, it is not shown
-    data = {'printers': {printer_settings.key(USB): {'switch_off': 'never'}}}
-    assert printer_settings.of_printer(data, USB, model) == {}
-    assert printer_settings.of_printer(data, USB, 'QL-800') == {'switch_off': 'never'}
-    assert 'switch_off' not in printer_settings.fitted(data, USB, model, '62')['printers'][printer_settings.key(USB)]
+    assert (r.status_code, r.get_json()['settings']['switch_off'], written.held) == (200, 'never', 0)
+    assert data(written) == [b'\x1b\x40\x1b\x69\x61\x01', b'\x1b\x69\x55\x41\x00\x00\x00\x1b\x69\x55\x41\x02\x00\x00',
+                             b'\x1b\x7e\x53\x1b\x69\x61\xff', b'\x1b\x40\x1b\x69\x61\x01', b'\x1b\x69\x55\x41\x01\x00', b'\x1b\x69\x61\xff']
+
+
+@pytest.mark.parametrize('model', TWO_TIMERS)
+def test_never_a_printer_of_two_timers_does_not_take_is_refused_and_not_kept(tmp_path, written, model):
+    # It still holds 10 minutes
+    written.codes, written.takes, written.held = (MODELS[model].series_code, MODELS[model].model_code), False, 1
+    client = make_client(tmp_path, empty_repo=True, model=model, printer=USB)
+    r = settings(client, USB, model, switch_off='never')
+    assert (r.status_code, r.get_json()['message'], data(written)) == (502, SWITCH_OFF_NOT_TAKEN, told(0, model))
+    assert 'switch_off' not in client.get('/labeldesigner/api/settings', query_string={'printer': USB}).get_json()
 
 
 def test_switch_off_the_printer_does_not_take_is_refused_and_not_kept(tmp_path, written):
@@ -670,11 +672,10 @@ def test_switch_off_refused_for_a_reason_not_listed_says_it_is_logged(tmp_path, 
     assert (r.status_code, r.get_json()['message']) == (502, LOGGED)
 
 
-@pytest.mark.parametrize('minutes', [15, 70, 0])
+@pytest.mark.parametrize('minutes', [15, 70])
 def test_switch_off_goes_to_no_printer_as_no_choice(written, minutes):
-    # e.g. a QL-810W told never, or a time not offered
     with pytest.raises(ValueError):
-        DRIVER.switch_off(USB, 'QL-810W' if minutes == 0 else 'QL-800', minutes)
+        DRIVER.switch_off(USB, 'QL-800', minutes)
     assert written == []
     with pytest.raises(ValueError, match='^settings are'):
         printer_settings.checked({'switch_off': '60'}, 'QL-800', own_caps={'switch_off': ['10', '20']})

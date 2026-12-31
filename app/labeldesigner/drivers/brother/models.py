@@ -209,7 +209,7 @@ AUTO_CUTTERS = ('PT-D610BT', 'PT-E560BT')
 # the QL-810W and QL-820NWB), a QL-810W sometimes also stays on when on USB
 SWITCH_OFF_MODELS = {'QL-700': '', 'QL-800': '', 'QL-810W': 'wifi', 'QL-820NWB': 'network'}
 # Of a timer each for the AC adapter and the battery, that of the AC adapter
-# told; they take 10 to 60 minutes, a QL-810W ignores never
+# told; a QL-810W may ignore never, also from Brother's Printer Setting Tool
 TWO_TIMERS = ('QL-810W', 'QL-820NWB')
 # Not found on Bluetooth by name, Brother's guides name none
 UNNAMED_ON_BLUETOOTH = ('PT-E310BT', 'PT-E560BT')
