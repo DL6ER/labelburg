@@ -86,6 +86,7 @@ def printer_output(tmp_path, monkeypatch):
     monkeypatch.setattr(usb, '_unanswered', {})
     monkeypatch.setattr(usb, '_asked', {})
     monkeypatch.setattr(usb, '_retry_answered', set())
+    monkeypatch.setattr(usb, '_setting_unanswered', {})
     monkeypatch.setattr(escpos, '_asked', {})
 
 

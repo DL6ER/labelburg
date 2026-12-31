@@ -1983,8 +1983,18 @@
               }
             }
           },
+          "502": {
+            "description": "The printer was not told `switch_off`, e.g., it cannot be reached, names another model or did not take it; it was not kept. Other settings of the request are kept, see `settings`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            }
+          },
           "503": {
-            "description": "Another label or setting is being saved, try again.",
+            "description": "Another label or setting is being saved, or the printer to be told `switch_off` is busy, try again. Other settings of the request are kept where the answer has `settings`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5989,6 +5999,11 @@
             "enum": ["left", "right"],
             "description": "The roll a printer of two prints on, a DYMO LabelWriter 450 Twin Turbo; printers of one roll refuse it. Not set, the left one."
           },
+          "switch_off": {
+            "type": "string",
+            "enum": ["never", "10", "20", "30", "40", "50", "60"],
+            "description": "When a Brother QL-700, QL-800, QL-810W or QL-820NWB on USB, also shared over USB/IP, switches itself off unused, in minutes or `never`, which a QL-810W and QL-820NWB refuse; a QL-810W on Wi-Fi and a QL-820NWB on a network or Bluetooth stay on all the same. A change is sent to the printer at once, which keeps it, and asked back, then kept here; where the printer is not told, e.g., it cannot be reached or still prints, or answers that it holds another, the change is refused, other settings of the same request are kept all the same. Where the printer took it but the settings could not be written, the answer is 500 and says so. Not set, the printer keeps what it has. Printers on the network or Bluetooth and other printers refuse it."
+          },
           "cutter": {
             "type": "string",
             "enum": ["0", "1"],
@@ -6836,10 +6851,11 @@
           },
           "caps": {
             "type": "object",
-            "description": "What the printer told of itself that differs from its model, e.g. an Epson receipt printer by the model name it tells: `cutter` false where it has no cutter, `lead_mm` the blank paper before each label that is cut. Missing where it told nothing.",
+            "description": "What the printer told of itself that differs from its model, e.g. an Epson receipt printer by the model name it tells: `cutter` false where it has no cutter, `lead_mm` the blank paper before each label that is cut, `switch_off` empty for a Brother QL that is not told when to switch off on its connection, a network or Bluetooth. Missing where it told nothing.",
             "properties": {
               "cutter": {"type": "boolean"},
-              "lead_mm": {"type": "number"}
+              "lead_mm": {"type": "number"},
+              "switch_off": {"type": "array", "items": {"type": "string"}}
             }
           },
           "queue": {

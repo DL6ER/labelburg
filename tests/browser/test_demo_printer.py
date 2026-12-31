@@ -483,3 +483,53 @@ def test_a_tspl_printer_offers_4x6_labels_and_the_roll(designer):
     fields = sent(request.value)
     assert (fields['printer'], fields['model'], fields['label_size']) == ('simulation', 'TSC/TSPL', 'tspl102x152')
     designer.wait_for_selector('#toast:has-text("Printed 1 label")')
+
+
+def test_a_ql_800_is_told_when_to_switch_off_in_its_settings(designer):
+    # The demo printer keeps it, a printer is told it as it is chosen
+    open_settings(designer)
+    switch_off = '[data-card="0"] select[data-k="switch_off"]'
+    assert designer.eval_on_selector_all(f'{switch_off} option', 'os => os.map(o => o.textContent)') == [
+        'As set on the printer', 'Never', 'After 10 min', 'After 20 min', 'After 30 min', 'After 40 min', 'After 50 min', 'After 60 min']
+    assert designer.input_value(switch_off) == ''
+    assert 'How long it stays on when not in use.' in designer.inner_text('[data-card="0"]')
+    with designer.expect_response('**/api/settings') as answer:
+        designer.select_option(switch_off, '30')
+    assert answer.value.ok and answer.value.json()['settings']['switch_off'] == '30'
+    designer.wait_for_selector('[data-card="0"] :text("Then only its button turns it on again.")')
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(switch_off, 'never')
+    designer.wait_for_selector('[data-card="0"] :text("It stays on until switched off.")')
+    # A QL-810W on Wi-Fi stays on all the same; it is told 10 to 60 minutes only
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(MODEL, 'QL-810W')
+    designer.wait_for_selector('[data-card="0"] :text("Not while on Wi-Fi, sometimes not on USB either.")')
+    assert 'It stays on until switched off.' not in designer.inner_text('[data-card="0"]')
+    assert designer.eval_on_selector_all(f'{switch_off} option', 'os => os.map(o => o.textContent)') == [
+        'As set on the printer', 'After 10 min', 'After 20 min', 'After 30 min', 'After 40 min', 'After 50 min', 'After 60 min']
+    assert designer.input_value(switch_off) == ''
+    # Not on a model that is not told it
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(MODEL, 'QL-1100')
+    designer.wait_for_function("() => labelEditor.S.printers[0].model === 'QL-1100'")
+    assert designer.locator(switch_off).count() == 0 and 'Switch off' not in designer.inner_text('[data-card="0"]')
+
+
+@pytest.mark.parametrize('model, hint', [
+    ('QL-810W', 'Not while on Wi-Fi, sometimes not on USB either.'),
+    ('QL-820NWB', 'Not while on Wi-Fi, a network cable or Bluetooth, sometimes not on USB either.'),
+    ('QL-800', None), ('QL-700', None)])
+def test_a_printer_that_may_stay_on_says_so_below_switch_off(designer, model, hint):
+    open_settings(designer)
+    if model != designer.input_value(MODEL):
+        with designer.expect_response('**/api/settings'):
+            designer.select_option(MODEL, model)
+    switch_off = '[data-card="0"] select[data-k="switch_off"]'
+    shown = f'{switch_off} + small'
+    designer.wait_for_function('model => labelEditor.S.printers[0].model === model', arg=model)
+    assert designer.inner_text(shown) == (hint or 'How long it stays on when not in use.')
+    # Also with a time set
+    with designer.expect_response('**/api/settings'):
+        designer.select_option(switch_off, '10')
+    designer.wait_for_function("() => labelEditor.S.printers[0].settings.switch_off === '10'")
+    assert designer.inner_text(shown) == (hint or 'Then only its button turns it on again.')

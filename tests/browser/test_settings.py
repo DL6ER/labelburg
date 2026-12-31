@@ -176,7 +176,7 @@ def test_the_tape_is_set_only_where_the_printer_does_not_report_it(designer, ser
                   'errors': ['The printer is switched off or not connected']})
     open_settings(designer)
     reported, unreported = designer.locator('[data-card="0"]'), designer.locator('[data-card="1"]')
-    assert reported.locator('select').count() == 0
+    assert reported.locator('select[data-k="label_size"]').count() == 0
     assert '29 x 90 mm' in reported.inner_text() and 'read from the printer' in reported.inner_text()
     assert unreported.locator('select[data-k="label_size"]').count() == 1
     assert 'does not report its tape' in unreported.inner_text()

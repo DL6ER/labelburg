@@ -139,7 +139,7 @@ def resolve(device: str, model: str, assumed: bool = False, device_id: str | Non
     None."""
     if IPP.claims(device):
         return IPP, IPP.configured('Unknown' if assumed else canonical(model))
-    if canonical(model) in IPP.models and device not in ('simulation', '?'):
+    if canonical(model) in IPP.models and not devices.is_demo(device):
         raise NotOnIpp()
     # Read once for all drivers, it may ask the printer
     if device_id is None:

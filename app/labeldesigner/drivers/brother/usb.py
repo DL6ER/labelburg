@@ -1,13 +1,15 @@
 """Brother raster printers on USB: jobs and their status messages, and
 status queries."""
 
+import contextlib
 import logging
 import threading
 import time
 
 from .. import backends, devices, progress
 from ..backends import open_printer
-from .status import HEADER, KEEPS_JOB, LENGTH, SAY_WHAT_TO_DO, StatusError, parse_status, plain_errors
+from .commands import SettingFrame, setting_frame
+from .status import HEADER, KEEPS_JOB, LENGTH, SAY_WHAT_TO_DO, StatusError, parse_status, plain_errors, reported
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +42,13 @@ OWED_WAIT = 5
 # How long a status request left unanswered counts as outstanding: queries
 # meanwhile write nothing and only read whether its answer came
 ASK_AGAIN = 20
+# How long the answer to a setting asked for is waited for, and what the
+# printer still says before: Brother's tool waits half a second, it may be a
+# round trip to a USB/IP host away
+SETTING_WAIT = 1.0
+# How long telling a setting and asking it back take at most, the status lock
+# held meanwhile, but ending raster mode, see _ending()
+SETTING_TIME = 3.0
 
 # The status requests each printer has not answered yet, by devices.lock_key()
 _unanswered: dict[str, int] = {}
@@ -49,6 +58,9 @@ _asked: dict[str, float] = {}
 # The printers whose outstanding request was answered only by the retry
 # after it, e.g. a QL-560: that answer is their status meanwhile
 _retry_answered: set[str] = set()
+# When each printer last did not answer a setting asked for in time, by
+# devices.lock_key(): for ASK_AGAIN s its answer may still come
+_setting_unanswered: dict[str, float] = {}
 # After an error a printer holds, e.g. a QL-1100, which answers no status
 # request until it is cleared
 CLEAR_AT_PRINTER = 'Clear the error at the printer'
@@ -98,6 +110,10 @@ def send_job(data: bytes, device_specifier: str, page_lengths: list, confirmed: 
                 time.sleep(0.02)
                 continue
             for state in states:
+                if state['setting'] is not None:
+                    # A late answer to a setting asked for, see _setting_unanswered
+                    _setting_unanswered.pop(key, None)
+                    continue
                 if unanswered:
                     if state['status_code'] == 0x00:
                         # Owed replies come before the job's messages, the
@@ -203,6 +219,182 @@ def _write_reading(printer, data: bytes) -> bytes:
     return b''.join(received)
 
 
+class Unsure(OSError):
+    """A setting the printer may hold or not, e.g. one whose end, ESC ~ S,
+    it did not take."""
+
+
+def send_setting(command: bytes, query: bytes, expected: int, device_specifier: str, model: str) -> int | None:
+    """Write a setting a printer of the model keeps, outside a job, once its
+    status tells it is idle without errors: a label it still prints would
+    take it as part of its job. Then ask it what it holds with query, the
+    value expected once written, None where it does not answer or cannot be
+    asked once it took it. Each as Brother's software sends it to the model,
+    see commands.setting_frame(), within SETTING_TIME once its status is
+    read. Raises Unsure where it may hold it or not. Its status replies
+    read, it owes none; its status is kept as by query_status()."""
+    key = devices.lock_key(device_specifier)
+    with _opened(device_specifier, key) as printer:
+        if printer is None:
+            raise TimeoutError('The printer took no status request a moment ago')
+        state = get_status(printer, key=key)
+        devices.status_cache[key] = state
+        if state['model'] != model:
+            raise devices.Refused(devices.OTHER_MODEL)
+        # It may not take it meanwhile, e.g. with its cover open
+        if state['errors']:
+            raise devices.Refused(reported(state['errors']))
+        if state['phase_type'] != 'Waiting to receive':
+            raise devices.Refused(devices.JOB_BUSY)
+        deadline = time.monotonic() + SETTING_TIME
+        try:
+            frame = setting_frame(model)
+            _told(printer, command, frame, deadline)
+            try:
+                return _asked_back(printer, query, expected, key, frame, deadline)
+            except Unsure:
+                raise
+            except OSError as e:
+                # It holds it as told, as one that does not answer
+                logger.warning('Not asking %s for the setting it took: %s', device_specifier, e)
+                return None
+        finally:
+            if backends.given_up(printer):
+                # Its host resets it, it is not asked again for a while
+                _not_taken(printer, key, 0, None)
+
+
+def _told(printer, command: bytes, frame: SettingFrame, deadline: float):
+    """Write a setting in its frame. Where the frame ends with ESC ~ S, one
+    that fails is not kept: the printer is told to leave raster mode. Raises
+    Unsure where the last write, which keeps the setting, was not taken."""
+    last = frame.set_end or command
+    try:
+        printer.write(frame.start, _left(deadline))
+        if last is not command:
+            printer.write(command, _left(deadline))
+    except BaseException:
+        _leave(printer, frame)
+        raise
+    try:
+        printer.write(last, _ending(deadline))
+    except OSError as e:
+        _leave(printer, frame)
+        raise Unsure(e.errno, f'The setting may be kept: {e}') from e
+
+
+def _asked_back(printer, query: bytes, expected: int, key: str, frame: SettingFrame, deadline: float) -> int | None:
+    """What the printer answers query with in its frame, None where it does
+    not within SETTING_WAIT. What it still says is read first, see
+    SettingFrame.settled; where it did not answer the last time, that answer
+    may come after the ask, then this one follows. Raises Unsure where one
+    answer alone then is not the value expected, and where it tells an error
+    instead of an answer."""
+    since = _setting_unanswered.get(key)
+    late = since is not None and time.monotonic() - since < ASK_AGAIN
+    answers, errors, asked = [], [], False
+    try:
+        printer.write(frame.start, _left(deadline))
+        for state in _messages(printer, min(time.monotonic() + SETTING_WAIT, deadline), quiet=frame.settled):
+            errors += _told_errors(state)
+            if _heard(state, key) is not None:
+                late = False
+        printer.write(query, _left(deadline))
+        asked = True
+        for state in _messages(printer, min(time.monotonic() + SETTING_WAIT, deadline)):
+            errors += _told_errors(state)
+            answer = _heard(state, key)
+            if answer is not None:
+                answers.append(answer)
+                if len(answers) == 1 + late:
+                    break
+    except BaseException:
+        if asked:
+            # Its answer may still come
+            _setting_unanswered[key] = time.monotonic()
+        _leave(printer, frame)
+        raise
+    held = answers[-1] if answers else None
+    # One answer alone is not waited for again: the other came meanwhile or not at all
+    if answers:
+        _setting_unanswered.pop(key, None)
+    else:
+        _setting_unanswered[key] = time.monotonic()
+    try:
+        _end_asking(printer, frame, _ending(deadline))
+    except OSError as e:
+        # The answer read stands
+        logger.warning('Could not end asking the printer for a setting: %s', e)
+    if late and len(answers) == 1 and held != expected:
+        raise Unsure(f'It answered {held}, maybe to the ask before')
+    if held is None and errors:
+        # e.g. with its cover opened meanwhile
+        raise Unsure(f'It tells {", ".join(errors)} instead of an answer')
+    return held
+
+
+def _told_errors(state: dict) -> list:
+    """The errors a printer tells in a message, not in a reply owed to a
+    status request before."""
+    return [] if state['status_code'] == 0x00 else state['errors']
+
+
+def _leave(printer, frame: SettingFrame):
+    """Leave raster mode without keeping anything, tried once: a printer left
+    in it waits for a job and tells a transmission error."""
+    with contextlib.suppress(OSError):
+        _end_asking(printer, frame, REPLY_WAIT)
+
+
+def _end_asking(printer, frame: SettingFrame, timeout: float):
+    """End raster mode, which a QL-700 is left in, see
+    commands.DRIVER_UTILITY."""
+    if frame.asked_end:
+        printer.write(frame.asked_end, timeout)
+
+
+def _left(deadline: float) -> float:
+    """How long a write may take of the time until deadline, see
+    SETTING_TIME."""
+    return max(0.0, min(JOB_REPLY_WAIT, deadline - time.monotonic()))
+
+
+def _ending(deadline: float) -> float:
+    """How long a write that ends raster mode may take: REPLY_WAIT at least,
+    also past deadline."""
+    return max(REPLY_WAIT, _left(deadline))
+
+
+def _messages(printer, until: float, quiet: float | None = None):
+    """The status messages the printer sends until the time until, with
+    quiet only until it was silent that many seconds, see
+    _status_messages()."""
+    received, heard = b'', time.monotonic()
+    while (now := time.monotonic()) < until and (quiet is None or now - heard < quiet):
+        data = printer.read(LENGTH)
+        if not data:
+            time.sleep(0.02)
+            continue
+        heard = time.monotonic()
+        states, received = _status_messages(received + data)
+        yield from states
+
+
+def _heard(state: dict, key: str) -> int | None:
+    """The value of a setting the printer reports, else None: a reply to a
+    status request is counted off as read, as by send_job(), an error kept,
+    see _keep_error()."""
+    if state['setting'] is not None:
+        return state['setting']
+    if state['status_code'] == 0x00:
+        _unanswered[key] = max(0, _unanswered.get(key, 0) - 1)
+        # It takes requests again
+        _asked.pop(key, None)
+    elif state['status_code'] == 0x02:
+        devices.status_cache[key] = state
+    return None
+
+
 def _drain(printer, unanswered: int = 0, key: str | None = None) -> int:
     """Read what the printer still has to say, e.g. the status messages of an
     earlier job or late replies to status requests, so that they are not
@@ -254,8 +446,14 @@ def _is_reply(message: bytes) -> bool:
 
 def _keep_error(message: bytes, key: str | None):
     """Keep an error the printer tells unasked (status type 02h), e.g. while
-    it is idle: a QL-1100 then answers no status request, see _held_error()."""
-    if key is None or len(message) != LENGTH or not message.startswith(HEADER) or message[18] != 0x02:
+    it is idle: a QL-1100 then answers no status request, see _held_error().
+    A setting it tells (F0h) answers one asked before, see
+    _setting_unanswered."""
+    if key is None or len(message) != LENGTH or not message.startswith(HEADER):
+        return
+    if message[18] == 0xF0:
+        _setting_unanswered.pop(key, None)
+    if message[18] != 0x02:
         return
     try:
         devices.status_cache[key] = parse_status(message)
@@ -467,36 +665,46 @@ def _switched_off(key: str):
     _asked.pop(key, None)
 
 
+@contextlib.contextmanager
+def _opened(device_specifier: str, key: str):
+    """The printer opened, None while it rests, as over USB/IP opening it
+    would import it again; released before the lock is given up. One that
+    cannot be reached is asked at once once it is back, see _switched_off()."""
+    try:
+        printer = None if _resting(key) else get_printer(device_specifier)
+    except OSError:
+        _switched_off(key)
+        raise
+    try:
+        yield printer
+    except (TimeoutError, devices.Refused, Unsure):
+        raise
+    except OSError:
+        _switched_off(key)
+        raise
+    finally:
+        if printer is not None:
+            _release(printer)
+
+
 def query_status(device_specifier: str, default_model: str = 'Unknown') -> dict:
     """Query the printer status without waiting for a running print job. While
     a job holds the device, the last known status is returned instead."""
     key = devices.lock_key(device_specifier)
     with devices.device_lock(device_specifier, timeout=progress.status_wait(device_specifier), query=True) as acquired:
         if acquired:
-            try:
-                # Not opened while it rests, over USB/IP that would import it again
-                printer = None if _resting(key) else get_printer(device_specifier)
-            except OSError:
-                _switched_off(key)
-                raise
-            try:
-                if printer is None:
-                    raise TimeoutError('The printer took no status request a moment ago')
-                state = get_status(printer, key=key)
-            except TimeoutError:
-                held = _held_error(key)
-                if held is not None:
-                    return held
-                if key in _retry_answered and _outstanding(key) and key in devices.status_cache:
-                    return _shown(devices.status_cache[key])
-                raise
-            except OSError:
-                _switched_off(key)
-                raise
-            finally:
-                # Release the device before giving up the lock
-                if printer is not None:
-                    _release(printer)
+            with _opened(device_specifier, key) as printer:
+                try:
+                    if printer is None:
+                        raise TimeoutError('The printer took no status request a moment ago')
+                    state = get_status(printer, key=key)
+                except TimeoutError:
+                    held = _held_error(key)
+                    if held is not None:
+                        return held
+                    if key in _retry_answered and _outstanding(key) and key in devices.status_cache:
+                        return _shown(devices.status_cache[key])
+                    raise
             devices.status_cache[key] = state
             return _shown(state)
     logger.debug('Printer %s is busy, returning last known status', device_specifier)

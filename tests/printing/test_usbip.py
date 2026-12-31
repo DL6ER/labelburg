@@ -4,6 +4,7 @@ answers like Linux's usbip-host."""
 import errno
 import functools
 import json
+import re
 import socket
 import threading
 import time
@@ -1456,3 +1457,52 @@ def test_shared_zpl_printer(tmp_path):
         assert b''.join(received).startswith(b'^XA')
     finally:
         host.close()
+
+
+class FakeQL810W(FakeQL):
+    """A FakeQL whose status names a QL-810W, which tells how long it stays
+    on unused as it was told last."""
+
+    held = 2
+
+    def _answer(self):
+        # Each request answered once, as it is in all received: writes may come merged or split
+        statuses = asks = 0
+        while True:
+            try:
+                data = self._printer.recv(65536)
+                if not data:
+                    return
+                self.received += data
+                for told in re.finditer(rb'\x1biUA\x00\x00(.)', self.received, re.S):
+                    self.held = told[1][0]
+                while statuses < self.received.count(b'\x1biS'):
+                    statuses += 1
+                    self._printer.sendall(self._status(REPLY))
+                while asks < self.received.count(b'\x1biUA\x01\x00'):
+                    asks += 1
+                    self._printer.sendall(self._status(0xF0, self.held))
+            except OSError:
+                return
+
+    @staticmethod
+    def _status(kind, held=0):
+        message = bytearray(status(kind))
+        message[4], message[30] = 0x39, held
+        return bytes(message)
+
+
+def test_switch_off_is_told_to_a_shared_printer():
+    # e.g. a QL-810W with its Wi-Fi off on a USB/IP host: its status first, then the setting, asked back
+    shared = FakeHost(SharedDevice(product=0x209C, device_id='MFG:Brother;CMD:PT-CBP;MDL:QL-810W;CLS:PRINTER;'))
+    sent = (b'\x1biS\x1b@\x1bia\x01\x1biUA\x00\x00\x01\x1biUA\x02\x00\x00\x1b~S\x1bia\xff'
+            b'\x1b@\x1bia\x01\x1biUA\x01\x00\x1bia\xff')
+    try:
+        ql = FakeQL810W(shared.devices[0])
+        assert printer.switch_off(shared.address(), 'QL-810W', '10') == ''
+        deadline = time.monotonic() + 2
+        while ql.received != sent and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (ql.received, ql.held) == (sent, 1)
+    finally:
+        shared.close()

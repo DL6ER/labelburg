@@ -57,6 +57,7 @@ ERROR_MESSAGES = {
     'System error': FAULT,
 }
 UNKNOWN_ERROR = 'The printer reports an error'
+REPORTS = 'The printer reports: '
 # Errors that say what to do, or go away once fixed, e.g. the cover closed
 SAY_WHAT_TO_DO = {COVER_OPEN, SWITCHED_OFF, TOO_HOT, FEED_ERROR, FAULT}
 # Errors after which the printer keeps the job and prints it once they are
@@ -67,6 +68,21 @@ KEEPS_JOB = {'Cover opened while printing (Except QL-500)': 'The label prints on
 def plain_errors(errors: list) -> list:
     """The errors of a status in plain words, each once."""
     return list(dict.fromkeys(ERROR_MESSAGES.get(error, UNKNOWN_ERROR) for error in errors))
+
+
+def reported(errors: list) -> str:
+    """Why a printer holding errors is told no setting: the first of them in
+    plain words, its first sentence, one of reported_texts()."""
+    return _reported(plain_errors(errors)[0])
+
+
+def reported_texts() -> tuple[str, ...]:
+    """Every text reported() gives."""
+    return tuple(dict.fromkeys(_reported(text) for text in (*ERROR_MESSAGES.values(), UNKNOWN_ERROR)))
+
+
+def _reported(text: str) -> str:
+    return text if text == UNKNOWN_ERROR else REPORTS + text.split('. ')[0]
 
 
 # Fabric, FLe, flexible ID and satin tape after Brother's raster command
