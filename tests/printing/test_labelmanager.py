@@ -208,14 +208,14 @@ def test_each_tape_is_printed_on_its_pins(printer, model, label_size, across, do
     assert dot_tab + len(row) <= labelmanager.HEAD_DOTS[model] // 8
 
 
-def test_a_duo_cuts_its_labels_as_the_sources_send_it(printer):
+def test_a_duo_cuts_its_labels_after_feeding_twice_the_tape_to_the_cutter(printer):
     assert _send(DUO, 'd1-12-duo', [_black(64, 2)]) == ''
     assert b''.join(printer.written) == (
         SYNC + ASK + SYNC + b'\x1bC\x00' + b'\x1bB\x04' + b'\x1bD\x08' + (b'\x16' + b'\xff' * 8) * 2
-        # 61 rows from the head to the cutter (DYMO's CUPS driver, SetMinLeader(),
-        # and LPrint), as many again blank, then the cut (the reference, p. 25)
-        + b'\x1bD\x00' + b'\x16' * 62 + ASK + b'\x16' * 60 + b'\x1bE' + ASK)
-    assert labelmanager.FEED[DUO] == 122
+        # 53 rows from the head to the cutter (a label measured in issue #472),
+        # as many again blank, then the cut (the reference, p. 25)
+        + b'\x1bD\x00' + b'\x16' * 62 + ASK + b'\x16' * 44 + b'\x1bE' + ASK)
+    assert labelmanager.FEED[DUO] == 106
 
 
 @pytest.mark.parametrize('cuts', [(True, True, True), (False, False, True), (False, False, False)])
@@ -223,7 +223,7 @@ def test_a_duo_cuts_where_the_job_says(printer, cuts):
     assert _send(DUO, 'd1-12-duo', [_black(64, 3)] * 3, cuts=cuts) == ''
     assert printer.cuts == [i + 1 for i, cut in enumerate(cuts) if cut]
     # Each fed past the cutter, a strip can be cut between its labels by hand
-    assert [label[4] for label in printer.labels] == [122] * 3
+    assert [label[4] for label in printer.labels] == [106] * 3
 
 
 @pytest.mark.parametrize('model, label_size, across', [
@@ -255,8 +255,8 @@ def test_the_whole_answer_of_a_duo_is_read(printer, rest):
     printer.rest = rest
     assert labelmanager.DRIVER.status('/dev/usb/lp0', DUO)['errors'] == []
     assert printer.replies == []
-    assert _send(DUO, 'd1-12-duo', [_black(64, 200)]) == ''
-    assert len(printer.labels[0][3]) == 200 and printer.replies == []
+    assert _send(DUO, 'd1-12-duo', [_black(64, 216)]) == ''
+    assert len(printer.labels[0][3]) == 216 and printer.replies == []
 
 
 def test_the_rest_of_an_answer_that_comes_too_late_is_not_taken_for_the_next(printer, monkeypatch):
@@ -270,9 +270,9 @@ def test_the_rest_of_an_answer_that_comes_too_late_is_not_taken_for_the_next(pri
         if data.endswith(ASK):
             kept.append(b'\x10' * 7)
     monkeypatch.setattr(printer, 'write', write)
-    assert _send(DUO, 'd1-12-duo', [_black(64, 200)]) == ''
+    assert _send(DUO, 'd1-12-duo', [_black(64, 216)]) == ''
     # Dropped before the next request, which is answered: asked after each piece
-    assert len(printer.labels[0][3]) == 200 and printer.cuts == [1] and printer.asked == 1 + 6
+    assert len(printer.labels[0][3]) == 216 and printer.cuts == [1] and printer.asked == 1 + 6
 
 
 class _Split(_Printer):
@@ -344,8 +344,8 @@ def test_the_rest_of_the_answer_before_is_never_taken_for_the_status(monkeypatch
     fake = _Parts({2: [(0, WHOLE[:1])], 3: second})
     monkeypatch.setattr(protocol, 'connect', lambda device: fake)
     monkeypatch.setattr(protocol, 'PRINT_WAIT', 0.6)
-    assert _send(DUO, 'd1-12-duo', [_black(64, 200)]) == ''
-    assert len(fake.labels[0][3]) == 200 and fake.cuts == [1]
+    assert _send(DUO, 'd1-12-duo', [_black(64, 216)]) == ''
+    assert len(fake.labels[0][3]) == 216 and fake.cuts == [1]
     # Where nothing tells which bytes are the answer, the rest is sent without asking
     assert fake.asked == (1 + 6 if told else 3)
 
@@ -356,7 +356,7 @@ def test_the_rest_dropped_before_a_request_is_not_waited_for_after_it(monkeypatc
     writing = fake.write
     monkeypatch.setattr(fake, 'write', lambda data: (time.sleep(0.2 if fake.asked == 2 and data != ASK else 0), writing(data)))
     monkeypatch.setattr(protocol, 'connect', lambda device: fake)
-    assert _send(DUO, 'd1-12-duo', [_black(64, 200)]) == ''
+    assert _send(DUO, 'd1-12-duo', [_black(64, 216)]) == ''
     assert fake.asked == 1 + 6 and fake.cuts == [1]
 
 
@@ -371,7 +371,7 @@ def test_a_real_error_after_the_rest_of_the_answer_before_is_told(monkeypatch):
     fake = _Parts({2: [(0, WHOLE[:1])], 3: [(0, bytes([READY] * 7)), (0.3, b'\x44' + bytes(7))]})
     monkeypatch.setattr(protocol, 'connect', lambda device: fake)
     monkeypatch.setattr(protocol, 'PRINT_WAIT', 0.6)
-    assert _send(DUO, 'd1-12-duo', [_black(64, 200)]) == protocol.ERROR_TEXT
+    assert _send(DUO, 'd1-12-duo', [_black(64, 216)]) == protocol.ERROR_TEXT
 
 
 def test_a_late_answer_of_a_duo_is_read_whole(printer):
@@ -391,20 +391,20 @@ def test_a_duo_that_answers_fewer_bytes_is_not_waited_for_long(printer, monkeypa
     printer.rest = (b'\x10' * (length - 1),) if length > 1 else ()
     started = time.monotonic()
     # For the first two answers, then it is known: each piece is answered
-    assert _send(DUO, 'd1-12-duo', [_black(64, 200)]) == ''
+    assert _send(DUO, 'd1-12-duo', [_black(64, 216)]) == ''
     assert printer.asked == 1 + 6 and time.monotonic() - started < 3
     # No request counts as left unanswered, the next poll and job are answered at once
     assert dymo_protocol._asked == {}
     started = time.monotonic()
     assert labelmanager.DRIVER.status('/dev/usb/lp0', DUO)['errors'] == []
-    assert _send(DUO, 'd1-12-duo', [_black(64, 200)]) == ''
+    assert _send(DUO, 'd1-12-duo', [_black(64, 216)]) == ''
     assert printer.asked == 2 * (1 + 6) + 1 and time.monotonic() - started < 1
     # An error it tells is told, and a whole answer is read as one again
     printer.status = 0x44
     assert labelmanager.DRIVER.status('/dev/usb/lp0', DUO)['errors'] == [protocol.ERROR_TEXT]
     printer.status, printer.rest = READY, (b'\x10' * 7,)
     assert labelmanager.DRIVER.status('/dev/usb/lp0', DUO)['errors'] == []
-    assert _send(DUO, 'd1-12-duo', [_black(64, 200)]) == '' and printer.replies == []
+    assert _send(DUO, 'd1-12-duo', [_black(64, 216)]) == '' and printer.replies == []
 
 
 @pytest.mark.parametrize('status, problem', [
@@ -1052,8 +1052,8 @@ def test_a_label_is_cut_with_as_much_blank_tape_after_it_as_before_it(model):
 
 def test_capabilities_of_a_duo():
     caps = labelmanager.DRIVER.capabilities(DUO)
-    # Its automatic cutter is 61 rows of 180 dpi after its head
-    assert (caps['cutter'], caps['manual_cutter'], caps['cuts_each'], caps['leaves_turned'], caps['lead_mm']) == (True, False, False, True, 8.6)
+    # Its automatic cutter is 53 rows of 180 dpi after its head
+    assert (caps['cutter'], caps['manual_cutter'], caps['cuts_each'], caps['leaves_turned'], caps['lead_mm']) == (True, False, False, True, 7.5)
     assert (caps['qualities'], caps['model_shown']) == (['quality'], 'LabelWriter 450 Duo Tape')
 
 
@@ -1139,7 +1139,7 @@ def test_a_duo_cuts_as_asked_through_usblp(tmp_path, labelmanager_on_usblp, cut,
                                                              'print_count': '2', 'cut': cut})
     assert outcome(client, response) == ('printed', '')
     assert fake.cuts == cuts
-    assert [(dot_tab, width, fed) for _, dot_tab, width, _, fed in fake.labels] == [(1, 13, 122)] * 2
+    assert [(dot_tab, width, fed) for _, dot_tab, width, _, fed in fake.labels] == [(1, 13, 106)] * 2
 
 
 class Endpoint:

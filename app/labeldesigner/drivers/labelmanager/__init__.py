@@ -44,10 +44,10 @@ HEAD_DOTS = {PNP: 64, LM280: 64, LM420P: 128, PC2: 128, DUO: 128}
 # estimated as the slowest of them.
 SPEED = {PNP: 12, LM280: 15, LM420P: 12, PC2: 10, DUO: 10}
 # The tape between head and cutter in mm (labelle, dymo_labeler.py), on the
-# Duo 61 rows (DYMO's CUPS driver, SetMinLeader(); LPrint). Each label is
-# followed by twice that: the cut leaves as much blank after it as the
-# next one has before it (margins.py, MarginsRenderEngine).
-HEAD_TO_CUTTER_MM = {PNP: 8.1, LM280: 8.1, LM420P: 8.1, PC2: 8.1, DUO: 8.6}
+# Duo measured on a label (issue #472). Each label is followed by twice that:
+# the cut leaves as much blank after it as the next one has before it
+# (margins.py, MarginsRenderEngine).
+HEAD_TO_CUTTER_MM = {PNP: 8.1, LM280: 8.1, LM420P: 8.1, PC2: 8.1, DUO: 7.5}
 FEED = {model: round(2 * mm * DPI / 25.4) for model, mm in HEAD_TO_CUTTER_MM.items()}
 MEDIA_TYPE = 'Tape'
 

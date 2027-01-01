@@ -39,6 +39,13 @@ def test_the_dates_of_the_languages_are_as_labels_print_them():
     assert [row[1:] for row in rows] == [[format_date(when, f, language) for f in ('%A, %-d %B %Y', '%B %Y')] for language in ('', *LANGUAGES)]
 
 
+def test_the_blank_at_both_ends_of_a_duo_tape_label_is_the_one_it_feeds():
+    from app.labeldesigner.drivers.labelmanager import DUO, HEAD_TO_CUTTER_MM
+    with open(os.path.join(ROOT, 'docs', 'setup.md'), encoding='utf-8') as fh:
+        duo = [line for line in fh if line.startswith('A DYMO LabelWriter 450 Duo ')]
+    assert re.findall(r'leaves ([\d.]+) mm blank at both ends', ''.join(duo)) == [f'{HEAD_TO_CUTTER_MM[DUO]:g}']
+
+
 def _slug(heading: str) -> str:
     """The anchor GitHub gives a heading."""
     return re.sub(r'[^\w -]', '', heading.strip().lower()).replace(' ', '-')
