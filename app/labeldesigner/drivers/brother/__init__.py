@@ -277,7 +277,7 @@ class BrotherRaster(Driver):
                 return ""
             # No source says that the PT-D460BT family reports a label printed: sent is printed
             confirmed = not getattr(MODELS.get(queue.model), 'd460bt_family', False)
-            info = usb.send_job(job.data, device, job.page_lengths, confirmed)
+            info = usb.send_job(job.data, device, job.page_lengths, confirmed, job.page_ends)
             if not confirmed and info.get('did_print'):
                 # Held while it prints, the ESC @ of a job or status query would cancel the label
                 progress.held(device)

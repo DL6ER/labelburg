@@ -58,7 +58,8 @@ class RasterError(Exception):
 class Raster:
     """The commands of a print job for a model, added to data one after the
     other. page_lengths holds the length of each page along the tape in mm:
-    how long the printer may take to print it."""
+    how long the printer may take to print it. page_ends holds where each
+    page ends in the data, for a model sent page by page, else nothing."""
 
     def __init__(self, model: str, cutter: bool = False):
         self.model = model
@@ -70,6 +71,7 @@ class Raster:
         self.data = bytearray()
         self.page_number = 0
         self.page_lengths = []
+        self.page_ends = []
         self.compression = False
         # The lines printed since the last cut, which the next cut cuts off
         # with its label
@@ -203,5 +205,7 @@ class Raster:
 
     def add_print(self, last_page: bool = True):
         self.data += b'\x1a' if last_page else b'\x0c'
+        if self.spec.page_by_page:
+            self.page_ends.append(len(self.data))
         # The following labels are not the first page of the job
         self.page_number += 1

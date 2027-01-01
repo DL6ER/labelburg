@@ -218,7 +218,7 @@ def convert(raster: Raster, images: list, label_size: str, *, red: bool = False,
             # Raster mode with each page, and status messages while printing
             raster.add_switch_mode()
             raster.add_status_notification()
-        else:
+        elif i == 0 or not raster.spec.page_by_page:
             raster.add_status_information()
         if label.form_factor in (FormFactor.DIE_CUT, FormFactor.ROUND_DIE_CUT):
             raster.add_media_and_quality(im.size[1], 0x0B, tape[0], tape[1], hq, last_page)

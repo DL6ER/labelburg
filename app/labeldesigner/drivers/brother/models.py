@@ -24,7 +24,9 @@ class Model:
     optional unit. tells_last_page: whether ESC i z tells the last page of
     a job, a single one too, as 2, only in the reference of the PT-P900
     series (n9, p. 34); the PT-D460BT family is always told so, see
-    Raster.add_alone()."""
+    Raster.add_alone(). page_by_page: whether it is sent the next page of a
+    job only once it waits to receive it, see usb.send_job(), and asked its
+    status before the first one only."""
     identifier: str
     speed: float = 0
     max_length_dots: int = 11811
@@ -49,6 +51,7 @@ class Model:
     default_mode: bool = False
     optional_cutter: bool = False
     tells_last_page: bool = False
+    page_by_page: bool = False
 
 
 # TD models by series and dpi: model code, series 35h (TD2000 p. 22, TD2300
@@ -146,9 +149,13 @@ MODELS = {model.identifier: model for model in (
     Model('PT-P750W', speed=30, max_length_dots=7086, dpi=180, number_bytes_per_row=16, cut_every=99, series_code=0x30, model_code=0x68),
     # The same reference names no model code of the PT-P710BT, but its product
     # ID 20AFh on USB (Appendix A). It takes no ESC i A, and Brother's driver
-    # turns its status while printing off.
+    # turns its status while printing off. Sent all pages at once, each with
+    # a status request, it hung after the fourth label until switched off.
+    # The reference sends the next page once it waits to receive (5.4) and
+    # no status request while it prints (ESC i S).
     Model('PT-P710BT', speed=20, max_length_dots=7086, dpi=180, number_bytes_per_row=16, cut_every=0,
-          status_notification=True, num_invalidate_bytes=100, series_code=0x30, bluetooth=True, usb_product=0x20AF),
+          status_notification=True, num_invalidate_bytes=100, series_code=0x30, bluetooth=True, usb_product=0x20AF,
+          page_by_page=True),
     # "q" (71h) on USB as 2083h in the reference of the PT-P900 series (pp. 24, 49)
     Model('PT-P900', speed=60, max_length_dots=14173, dpi=360, number_bytes_per_row=70, tells_last_page=True,
           series_code=0x30, model_code=0x71),
