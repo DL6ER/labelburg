@@ -6,9 +6,12 @@ import json
 import threading
 
 import pytest
+from PIL import Image
 
 from app.labeldesigner.drivers import backends, devices, progress
 from app.labeldesigner.drivers.brother import usb
+from app.labeldesigner.drivers.brother.commands import Raster
+from app.labeldesigner.drivers.brother.raster import convert
 from tests.helpers import EXAMPLE_FORMDATA, make_client, outcome, without_status
 
 REPLY, COMPLETED, PHASE_CHANGE, ERROR = 0x00, 0x01, 0x06, 0x02
@@ -143,6 +146,60 @@ def test_long_label_printed_after_it_was_received(clock, monkeypatch):
     info = send(monkeypatch, fake, [2000])
     assert (info['did_print'], info['ready_for_next_job']) == (True, True)
     assert clock.now - start == pytest.approx(50, abs=0.1)
+
+
+class PageByPage(FakePrinter):
+    """Prints a page once it was written, and hangs without telling why
+    where it gets the next one before it waits to receive it, as a
+    PT-P710BT. fails_at: the label it does not print."""
+
+    def __init__(self, clock, fails_at=None):
+        super().__init__(clock, [])
+        self.pages, self.fails_at = [], fails_at
+
+    def write(self, data):
+        busy = bool(self.messages or self.unread)
+        super().write(data)
+        self.pages.append(data)
+        hangs = busy or len(self.pages) == self.fails_at
+        self.messages = [(0, status(PHASE_CHANGE, PRINTING)), (1, status(ERROR, PRINTING))] if hangs else page(1)
+
+
+def labels_of(model, labels):
+    raster = Raster(model)
+    convert(raster, [Image.new('1', (50, 162), 1)] * labels, 'pt9', rotate=0, compress=True)
+    return raster
+
+
+def send_pages(monkeypatch, fake, raster):
+    monkeypatch.setattr(usb, 'get_printer', lambda device: fake)
+    return usb.send_job(bytes(raster.data), 'usb://0x04f9:0x20af', raster.page_lengths, page_ends=raster.page_ends)
+
+
+def test_pt_p710bt_gets_the_next_page_once_it_waits_for_it(clock, monkeypatch):
+    fake, raster = PageByPage(clock), labels_of('PT-P710BT', 7)
+    info = send_pages(monkeypatch, fake, raster)
+    assert (info['did_print'], info['ready_for_next_job'], info['confirmed']) == (True, True, 7)
+    assert b''.join(fake.pages) == raster.data and [sent[-1] for sent in fake.pages] == [0x0C] * 6 + [0x1A]
+    # No status request while it prints
+    assert [sent.count(b'\x1biS') for sent in fake.pages] == [1] + [0] * 6
+
+
+def test_no_further_page_is_sent_to_a_printer_that_hangs(clock, monkeypatch):
+    fake = PageByPage(clock, fails_at=3)
+    info = send_pages(monkeypatch, fake, labels_of('PT-P710BT', 5))
+    assert len(fake.pages) == 3 and not info['did_print']
+    assert usb.print_failure(info) == 'The printer confirmed 2 of 5 labels, check whether the others were printed'
+
+
+@pytest.mark.parametrize('model', ['PT-E550W', 'PT-P700', 'PT-P750W'])
+def test_other_printers_get_the_job_at_once(clock, monkeypatch, model):
+    raster = labels_of(model, 3)
+    assert raster.page_ends == [] and raster.data.count(b'\x1biS') == 3
+    fake = FakePrinter(clock, page() * 3)
+    writes = []
+    monkeypatch.setattr(fake, 'write', lambda data, write=fake.write: (writes.append(data), write(data)))
+    assert send_pages(monkeypatch, fake, raster)['did_print'] and writes == [raster.data]
 
 
 def test_silence_is_given_up_after_the_time_a_page_takes(clock, monkeypatch):

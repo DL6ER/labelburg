@@ -66,7 +66,7 @@ _setting_unanswered: dict[str, float] = {}
 CLEAR_AT_PRINTER = 'Clear the error at the printer'
 
 
-def send_job(data: bytes, device_specifier: str, page_lengths: list, confirmed: bool = True) -> dict:
+def send_job(data: bytes, device_specifier: str, page_lengths: list, confirmed: bool = True, page_ends: list = ()) -> dict:
     """Send a print job to a USB printer and read its status messages until
     it reports every page printed and that it is ready for the next job, an
     error, or until it stays silent for longer than a page takes to print.
@@ -75,20 +75,23 @@ def send_job(data: bytes, device_specifier: str, page_lengths: list, confirmed: 
 
     page_lengths: the length of each page in mm. Without confirmed, the job
     counts as printed unless the reply to its status request tells an error.
-    Returns, as print_failure() reads it: did_print, ready_for_next_job, the
-    last printer_state, and the pages of the job and how many the printer
+    page_ends: where each page ends in the data, for a printer that is sent
+    the next page only once it waits to receive it. Returns, as
+    print_failure() reads it: did_print, ready_for_next_job, the last
+    printer_state, and the pages of the job and how many the printer
     confirmed."""
     info = {'did_print': False, 'ready_for_next_job': False, 'printer_state': None,
             'pages': len(page_lengths), 'confirmed': 0}
     key = devices.lock_key(device_specifier)
     owed = unanswered = _unanswered.get(key, 0)
+    pages = [data[start:end] for start, end in zip([0, *page_ends], page_ends)] or [data]
     printer = get_printer(device_specifier)
     if confirmed:
         progress.counting(device_specifier)
     try:
         # Not waited for, a reply owed that came is read
         unanswered = _drain(printer, unanswered, key=key)
-        received = _write_reading(printer, data)
+        received = _write_reading(printer, pages.pop(0))
         if not confirmed:
             reply, unanswered = _job_reply(printer, received, unanswered)
             info['printer_state'] = reply
@@ -152,6 +155,9 @@ def send_job(data: bytes, device_specifier: str, page_lengths: list, confirmed: 
                 if state['status_type'] == 'Phase change':
                     # "Printing" before each page, "waiting to receive" after it
                     info['ready_for_next_job'] = state['phase_type'] == 'Waiting to receive'
+            if pages and info['ready_for_next_job']:
+                info['ready_for_next_job'] = False
+                received += _write_reading(printer, pages.pop(0))
             deadline = give_up if held else min(time.monotonic() + page_wait, give_up)
             progress.printed(device_specifier, info['confirmed'])
             info['did_print'] = info['confirmed'] >= info['pages']

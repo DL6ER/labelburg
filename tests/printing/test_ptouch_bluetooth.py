@@ -74,9 +74,8 @@ def test_pt_p710bt_job_follows_the_reference():
     convert(raster, [page, page], 'pt24', rotate=0, compress=True, half_cut=True)
 
     def control(page_number):
-        return (b'\x1b\x69\x53'
-                # Print information: width 24 mm, 2 lines, starting page 0, other pages 1 (p. 32)
-                + b'\x1b\x69\x7a\xcc\x00\x18\x00\x02\x00\x00\x00' + bytes([page_number, 0])
+        return (# Print information: width 24 mm, 2 lines, starting page 0, other pages 1 (p. 32)
+                b'\x1b\x69\x7a\xcc\x00\x18\x00\x02\x00\x00\x00' + bytes([page_number, 0])
                 # Auto cut (p. 33), no ESC i A, which it does not take (p. 22)
                 + b'\x1b\x69\x4d\x40'
                 # No chain printing, no half cut, which it does not use (p. 33), as in the example (p. 11)
@@ -90,6 +89,8 @@ def test_pt_p710bt_job_follows_the_reference():
                            + bytes(100) + b'\x1b\x40' + b'\x1b\x69\x61\x01'
                            # Status while printing (p. 31), which Brother's driver turns off (p. 11)
                            + b'\x1b\x69\x21\x00'
+                           # The status asked once, not while it prints (p. 23)
+                           + b'\x1b\x69\x53'
                            + control(0) + b'\x0c' + control(1) + b'\x1a')
 
 
@@ -120,16 +121,18 @@ def test_pt_p750w_still_counts_the_labels_it_cuts_after():
     assert b'\x1b\x69\x21' not in raster.data
 
 
-@pytest.mark.parametrize('model, label_size', [('PT-P710BT', 'pt24'), ('PT-P910BT', '18')])
-def test_job_asks_the_status_before_each_label(model, label_size):
+@pytest.mark.parametrize('model, label_size, asks', [('PT-P710BT', 'pt24', 1), ('PT-P910BT', '18', 2)])
+def test_job_asks_the_status_before_it_prints(model, label_size, asks):
     # One whose kept connection dropped before an answer is sent again, see
-    # Driver.answers_first
+    # Driver.answers_first. The PT-P710BT is asked once: it takes no status
+    # request while it prints
     assert drivers.for_model(model).answers_first
     raster = Raster(model)
     convert(raster, [Image.new('1', (BY_ID[label_size].dots_printable[0], 10), 1)] * 2, label_size, rotate=0)
     asked = [found.start() for found in re.finditer(b'\x1biS', raster.data)]
     told = [found.start() for found in re.finditer(b'\x1biz', raster.data)]
-    assert len(asked) == len(told) == 2 and asked[0] < told[0] < asked[1] < told[1]
+    assert (len(asked), len(told)) == (asks, 2)
+    assert all(ask < page for ask, page in zip(asked, told)) and told[0] < [*asked, told[1]][1]
 
 
 def test_pt_p910bt_job_follows_the_reference():
