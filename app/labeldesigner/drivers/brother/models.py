@@ -149,10 +149,8 @@ MODELS = {model.identifier: model for model in (
     Model('PT-P750W', speed=30, max_length_dots=7086, dpi=180, number_bytes_per_row=16, cut_every=99, series_code=0x30, model_code=0x68),
     # The same reference names no model code of the PT-P710BT, but its product
     # ID 20AFh on USB (Appendix A). It takes no ESC i A, and Brother's driver
-    # turns its status while printing off. Sent all pages at once, each with
-    # a status request, it hung after the fourth label until switched off.
-    # The reference sends the next page once it waits to receive (5.4) and
-    # no status request while it prints (ESC i S).
+    # turns its status while printing off. It is sent the next page once it
+    # waits to receive it (5.4), with no status request while it prints (ESC i S).
     Model('PT-P710BT', speed=20, max_length_dots=7086, dpi=180, number_bytes_per_row=16, cut_every=0,
           status_notification=True, num_invalidate_bytes=100, series_code=0x30, bluetooth=True, usb_product=0x20AF,
           page_by_page=True),

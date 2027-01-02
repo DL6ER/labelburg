@@ -61,7 +61,7 @@ class BrotherRaster(Driver):
     hidden_labels = tables.HIDDEN_LABELS
     # The 300 dpi TD-2300D models have the names of the 203 dpi ones
     shown_as = SHOWN_AS
-    # Each page asks the status first, see raster.convert()
+    # Each job asks the status first, see raster.convert()
     answers_first = True
     device_patterns = (
         re.compile(r'(file://)?/dev/usb/lp\d+'),
